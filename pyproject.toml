@@ -1,0 +1,70 @@
+# Package metadata. Project 2: a Telegram event agent over eventer-mcp (Project 1).
+[project]
+name = "eventer-agent"
+version = "0.1.0"
+description = "AI event agent for group chats (Telegram), using eventer-mcp as its tool layer"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "George" }]
+requires-python = ">=3.12"
+# Runtime dependencies. `<N+1` = don't jump to a future major version that may break us.
+# Only what the current task uses; B1 adds anthropic + mcp, B5 adds fastapi + uvicorn.
+dependencies = [
+    "python-telegram-bot>=22.8,<23",
+]
+
+# Creates the `eventer-agent` command, which calls main() in src/eventer_agent/cli.py.
+[project.scripts]
+eventer-agent = "eventer_agent.cli:main"
+
+# How the package is built (uv's own build backend; src/ layout). Same as eventer-mcp.
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+# ruff = linter + formatter (same settings as eventer-mcp).
+[tool.ruff]
+line-length = 100
+
+# E/W style errors, F pyflakes (real bugs), I import order, UP modern syntax,
+# B bugbear (likely bugs), SIM simplifications.
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+
+# pyright = type checker. 'basic' mode catches real mistakes without being too strict.
+[tool.pyright]
+include = ["src", "tests"]
+typeCheckingMode = "basic"
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"
+
+# -ra: summary of skipped/failed tests; --strict-markers: typos in @pytest.mark.* are errors.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+# Coverage measures which lines the tests run. branch=true also checks both sides of each if.
+[tool.coverage.run]
+source = ["eventer_agent"]
+branch = true
+
+# The build fails if coverage drops under 80%. Missing lines are listed.
+[tool.coverage.report]
+fail_under = 80
+show_missing = true
+skip_covered = true
+# `python -m eventer_agent`-style entry glue that only runs for real is excluded below.
+exclude_also = ['if __name__ == "__main__":']
+
+# Dev-only tools: installed for development and CI, not for people who install the package.
+[dependency-groups]
+dev = [
+    "anyio>=4.16.0",
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "pytest-check>=3.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
+]
