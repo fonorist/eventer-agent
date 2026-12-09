@@ -4,47 +4,75 @@ import logging
 from typing import Any, cast
 
 import anthropic
+import anyio
 import httpx2
 import pytest
 from anthropic.types import Usage
+from mcp import MCPError
+from pytest_check import check
 
 from eventer_agent.agent.conversation import (
     AI_TROUBLE,
+    ALREADY_DONE,
     NOT_OPEN,
+    OUR_BUG,
     PLANNER_TROUBLE,
-    TELEGRAM_LIMIT,
+    TOO_SLOW,
     Conversation,
     Incoming,
-    split_for_telegram,
 )
-from eventer_agent.agent.loop import Agent, AgentReply
+from eventer_agent.agent.loop import Agent, AgentReply, Progress
 
 pytestmark = pytest.mark.anyio
 
 OWNER = 42
 SECRET_TEXT = "my secret party plans"
+SECRET_VALUE = "secret-tool-argument-123"
 
 
 class FakeAgent:
-    def __init__(self, text: str = "Sure!", error: Exception | None = None) -> None:
+    """Answers with `text`; or does `changes` and then raises `error` / hangs."""
+
+    def __init__(
+        self,
+        text: str = "Sure!",
+        *,
+        error: Exception | None = None,
+        changes: tuple[str, ...] = (),
+        hang: bool = False,
+    ) -> None:
         self.text = text
         self.error = error
+        self.changes = changes
+        self.hang = hang
         self.calls: list[dict[str, Any]] = []
 
-    async def answer(self, **kwargs: Any) -> AgentReply:
+    async def answer(self, *, progress: Progress, **kwargs: Any) -> AgentReply:
         self.calls.append(kwargs)
+        progress.tool_calls.extend(["list_my_events", *self.changes])
+        progress.changes.extend(self.changes)
+        if self.hang:
+            await anyio.sleep(60)
         if self.error:
             raise self.error
         return AgentReply(
             text=self.text,
             stop="done",
-            tool_calls=["list_my_events"],
-            usage=[Usage(input_tokens=100, output_tokens=20, cache_read_input_tokens=80)],
+            usage=[
+                Usage(
+                    input_tokens=100,
+                    output_tokens=20,
+                    cache_read_input_tokens=80,
+                    cache_creation_input_tokens=7,
+                )
+            ],
         )
 
 
-def _conversation(agent: FakeAgent) -> Conversation:
-    return Conversation(cast(Agent, agent), eventer_token="etk_george", owner_telegram_id=OWNER)
+def _conversation(agent: FakeAgent, **kwargs: Any) -> Conversation:
+    return Conversation(
+        cast(Agent, agent), eventer_token="etk_george", owner_telegram_id=OWNER, **kwargs
+    )
 
 
 def _from(user_id: int, text: str = "hi") -> Incoming:
@@ -56,13 +84,13 @@ async def test_the_owner_gets_the_agents_answer_as_his_eventer_user() -> None:
     agent = FakeAgent("Sure!")
 
     # Act
-    replies = await _conversation(agent).reply_to(_from(OWNER, "my events?"))
+    reply = await _conversation(agent).reply_to(_from(OWNER, "my events?"))
 
     # Assert
-    assert replies == ["Sure!"]
-    assert agent.calls == [
-        {"token": "etk_george", "name": "George", "history": [], "text": "my events?"}
-    ]
+    assert (reply, agent.calls) == (
+        "Sure!",
+        [{"token": "etk_george", "name": "George", "history": [], "text": "my events?"}],
+    )
 
 
 @pytest.mark.parametrize("owner", [OWNER, None], ids=["someone_else", "no_owner_set"])
@@ -75,10 +103,10 @@ async def test_nobody_else_can_use_the_bot_yet(owner: int | None) -> None:
     )
 
     # Act
-    replies = await conversation.reply_to(_from(99))
+    reply = await conversation.reply_to(_from(99))
 
     # Assert - told their id (so the owner can find his), agent never called
-    assert (replies, agent.calls) == ([NOT_OPEN.format(user_id=99)], [])
+    assert (reply, agent.calls) == (NOT_OPEN.format(user_id=99), [])
 
 
 async def test_the_next_message_carries_the_previous_turn() -> None:
@@ -115,28 +143,88 @@ async def test_reset_forgets_the_chat() -> None:
     ("error", "expected"),
     [
         (
-            anthropic.APIConnectionError(request=httpx2.Request("POST", "https://api.test")),
+            anthropic.APIConnectionError(request=httpx2.Request("POST", "https://a.test")),
             AI_TROUBLE,
         ),
-        (ConnectionError("eventer-mcp is asleep"), PLANNER_TROUBLE),
+        (httpx2.ConnectError("refused"), PLANNER_TROUBLE),
+        (MCPError(code=-32603, message="server error"), PLANNER_TROUBLE),
+        (ConnectionRefusedError("eventer-mcp is asleep"), PLANNER_TROUBLE),
+        (TimeoutError(), TOO_SLOW),
+        (KeyError("a bug in our code"), OUR_BUG),
     ],
-    ids=["claude_api", "planner"],
+    ids=["claude_api", "http", "mcp", "os", "timeout", "our_bug"],
 )
-async def test_failures_become_a_friendly_message_and_are_not_remembered(
+async def test_each_failure_gets_its_own_message_and_is_not_remembered(
     error: Exception, expected: str
 ) -> None:
     # Arrange
-    agent = FakeAgent(error=error)
+    conversation = _conversation(FakeAgent(error=error))
+
+    # Act
+    reply = await conversation.reply_to(_from(OWNER))
+
+    # Assert - nothing was changed, so "try again" is safe and there's nothing to remember
+    assert (reply, conversation.history.messages(10)) == (expected, [])
+
+
+async def test_a_failure_after_changes_says_what_was_done_and_remembers_it() -> None:
+    # Arrange
+    agent = FakeAgent(
+        error=httpx2.ConnectError("refused"), changes=("create_event", "add_item", "add_item")
+    )
     conversation = _conversation(agent)
 
     # Act
-    replies = await conversation.reply_to(_from(OWNER))
+    reply = await conversation.reply_to(_from(OWNER, "party + 2 items"))
 
     # Assert
-    assert (replies, conversation.history.messages(10)) == ([expected], [])
+    done = ALREADY_DONE.format(done="create event, add item (2x)")
+    expected = f"{PLANNER_TROUBLE}\n\n{done}"
+    assert (reply, conversation.history.messages(10)) == (
+        expected,
+        [
+            {"role": "user", "content": "party + 2 items"},
+            {"role": "assistant", "content": expected},
+        ],
+    )
 
 
-async def test_the_log_shows_what_was_done_but_never_the_message(
+async def test_an_answer_that_takes_too_long_is_stopped() -> None:
+    # Arrange - the agent made a change, then hangs
+    conversation = _conversation(
+        FakeAgent(hang=True, changes=("create_event",)), answer_timeout=0.05
+    )
+
+    # Act
+    reply = await conversation.reply_to(_from(OWNER))
+
+    # Assert - stopped by the time limit, and still says what was done
+    assert reply == f"{TOO_SLOW}\n\n{ALREADY_DONE.format(done='create event')}"
+
+
+async def test_a_failure_is_logged_by_type_and_place_never_by_its_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error's message can carry tool arguments or results (private)."""
+    # Arrange
+    conversation = _conversation(FakeAgent(error=ValueError(SECRET_VALUE), changes=("add_item",)))
+
+    # Act
+    with caplog.at_level(logging.INFO):
+        await conversation.reply_to(_from(OWNER, SECRET_TEXT))
+
+    # Assert
+    with check:
+        assert "error=ValueError at test_conversation.py:" in caplog.text
+    with check:
+        assert "changes=add_item" in caplog.text
+    with check:
+        assert SECRET_VALUE not in caplog.text and SECRET_TEXT not in caplog.text
+    with check:
+        assert "Traceback" not in caplog.text
+
+
+async def test_an_answer_is_logged_with_what_was_done_but_never_the_message(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # Arrange
@@ -147,32 +235,9 @@ async def test_the_log_shows_what_was_done_but_never_the_message(
         await _conversation(agent).reply_to(_from(OWNER, SECRET_TEXT))
 
     # Assert
-    assert "tools=list_my_events" in caplog.text
-    assert "cache_read=80" in caplog.text
-    assert SECRET_TEXT not in caplog.text and "secret plans" not in caplog.text
-
-
-def test_short_text_is_one_message() -> None:
-    # Act + Assert
-    assert split_for_telegram("hello") == ["hello"]
-
-
-def test_long_text_is_cut_at_line_breaks_under_the_limit() -> None:
-    # Arrange
-    lines = [f"line {n} " + "x" * 50 for n in range(200)]
-
-    # Act
-    parts = split_for_telegram("\n".join(lines))
-
-    # Assert - nothing lost, every part fits, cuts on whole lines
-    assert len(parts) > 1
-    assert all(len(part) <= TELEGRAM_LIMIT for part in parts)
-    assert "\n".join(parts).split("\n") == lines
-
-
-def test_a_line_longer_than_the_limit_is_cut_hard() -> None:
-    # Act
-    parts = split_for_telegram("y" * (TELEGRAM_LIMIT + 10))
-
-    # Assert
-    assert [len(part) for part in parts] == [TELEGRAM_LIMIT, 10]
+    with check:
+        assert "tools=list_my_events" in caplog.text
+    with check:
+        assert "cache_read=80 cache_write=7" in caplog.text
+    with check:
+        assert SECRET_TEXT not in caplog.text and "secret plans" not in caplog.text

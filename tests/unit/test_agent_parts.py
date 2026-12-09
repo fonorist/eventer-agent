@@ -3,14 +3,23 @@
 from datetime import date
 
 import pytest
-from mcp.types import CallToolResult, ImageContent, TextContent, Tool, ToolAnnotations
+from mcp.types import (
+    CallToolResult,
+    ImageContent,
+    ListToolsResult,
+    TextContent,
+    Tool,
+    ToolAnnotations,
+)
+from pytest_check import check
 
 from eventer_agent.agent.history import ChatHistory
-from eventer_agent.agent.loop import today_in_israel
+from eventer_agent.agent.loop import Agent, read_only_names, today_in_israel
 from eventer_agent.agent.prompts import system_prompt
 from eventer_agent.agent.tools import to_claude_tools
 from eventer_agent.gateway.mcp_client import (
     REQUEST_TIMEOUT_SECONDS,
+    McpGateway,
     ToolOutcome,
     _single_error,
     network_http,
@@ -51,9 +60,32 @@ def test_the_system_prompt_names_the_person_and_today() -> None:
     prompt = system_prompt(name="Dana", today=date(2026, 12, 9))
 
     # Assert
-    assert "talking with Dana" in prompt
-    assert "Today is 2026-12-09 (Wednesday)" in prompt
-    assert "Plain text only" in prompt
+    with check:
+        assert "talking with Dana in a private chat" in prompt
+    with check:
+        assert "Today is 2026-12-09 (Wednesday)" in prompt
+    with check:
+        assert "Plain text only" in prompt
+
+
+def test_the_system_prompt_knows_a_group_chat_is_public() -> None:
+    # Act
+    prompt = system_prompt(name="Dana", today=date(2026, 12, 9), chat="group")
+
+    # Assert
+    assert "in the party's group chat, where everyone can read your answers" in prompt
+
+
+def test_only_tools_marked_read_only_count_as_read_only() -> None:
+    # Arrange
+    tools = [
+        Tool(name="get_event", input_schema={}, annotations=ToolAnnotations(read_only_hint=True)),
+        Tool(name="add_item", input_schema={}, annotations=ToolAnnotations(read_only_hint=False)),
+        Tool(name="mystery", input_schema={}),  # no annotations: assume it changes data
+    ]
+
+    # Act + Assert
+    assert read_only_names(tools) == frozenset({"get_event"})
 
 
 def test_today_is_a_date() -> None:
@@ -147,3 +179,24 @@ async def test_the_network_client_sends_the_headers_and_waits_for_a_waking_serve
 
     # Assert
     assert (headers["Authorization"], timeout.read) == ("Bearer etk_x", REQUEST_TIMEOUT_SECONDS)
+
+
+class _PagedClient:
+    async def list_tools(self) -> ListToolsResult:
+        return ListToolsResult(tools=[], next_cursor="page-2")
+
+
+async def test_a_paged_tool_list_fails_loudly() -> None:
+    """Better than silently working with half the tools."""
+    # Arrange
+    gateway = McpGateway("http://unused/mcp")
+
+    # Act + Assert
+    with pytest.raises(RuntimeError, match="in pages"):
+        await gateway._tools_via(_PagedClient())  # type: ignore[arg-type]
+
+
+def test_an_agent_needs_at_least_one_step() -> None:
+    # Act + Assert
+    with pytest.raises(ValueError, match="at least 1"):
+        Agent(object(), McpGateway("http://unused/mcp"), model="m", max_steps=0)  # type: ignore[arg-type]

@@ -39,7 +39,11 @@ class ToolOutcome:
 
 def outcome_of(result: CallToolResult) -> ToolOutcome:
     """eventer-mcp answers with text (JSON with a one-line summary and the ids the model
-    needs for its next call). Errors are text too, saying how to fix the call."""
+    needs for its next call). Errors are text too, saying how to fix the call.
+
+    Only text parts are kept. That loses nothing for eventer-mcp: its text part IS the
+    full JSON of `structured_content` (checked against the real server), and it sends no
+    images or files."""
     text = "\n".join(part.text for part in result.content if part.type == "text").strip()
     return ToolOutcome(text=text or "(no output)", is_error=bool(result.is_error))
 
@@ -59,8 +63,9 @@ class McpGateway:
         self._url = url
         self._make_http = make_http
         # The tool list is the same for every person (permissions are checked per call),
-        # so it's fetched once and kept. Sorted by name: Claude's prompt cache only hits
-        # when the tool definitions are byte-for-byte the same as last time.
+        # so it's fetched once and kept until the bot restarts (every deploy restarts it;
+        # a new server tool appears after the next restart). Sorted by name: Claude's
+        # prompt cache only hits when the tool definitions are byte-for-byte the same.
         self._tools: list[Tool] | None = None
 
     @asynccontextmanager
@@ -86,6 +91,10 @@ class McpGateway:
     async def _tools_via(self, client: Client) -> list[Tool]:
         if self._tools is None:
             listed = await client.list_tools()
+            if listed.next_cursor is not None:
+                # eventer-mcp sends all its tools at once. If it ever pages them, fail
+                # loudly instead of silently working with half the tools.
+                raise RuntimeError("eventer-mcp sent its tool list in pages; not supported yet")
             self._tools = sorted(listed.tools, key=lambda tool: tool.name)
         return self._tools
 

@@ -53,9 +53,12 @@ def test_handlers_and_conversation_are_registered() -> None:
         "start": handlers.start,
         "help": handlers.help_command,
         "reset": handlers.reset,
-    }
-    assert texts == [handlers.chat]
-    assert app.bot_data[handlers.CONVERSATION] is CONVERSATION
+    }, "commands"
+    assert (texts, app.bot_data[handlers.CONVERSATION], list(app.error_handlers)) == (
+        [handlers.chat],
+        CONVERSATION,
+        [handlers.on_error],
+    )
 
 
 @pytest.mark.parametrize(

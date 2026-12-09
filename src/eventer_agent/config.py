@@ -50,7 +50,7 @@ def _owner_id(env: Mapping[str, str]) -> int | None:
     raw = _get(env, "OWNER_TELEGRAM_ID")
     if raw is None:
         return None  # nobody may chat yet; the bot tells each person their id
-    if not raw.isdigit():
+    if not raw.isdecimal():  # not isdigit(): "²" is a digit, but int("²") fails
         raise ConfigError("OWNER_TELEGRAM_ID must be your numeric Telegram user id.")
     return int(raw)
 

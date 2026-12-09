@@ -75,10 +75,11 @@ def test_a_missing_required_value_says_how_to_fix(missing: str, hint: str) -> No
         load_settings(env)
 
 
-def test_owner_id_must_be_a_number() -> None:
-    # Act + Assert
+@pytest.mark.parametrize("value", ["@george", "²", "-5", "1.5"])
+def test_owner_id_must_be_a_plain_number(value: str) -> None:
+    # Act + Assert - "²" passes isdigit() but int() can't read it
     with pytest.raises(ConfigError, match="OWNER_TELEGRAM_ID must be your numeric"):
-        load_settings({**REQUIRED, "OWNER_TELEGRAM_ID": "@george"})
+        load_settings({**REQUIRED, "OWNER_TELEGRAM_ID": value})
 
 
 def test_unknown_log_level_is_refused() -> None:

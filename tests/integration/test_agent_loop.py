@@ -14,17 +14,19 @@ from pytest_check import check
 
 from eventer_agent.agent.conversation import (
     AI_TROUBLE,
+    ALREADY_DONE,
     PLANNER_TROUBLE,
     Conversation,
     Incoming,
 )
-from eventer_agent.agent.loop import GAVE_UP, Agent
+from eventer_agent.agent.loop import Agent, Progress
 from eventer_agent.gateway.mcp_client import McpGateway
 from tests.fakes import (
     NewUser,
     RaisingClaude,
     ScriptedClaude,
     calls,
+    fails,
     last_result_json,
     last_tool_results,
     message,
@@ -36,10 +38,19 @@ from tests.fakes import (
 pytestmark = pytest.mark.anyio
 
 NYE = {"title": "New Year party", "date": "2026-12-31"}
+API_DOWN = anthropic.APIConnectionError(request=httpx2.Request("POST", "https://api.test"))
 
 
 def _agent(claude: Any, gateway: McpGateway, **kwargs: Any) -> Agent:
     return Agent(claude, gateway, model="claude-test", **kwargs)
+
+
+async def _answer(agent: Agent, token: str, text_: str = "hi", **kwargs: Any) -> Any:
+    progress = Progress()
+    reply = await agent.answer(
+        token=token, name="George", history=[], text=text_, progress=progress, **kwargs
+    )
+    return reply, progress
 
 
 async def _my_event_titles(gateway: McpGateway, token: str) -> list[str]:
@@ -57,18 +68,14 @@ async def test_a_tool_call_runs_on_the_server_and_its_result_goes_back_to_claude
     claude = ScriptedClaude([calls("create_event", **NYE), says("Done! Party created.")])
 
     # Act
-    reply = await _agent(claude, gateway).answer(
-        token=george, name="George", history=[], text="Create a NY party on Dec 31"
-    )
+    reply, progress = await _answer(_agent(claude, gateway), george, "Create a NY party")
 
     # Assert
     results = last_tool_results(claude.requests[1])
     with check:
-        assert (reply.text, reply.stop, reply.tool_calls) == (
-            "Done! Party created.",
-            "done",
-            ["create_event"],
-        )
+        assert (reply.text, reply.stop) == ("Done! Party created.", "done")
+    with check:
+        assert (progress.tool_calls, progress.changes) == (["create_event"], ["create_event"])
     with check:
         assert results[0]["is_error"] is False
     with check:
@@ -90,28 +97,24 @@ async def test_claude_can_chain_calls_using_ids_from_earlier_results(
     claude = ScriptedClaude([calls("create_event", **NYE), add_wine, says("Added wine.")])
 
     # Act
-    reply = await _agent(claude, gateway).answer(
-        token=george, name="George", history=[], text="Party + 3 wines"
-    )
+    _, progress = await _answer(_agent(claude, gateway), george, "Party + 3 wines")
 
     # Assert
     added = last_result_json(claude.requests[2])
-    assert (reply.tool_calls, added["item"]["name"]) == (["create_event", "add_item"], "Wine")
+    assert (progress.tool_calls, added["item"]["name"]) == (["create_event", "add_item"], "Wine")
 
 
-async def test_a_refused_tool_call_reaches_claude_as_an_error_with_the_fix(
+async def test_a_refused_tool_call_reaches_claude_as_an_error_and_is_no_change(
     gateway: McpGateway, new_user: NewUser
 ) -> None:
     # Arrange
     george = await new_user("George")
     claude = ScriptedClaude(
-        [calls("get_event", event_id="evt_nope00"), says("I couldn't find that event.")]
+        [calls("update_event", event_id="evt_nope00", title="x"), says("I couldn't find it.")]
     )
 
     # Act
-    reply = await _agent(claude, gateway).answer(
-        token=george, name="George", history=[], text="Show my event"
-    )
+    reply, progress = await _answer(_agent(claude, gateway), george, "Rename my event")
 
     # Assert
     result = last_tool_results(claude.requests[1])[0]
@@ -120,7 +123,21 @@ async def test_a_refused_tool_call_reaches_claude_as_an_error_with_the_fix(
     with check:
         assert "list_my_events" in result["content"]  # the server's fix-it hint
     with check:
-        assert reply.text == "I couldn't find that event."
+        assert (reply.text, progress.changes) == ("I couldn't find it.", [])
+
+
+async def test_read_only_tools_are_not_counted_as_changes(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange
+    george = await new_user("George")
+    claude = ScriptedClaude([calls("list_my_events"), says("You have no events.")])
+
+    # Act
+    _, progress = await _answer(_agent(claude, gateway), george)
+
+    # Assert
+    assert (progress.tool_calls, progress.changes) == (["list_my_events"], [])
 
 
 async def test_each_answer_acts_as_the_token_owner_only(
@@ -129,35 +146,89 @@ async def test_each_answer_acts_as_the_token_owner_only(
     """The server sees whose token it is: Dana's agent can't see George's party."""
     # Arrange
     george, dana = await new_user("George"), await new_user("Dana")
-    await _agent(ScriptedClaude([calls("create_event", **NYE), says("ok")]), gateway).answer(
-        token=george, name="George", history=[], text="create"
+    await _answer(
+        _agent(ScriptedClaude([calls("create_event", **NYE), says("ok")]), gateway), george
     )
     claude = ScriptedClaude([calls("list_my_events"), says("You have no events.")])
 
     # Act
-    await _agent(claude, gateway).answer(token=dana, name="Dana", history=[], text="my events?")
+    await _answer(_agent(claude, gateway), dana)
 
     # Assert
     assert last_result_json(claude.requests[1])["events"] == []
 
 
-async def test_the_loop_stops_at_the_step_limit(gateway: McpGateway, new_user: NewUser) -> None:
-    # Arrange - a Claude that never stops calling tools
+async def test_the_token_is_never_sent_to_claude(gateway: McpGateway, new_user: NewUser) -> None:
+    # Arrange
     george = await new_user("George")
-    claude = ScriptedClaude([calls("list_my_events")] * 3)
+    claude = ScriptedClaude([calls("create_event", **NYE), says("Done.")])
 
     # Act
-    reply = await _agent(claude, gateway, max_steps=3).answer(
-        token=george, name="George", history=[], text="loop"
+    await _answer(_agent(claude, gateway), george)
+
+    # Assert - not in the system prompt, the tools, the messages or any tool result
+    assert george not in json.dumps(claude.requests, default=str)
+
+
+async def test_the_last_step_runs_no_tools_and_claude_sums_up(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    """Running a tool on the last step and then giving up would change things silently."""
+    # Arrange - Claude would keep calling tools forever
+    george = await new_user("George")
+    claude = ScriptedClaude(
+        [
+            calls("create_event", **NYE),
+            lambda request: message(
+                text("I created the party, but ran out of steps for the wine."),
+                tool_use("add_item", event_id="evt_x", name="Wine"),
+            ),
+        ]
     )
 
-    # Assert
-    assert (reply.text, reply.stop, len(reply.tool_calls), len(claude.requests)) == (
-        GAVE_UP,
-        "max_steps",
-        3,
-        3,
+    # Act
+    reply, progress = await _answer(_agent(claude, gateway, max_steps=2), george)
+
+    # Assert - the second (last) call forbids tools; its tool request is ignored
+    with check:
+        assert [r.get("tool_choice") for r in claude.requests] == [None, {"type": "none"}]
+    with check:
+        assert progress.tool_calls == ["create_event"]
+    with check:
+        assert (reply.text, reply.stop) == (
+            "I created the party, but ran out of steps for the wine.",
+            "max_steps",
+        )
+
+
+async def test_a_one_step_agent_answers_without_tools(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange
+    george = await new_user("George")
+    claude = ScriptedClaude([says("Hi!")])
+
+    # Act
+    reply, _ = await _answer(_agent(claude, gateway, max_steps=1), george)
+
+    # Assert - forced to text at once, but it's a normal answer, not "out of steps"
+    assert (reply.stop, claude.requests[0]["tool_choice"]) == ("done", {"type": "none"})
+
+
+async def test_a_cut_off_answer_is_still_sent_and_the_reason_kept(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - Claude ran out of output tokens mid-answer
+    george = await new_user("George")
+    claude = ScriptedClaude(
+        [lambda request: message(text("Here is the long li"), stop="max_tokens")]
     )
+
+    # Act
+    reply, _ = await _answer(_agent(claude, gateway), george)
+
+    # Assert
+    assert (reply.text, reply.stop) == ("Here is the long li", "max_tokens")
 
 
 async def test_claude_gets_sorted_tools_the_system_prompt_history_and_caching(
@@ -172,7 +243,9 @@ async def test_claude_gets_sorted_tools_the_system_prompt_history_and_caching(
     ]
 
     # Act
-    await _agent(claude, gateway).answer(token=george, name="George", history=history, text="hi")
+    await _agent(claude, gateway).answer(
+        token=george, name="George", history=history, text="hi", progress=Progress()
+    )
 
     # Assert
     request = claude.requests[0]
@@ -182,13 +255,16 @@ async def test_claude_gets_sorted_tools_the_system_prompt_history_and_caching(
     with check:
         assert set(request["tools"][0]) == {"name", "description", "input_schema"}
     with check:
-        assert "talking with George" in request["system"]
+        assert "talking with George in a private chat" in request["system"]
     with check:
         assert request["messages"] == [*history, {"role": "user", "content": "hi"}]
     with check:
-        assert request["cache_control"] == {"type": "ephemeral"}
+        assert (request["cache_control"], request["model"]) == (
+            {"type": "ephemeral"},
+            "claude-test",
+        )
     with check:
-        assert request["model"] == "claude-test"
+        assert "tool_choice" not in request  # tools allowed on every step but the last
 
 
 async def test_the_tool_list_is_fetched_once_per_gateway(
@@ -207,25 +283,52 @@ async def test_the_tool_list_is_fetched_once_per_gateway(
     assert second is first
 
 
-# --- Conversation over the real gateway: errors become friendly messages -------------
+# --- Conversation over the real gateway: failures become friendly messages -------------
 
 
-async def test_a_claude_api_error_becomes_a_friendly_message(
+def _conversation(claude: Any, gateway: McpGateway, token: str) -> Conversation:
+    return Conversation(_agent(claude, gateway), eventer_token=token, owner_telegram_id=1)
+
+
+def _hi() -> Incoming:
+    return Incoming(chat_id=1, user_id=1, name="George", text="create the party")
+
+
+async def test_a_claude_api_error_before_any_change_says_try_again(
     gateway: McpGateway, new_user: NewUser
 ) -> None:
-    """Raised inside the MCP connection, so it may arrive wrapped by the SDK's task group."""
+    """Raised inside the MCP connection, so it arrives wrapped by the SDK's task group."""
     # Arrange
     george = await new_user("George")
-    error = anthropic.APIConnectionError(request=httpx2.Request("POST", "https://api.test"))
-    conversation = Conversation(
-        _agent(RaisingClaude(error), gateway), eventer_token=george, owner_telegram_id=1
-    )
+    conversation = _conversation(RaisingClaude(API_DOWN), gateway, george)
 
     # Act
-    replies = await conversation.reply_to(Incoming(chat_id=1, user_id=1, name="G", text="hi"))
+    reply = await conversation.reply_to(_hi())
 
-    # Assert
-    assert replies == [AI_TROUBLE]
+    # Assert - nothing happened, so nothing to remember
+    assert (reply, conversation.history.messages(1)) == (AI_TROUBLE, [])
+
+
+async def test_a_failure_after_a_change_says_what_was_already_done(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    """'Try again' alone would create the party twice."""
+    # Arrange - the party is created, then Claude's API fails
+    george = await new_user("George")
+    claude = ScriptedClaude([calls("create_event", **NYE), fails(API_DOWN)])
+    conversation = _conversation(claude, gateway, george)
+
+    # Act
+    reply = await conversation.reply_to(_hi())
+
+    # Assert - told, and remembered for the next message
+    expected = f"{AI_TROUBLE}\n\n{ALREADY_DONE.format(done='create event')}"
+    with check:
+        assert reply == expected
+    with check:
+        assert conversation.history.messages(1)[-1] == {"role": "assistant", "content": expected}
+    with check:
+        assert await _my_event_titles(gateway, george) == ["New Year party"]
 
 
 async def test_an_unreachable_server_becomes_a_friendly_message() -> None:
@@ -239,30 +342,9 @@ async def test_an_unreachable_server_becomes_a_friendly_message() -> None:
             transport=httpx2.MockTransport(refuse), headers=headers
         ),
     )
-    conversation = Conversation(
-        _agent(ScriptedClaude([]), gateway), eventer_token="etk_x", owner_telegram_id=1
-    )
 
     # Act
-    replies = await conversation.reply_to(Incoming(chat_id=1, user_id=1, name="G", text="hi"))
+    reply = await _conversation(ScriptedClaude([]), gateway, "etk_x").reply_to(_hi())
 
     # Assert
-    assert replies == [PLANNER_TROUBLE]
-
-
-async def test_a_cut_off_answer_is_still_sent_and_the_reason_kept(
-    gateway: McpGateway, new_user: NewUser
-) -> None:
-    # Arrange - Claude ran out of output tokens mid-answer
-    george = await new_user("George")
-    claude = ScriptedClaude(
-        [lambda request: message(text("Here is the long li"), stop="max_tokens")]
-    )
-
-    # Act
-    reply = await _agent(claude, gateway).answer(
-        token=george, name="George", history=[], text="list"
-    )
-
-    # Assert
-    assert (reply.text, reply.stop) == ("Here is the long li", "max_tokens")
+    assert reply == PLANNER_TROUBLE

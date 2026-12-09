@@ -5,13 +5,20 @@ once a day, so the prompt cache stays valid for the rest of the day.
 """
 
 from datetime import date
+from typing import Literal
+
+ChatKind = Literal["private", "group"]
+CHAT_PLACES: dict[ChatKind, str] = {
+    "private": "a private chat",
+    "group": "the party's group chat, where everyone can read your answers",
+}
 
 SYSTEM_TEMPLATE = """\
 You are EventerBot, an assistant that helps a group of friends plan an event (a party, a \
 dinner, a trip) in Telegram. You manage the event through your tools: guests, who brings \
 what, the shopping list, shared expenses and settle-up, and a private Secret Santa.
 
-You are talking with {name} in a private chat. Today is {today} ({weekday}).
+You are talking with {name} in {place}. Today is {today} ({weekday}).
 
 How to work:
 - Use the tools for every fact about events, items, money and Santa. Never invent ids, \
@@ -30,5 +37,10 @@ How to answer:
 - Don't show raw ids unless {name} needs one (like an invite code)."""
 
 
-def system_prompt(*, name: str, today: date) -> str:
-    return SYSTEM_TEMPLATE.format(name=name, today=today.isoformat(), weekday=today.strftime("%A"))
+def system_prompt(*, name: str, today: date, chat: ChatKind = "private") -> str:
+    return SYSTEM_TEMPLATE.format(
+        name=name,
+        place=CHAT_PLACES[chat],
+        today=today.isoformat(),
+        weekday=today.strftime("%A"),
+    )

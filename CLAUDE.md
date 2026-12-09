@@ -44,6 +44,13 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - Handlers stay thin: read the update, call one function, reply. Logic lives in `agent/` (e.g.
   `agent/conversation.py`), `accounts`, `features/` so it can be tested without Telegram.
 - Logs never contain message text or tool results (private), only what was done and what it cost.
+  Errors are logged by TYPE and file:line (`conversation._where`), never `str(error)` or a traceback:
+  an error's text can carry tool arguments. No `log.exception`.
+- The agent's last allowed Claude call uses `tool_choice: none`: tools never run on a step whose result
+  nobody would hear about.
+- Anything that changed data during an answer is in `Progress.changes` (tools not marked read-only that
+  succeeded). A failed answer with changes must tell the person what was already done - a bare
+  "try again" would do it twice. Same reason edited Telegram messages are ignored.
 - The tool list sent to Claude must stay byte-for-byte stable (sorted, fetched once): any change
   invalidates the prompt cache.
 - Group/identify people by Telegram user id or eventer user id, never by display name.

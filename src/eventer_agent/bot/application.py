@@ -22,4 +22,5 @@ def build_application(telegram_token: str, conversation: Conversation) -> Applic
     app.add_handler(CommandHandler("help", handlers.help_command))
     app.add_handler(CommandHandler("reset", handlers.reset))
     app.add_handler(MessageHandler(PRIVATE_TEXT, handlers.chat))
+    app.add_error_handler(handlers.on_error)
     return app

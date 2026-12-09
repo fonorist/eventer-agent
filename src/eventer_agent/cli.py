@@ -24,6 +24,7 @@ from eventer_agent.gateway.mcp_client import McpGateway
 # token (https://api.telegram.org/bot<TOKEN>/...). Keep them at WARNING so no token
 # lands in a log. httpx = Telegram + Anthropic, httpx2 = the MCP client.
 NOISY_LOGGERS = ("httpx", "httpcore", "httpx2", "httpcore2")
+CLAUDE_TIMEOUT_SECONDS = 60.0  # one Claude call; the whole answer has its own limit
 
 
 def setup_logging(settings: Settings) -> None:
@@ -36,7 +37,12 @@ def setup_logging(settings: Settings) -> None:
 
 
 def build_conversation(settings: Settings) -> Conversation:
-    client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
+    # The SDK's default timeout is 10 minutes per request; one answer makes up to 8 calls.
+    client = anthropic.AsyncAnthropic(
+        api_key=settings.anthropic_api_key,
+        timeout=CLAUDE_TIMEOUT_SECONDS,
+        max_retries=2,  # retries rate limits / overload with backoff
+    )
     agent = Agent(
         # cast: the SDK's create() is overloaded (streaming or not), which a Protocol can't
         # spell out; the loop only uses the non-streaming form.

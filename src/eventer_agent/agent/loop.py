@@ -1,24 +1,31 @@
 """The agent loop: ask Claude, run the tools it asks for, give it the results, repeat.
 
 One call to `Agent.answer` = one incoming message. It opens one MCP connection acting as
-the sender, then loops until Claude answers in text or the step limit is reached:
+the sender, then loops until Claude answers in text:
 
     Claude --tool_use--> gateway.call(...) --tool_result--> Claude --text--> reply
 
+The LAST allowed call is made with tool_choice "none": Claude can't ask for more tools,
+so it has to tell the person what it did and what's left. (Running tools on the last
+step and then giving up would change things without anyone hearing about it.)
+
 Tool errors (not a member, item already claimed...) go back to Claude as errors with the
 server's fix-it message, so it can explain or try another way. Errors that stop the whole
-answer (network, API) are raised to the caller, which tells the person.
+answer (network, API, time limit) are raised to the caller - which can still see in
+`progress` what was already changed, so it never says a bare "try again" after the party
+was created (asking again would create it twice).
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 from zoneinfo import ZoneInfo
 
 from anthropic.types import Message, MessageParam, ToolParam, ToolResultBlockParam, Usage
+from mcp.types import Tool
 
-from eventer_agent.agent.prompts import system_prompt
+from eventer_agent.agent.prompts import ChatKind, system_prompt
 from eventer_agent.agent.tools import to_claude_tools
 from eventer_agent.gateway.mcp_client import McpGateway
 
@@ -26,11 +33,9 @@ MAX_STEPS = 8  # Claude calls per message; a normal request needs 2-4
 MAX_TOKENS = 1024  # per Claude call; answers are a few chat lines
 TIMEZONE = ZoneInfo("Asia/Jerusalem")  # the party's time zone, not the server's (UTC)
 
-GAVE_UP = (
-    "Sorry, that took too many steps and I stopped. Could you ask again in a simpler way, "
-    "one thing at a time?"
-)
 EMPTY = "Sorry, I have no answer for that. Could you say it differently?"
+
+Stop = Literal["done", "max_steps", "max_tokens", "refusal", "other"]
 
 
 class MessagesApi(Protocol):
@@ -44,15 +49,41 @@ def today_in_israel() -> date:
 
 
 @dataclass
+class Progress:
+    """What one answer has done so far. The caller creates it and keeps it, so it's
+    still readable when the answer fails or is cancelled half-way."""
+
+    tool_calls: list[str] = field(default_factory=list)  # every call, in order
+    changes: list[str] = field(default_factory=list)  # successful calls that change data
+
+
+@dataclass
 class AgentReply:
     text: str
-    stop: str  # "done", or why it stopped early: "max_steps", "max_tokens", "refusal"...
-    tool_calls: list[str] = field(default_factory=list)  # tool names, in call order
+    stop: Stop  # "done", or why it stopped early
     usage: list[Usage] = field(default_factory=list)  # one per Claude call (cost in B4)
 
 
 def _text_of(message: Message) -> str:
     return "\n".join(block.text for block in message.content if block.type == "text").strip()
+
+
+def _stop_of(message: Message) -> Stop:
+    match message.stop_reason:
+        case "end_turn" | "stop_sequence" | "tool_use":
+            return "done"
+        case "max_tokens" | "refusal":
+            return message.stop_reason
+        case _:
+            return "other"
+
+
+def read_only_names(tools: Sequence[Tool]) -> frozenset[str]:
+    """Tools the server marks read-only. Every other tool may change data: unknown =
+    assume it changes something (the safe side for "tell the person what was done")."""
+    return frozenset(
+        tool.name for tool in tools if tool.annotations and tool.annotations.read_only_hint
+    )
 
 
 class Agent:
@@ -66,6 +97,8 @@ class Agent:
         max_tokens: int = MAX_TOKENS,
         today: Callable[[], date] = today_in_israel,
     ) -> None:
+        if max_steps < 1:
+            raise ValueError("max_steps must be at least 1")
         self._api = api
         self._gateway = gateway
         self._model = model
@@ -74,16 +107,28 @@ class Agent:
         self._today = today
 
     async def answer(
-        self, *, token: str, name: str, history: list[MessageParam], text: str
+        self,
+        *,
+        token: str,
+        name: str,
+        history: list[MessageParam],
+        text: str,
+        progress: Progress,
+        chat: ChatKind = "private",
     ) -> AgentReply:
-        """Answer one message from the person who owns `token` (shown to Claude as `name`)."""
+        """Answer one message from the person who owns `token` (shown to Claude as `name`).
+        `progress` is filled in as tools run."""
         reply = AgentReply(text="", stop="done")
         async with self._gateway.connect(token) as mcp:
-            tools: list[ToolParam] = to_claude_tools(await mcp.tools())
-            system = system_prompt(name=name, today=self._today())
+            server_tools = await mcp.tools()
+            read_only = read_only_names(server_tools)
+            tools: list[ToolParam] = to_claude_tools(server_tools)
+            system = system_prompt(name=name, today=self._today(), chat=chat)
             messages: list[MessageParam] = [*history, {"role": "user", "content": text}]
 
-            for _ in range(self._max_steps):
+            for step in range(1, self._max_steps + 1):
+                last_step = step == self._max_steps
+                extra: dict[str, Any] = {"tool_choice": {"type": "none"}} if last_step else {}
                 response = await self._api.create(
                     model=self._model,
                     max_tokens=self._max_tokens,
@@ -91,23 +136,28 @@ class Agent:
                     tools=tools,
                     messages=messages,
                     # Automatic prompt caching: tools + system + earlier messages are
-                    # reused from the previous call at a tenth of the input price.
+                    # reused from the previous call at a fraction of the input price.
                     cache_control={"type": "ephemeral"},
+                    **extra,
                 )
                 reply.usage.append(response.usage)
                 messages.append({"role": "assistant", "content": response.content})
 
                 calls = [block for block in response.content if block.type == "tool_use"]
-                if response.stop_reason != "tool_use" or not calls:
+                if last_step or response.stop_reason != "tool_use" or not calls:
+                    # On the last step tools are never run, even if Claude asked anyway.
                     reply.text = _text_of(response) or EMPTY
-                    if response.stop_reason not in ("end_turn", "stop_sequence"):
-                        reply.stop = str(response.stop_reason)
+                    # step > 1 on the last step = every earlier call wanted tools, and this
+                    # one was forced to sum up instead.
+                    reply.stop = "max_steps" if last_step and step > 1 else _stop_of(response)
                     return reply
 
                 results: list[ToolResultBlockParam] = []
                 for call in calls:
-                    reply.tool_calls.append(call.name)
+                    progress.tool_calls.append(call.name)
                     outcome = await mcp.call(call.name, cast(dict[str, Any], call.input))
+                    if not outcome.is_error and call.name not in read_only:
+                        progress.changes.append(call.name)
                     results.append(
                         {
                             "type": "tool_result",
@@ -118,5 +168,4 @@ class Agent:
                     )
                 messages.append({"role": "user", "content": results})
 
-        reply.text, reply.stop = GAVE_UP, "max_steps"
-        return reply
+        raise AssertionError("unreachable: the last step always returns")  # pragma: no cover

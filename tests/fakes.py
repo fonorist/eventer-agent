@@ -51,6 +51,15 @@ def calls(tool: str, /, **arguments: Any) -> Step:
     return lambda request: message(tool_use(tool, **arguments))
 
 
+def fails(error: Exception) -> Step:
+    """A Claude call that raises (API down, rate limit...)."""
+
+    def step(request: dict[str, Any]) -> Message:
+        raise error
+
+    return step
+
+
 def last_tool_results(request: dict[str, Any]) -> list[dict[str, Any]]:
     """The tool_result blocks the loop sent in this request (its last user message)."""
     content = request["messages"][-1]["content"]
