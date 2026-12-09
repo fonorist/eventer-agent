@@ -179,7 +179,7 @@ Effect on the 6-month plan: P1 ships ~Dec 25 instead of Dec 15. P3 (flagship) st
 
 Each task ≈ one evening (2–2.5 h). ✅ = done-when check. For exact syntax (MCP SDK v2 client, Anthropic SDK, python-telegram-bot), **read the current docs at the task**, don't trust memory.
 
-- [ ] **B0 Setup + echo bot** [OK]
+- [x] **B0 Setup + echo bot** [OK] — done 2026-12-07: echo + /start + /help work in Telegram (@fonorist_eventer_bot), CI green on Ubuntu + Windows, `main` protected (required checks, no force push)
   - George: BotFather → create the bot (you pick the name), keep privacy mode ON, set the command list. Anthropic Console: new workspace "eventer-agent", API key, spend limit $20, alert at 50%.
   - Scaffold (done 2026-12-07): uv package, `config.py` (env settings; token never in repr), `bot/` (`/start`, `/help`, echo in private chats only), `cli.py` (`eventer-agent run`, polling; httpx logs silenced because Telegram URLs contain the token), unit tests (24, 100%), CI copied from P1, `CLAUDE.md`, `.env.example`. Dependencies are added by the task that first uses them (B1: anthropic + mcp; B2: sqlmodel + cryptography; B5: fastapi + uvicorn) instead of all at once.
   - George: `git init`, first commit, create the public GitHub repo `eventer-agent`, push, protect `main` like P1.
