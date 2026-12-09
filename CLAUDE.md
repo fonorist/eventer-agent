@@ -8,15 +8,21 @@ non-obvious choices briefly.
 
 ## Commands
 - `uv sync` — install
-- `uv run --env-file .env eventer-agent run` — run the bot locally (polling; needs `.env`, see `.env.example`)
-- `uv run pytest` — tests (`--cov` for coverage)
+- `uv run --env-file .env eventer-agent run` — run the bot locally (polling; needs `.env`, see `.env.example`,
+  and a local eventer-mcp: `uv run eventer-mcp run --transport http` in its folder)
+- `uv run pytest` — tests (`--cov` for coverage); `tests/integration` runs a real eventer-mcp in-process
+  with a scripted Claude (`tests/fakes.py`: `ScriptedClaude`, `calls`, `says`)
 - `uv run ruff check . && uv run ruff format .` — lint + format
 - `uv run pyright` — types
 
 ## Library versions — check the docs, don't trust memory
 - python-telegram-bot **v22** (async; `Application`, handlers, `filters`).
-- Anthropic Python SDK **v2** (Messages API, tool use, prompt caching) — from B1.
-- Official MCP Python SDK **v2** (`mcp>=2.3,<3`) **client** side — from B1. v1 snippets are outdated.
+- Anthropic Python SDK **v2** (Messages API, tool use, prompt caching). Uses httpx2. Top-level
+  `cache_control={"type": "ephemeral"}` = automatic prompt caching (tools + system + messages).
+- Official MCP Python SDK **v2** (`mcp>=2.3,<3`) **client** side: `Client(streamable_http_client(url,
+  http_client=httpx2.AsyncClient(headers=...)))`. v1 snippets are outdated.
+- The MCP client's task group wraps errors raised inside `async with Client` in an ExceptionGroup;
+  `McpGateway.connect` unwraps a single one so callers can catch the real type.
 Before using an API you haven't used in this repo yet, read its current docs page.
 
 ## Rules
@@ -35,8 +41,11 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   and Santa list in the plan. Only the same person's tap, before it expires, runs the call.
 - The server enforces permissions; the bot's policy only decides what may be *shown* where and what
   needs a tap. Never rely on the bot's policy alone for a permission.
-- Handlers stay thin: read the update, call one function, reply. Logic lives in `agent/`, `accounts`,
-  `features/` so it can be tested without Telegram.
+- Handlers stay thin: read the update, call one function, reply. Logic lives in `agent/` (e.g.
+  `agent/conversation.py`), `accounts`, `features/` so it can be tested without Telegram.
+- Logs never contain message text or tool results (private), only what was done and what it cost.
+- The tool list sent to Claude must stay byte-for-byte stable (sorted, fetched once): any change
+  invalidates the prompt cache.
 - Group/identify people by Telegram user id or eventer user id, never by display name.
 - No `assert` for real checks (`python -O` removes them): use `if ...: raise`.
 - Tests: no network. Telegram is faked; Claude is a scripted fake in integration tests; evals with
