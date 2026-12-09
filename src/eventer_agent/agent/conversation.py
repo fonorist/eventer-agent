@@ -21,7 +21,7 @@ import httpx2
 from mcp import MCPError
 
 from eventer_agent.agent.history import ChatHistory
-from eventer_agent.agent.loop import Agent, AgentReply, Progress
+from eventer_agent.agent.loop import EMPTY, Agent, AgentReply, Progress
 
 log = logging.getLogger(__name__)
 
@@ -40,9 +40,23 @@ ALREADY_DONE = (
     "Before that, I had already done this: {done}. "
     "Please check before asking again, so nothing is done twice."
 )
+MAYBE_DONE = (
+    "I was in the middle of this when it stopped, so it may have happened: {doing}. "
+    "Please check before asking again."
+)
 
-# Failures of eventer-mcp or the way to it (HTTP, MCP protocol, server asleep).
-PLANNER_ERRORS: tuple[type[BaseException], ...] = (httpx2.HTTPError, MCPError, OSError)
+# Failures of eventer-mcp or the way to it (HTTP, MCP protocol, server asleep, and the
+# MCP transport's own stream errors when a connection drops).
+PLANNER_ERRORS: tuple[type[BaseException], ...] = (
+    httpx2.HTTPError,
+    MCPError,
+    OSError,
+    anyio.BrokenResourceError,
+    anyio.ClosedResourceError,
+    anyio.EndOfStream,
+)
+# Answers that may not say (fully) what was done: cut off, refused, other, or empty.
+COMPLETE_STOPS = ("done", "max_steps")
 
 
 @dataclass(frozen=True)
@@ -63,9 +77,22 @@ def _readable(tool_names: list[str]) -> str:
 
 
 def _where(error: BaseException) -> str:
-    """file:line of the last frames - enough to find the bug, without any values."""
-    frames = traceback.extract_tb(error.__traceback__)[-3:]
-    return " < ".join(f"{Path(frame.filename).name}:{frame.lineno}" for frame in reversed(frames))
+    """file:line of the last frames in OUR code (library frames say little), without any
+    values. Falls back to the last frames anywhere."""
+    frames = traceback.extract_tb(error.__traceback__)
+    ours = [frame for frame in frames if "eventer_agent" in Path(frame.filename).parts]
+    shown = (ours or frames)[-3:]
+    return " < ".join(f"{Path(frame.filename).name}:{frame.lineno}" for frame in reversed(shown))
+
+
+def _progress_note(progress: Progress) -> str | None:
+    """What the person must know before asking again, or None if nothing changed."""
+    notes = []
+    if progress.changes:
+        notes.append(ALREADY_DONE.format(done=_readable(progress.changes)))
+    if progress.in_flight:
+        notes.append(MAYBE_DONE.format(doing=_readable([progress.in_flight])))
+    return "\n\n".join(notes) or None
 
 
 def _failure_message(error: Exception) -> str:
@@ -114,23 +141,30 @@ class Conversation:
         except Exception as error:
             return self._failed(incoming, progress, error)
 
-        self.history.add(incoming.chat_id, incoming.text, reply.text)
+        text = reply.text
+        note = _progress_note(progress)
+        if note and (reply.stop not in COMPLETE_STOPS or reply.text == EMPTY):
+            # Cut off, refused or empty after a change: the answer may not say what was done.
+            text = f"{text}\n\n{note}"
+        self.history.add(incoming.chat_id, incoming.text, text)
         self._log_answer(reply, progress)
-        return reply.text
+        return text
 
     def _failed(self, incoming: Incoming, progress: Progress, error: Exception) -> str:
         # Only the type and the place: str(error) may contain tool arguments or results.
         log.error(
-            "answer failed: error=%s at %s tools=%s changes=%s",
+            "answer failed: error=%s at %s tools=%s changes=%s in_flight=%s",
             type(error).__name__,
             _where(error),
             ",".join(progress.tool_calls) or "-",
             ",".join(progress.changes) or "-",
+            progress.in_flight or "-",
         )
         message = _failure_message(error)
-        if not progress.changes:
+        note = _progress_note(progress)
+        if note is None:
             return message  # nothing happened: safe to just try again; nothing to remember
-        text = f"{message}\n\n{ALREADY_DONE.format(done=_readable(progress.changes))}"
+        text = f"{message}\n\n{note}"
         # Remembered, so the next answer knows what already happened.
         self.history.add(incoming.chat_id, incoming.text, text)
         return text

@@ -55,6 +55,10 @@ class Progress:
 
     tool_calls: list[str] = field(default_factory=list)  # every call, in order
     changes: list[str] = field(default_factory=list)  # successful calls that change data
+    # A changing call that was sent but hasn't answered yet. If the answer breaks off here
+    # (time limit, dropped connection, read timeout), the server may well have saved it:
+    # the person must hear "I may have done this", never a bare "try again".
+    in_flight: str | None = None
 
 
 @dataclass
@@ -128,6 +132,8 @@ class Agent:
 
             for step in range(1, self._max_steps + 1):
                 last_step = step == self._max_steps
+                # Changing tool_choice costs the cached messages on that one call (the
+                # prompt cache keys on it) - rare: only answers that reach the last step.
                 extra: dict[str, Any] = {"tool_choice": {"type": "none"}} if last_step else {}
                 response = await self._api.create(
                     model=self._model,
@@ -148,15 +154,20 @@ class Agent:
                     # On the last step tools are never run, even if Claude asked anyway.
                     reply.text = _text_of(response) or EMPTY
                     # step > 1 on the last step = every earlier call wanted tools, and this
-                    # one was forced to sum up instead.
+                    # one was forced to sum up instead. (If Claude would have finished on its
+                    # own right then, it's still labelled max_steps: telemetry only.)
                     reply.stop = "max_steps" if last_step and step > 1 else _stop_of(response)
                     return reply
 
                 results: list[ToolResultBlockParam] = []
                 for call in calls:
                     progress.tool_calls.append(call.name)
+                    changing = call.name not in read_only
+                    if changing:
+                        progress.in_flight = call.name  # set BEFORE the call (see Progress)
                     outcome = await mcp.call(call.name, cast(dict[str, Any], call.input))
-                    if not outcome.is_error and call.name not in read_only:
+                    progress.in_flight = None  # answered: we know whether it happened
+                    if changing and not outcome.is_error:
                         progress.changes.append(call.name)
                     results.append(
                         {

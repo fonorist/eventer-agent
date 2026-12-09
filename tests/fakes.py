@@ -1,16 +1,19 @@
 """Test doubles shared by unit and integration tests."""
 
 import copy
+import inspect
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import anyio
 from anthropic.types import Message, TextBlock, ToolUseBlock, Usage
 
 # One scripted Claude turn: gets the request (model, system, tools, messages...) and
 # returns Claude's answer. A function, so a step can use ids from earlier tool results.
-Step = Callable[[dict[str, Any]], Message]
+# It may also return an awaitable (e.g. `hangs()`), which is awaited.
+Step = Callable[[dict[str, Any]], Message | Awaitable[Message]]
 
 # `token = await new_user("George")` (fixture in tests/integration/conftest.py)
 NewUser = Callable[[str], Awaitable[str]]
@@ -60,6 +63,16 @@ def fails(error: Exception) -> Step:
     return step
 
 
+def hangs(seconds: float = 3600) -> Step:
+    """A Claude call that doesn't come back (for time-limit tests)."""
+
+    async def wait() -> Message:
+        await anyio.sleep(seconds)
+        raise AssertionError("should have been cancelled by the time limit")
+
+    return lambda request: wait()
+
+
 def last_tool_results(request: dict[str, Any]) -> list[dict[str, Any]]:
     """The tool_result blocks the loop sent in this request (its last user message)."""
     content = request["messages"][-1]["content"]
@@ -85,7 +98,8 @@ class ScriptedClaude:
             raise AssertionError(
                 f"Claude was called {index + 1} times; the script has {len(self.steps)}"
             )
-        return self.steps[index](kwargs)
+        result = self.steps[index](kwargs)
+        return await result if inspect.isawaitable(result) else result
 
 
 @dataclass

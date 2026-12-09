@@ -16,10 +16,11 @@ from eventer_agent.agent.conversation import (
     AI_TROUBLE,
     ALREADY_DONE,
     PLANNER_TROUBLE,
+    TOO_SLOW,
     Conversation,
     Incoming,
 )
-from eventer_agent.agent.loop import Agent, Progress
+from eventer_agent.agent.loop import EMPTY, Agent, Progress
 from eventer_agent.gateway.mcp_client import McpGateway
 from tests.fakes import (
     NewUser,
@@ -27,6 +28,7 @@ from tests.fakes import (
     ScriptedClaude,
     calls,
     fails,
+    hangs,
     last_result_json,
     last_tool_results,
     message,
@@ -123,7 +125,11 @@ async def test_a_refused_tool_call_reaches_claude_as_an_error_and_is_no_change(
     with check:
         assert "list_my_events" in result["content"]  # the server's fix-it hint
     with check:
-        assert (reply.text, progress.changes) == ("I couldn't find it.", [])
+        assert (reply.text, progress.changes, progress.in_flight) == (
+            "I couldn't find it.",
+            [],
+            None,
+        )
 
 
 async def test_read_only_tools_are_not_counted_as_changes(
@@ -286,8 +292,8 @@ async def test_the_tool_list_is_fetched_once_per_gateway(
 # --- Conversation over the real gateway: failures become friendly messages -------------
 
 
-def _conversation(claude: Any, gateway: McpGateway, token: str) -> Conversation:
-    return Conversation(_agent(claude, gateway), eventer_token=token, owner_telegram_id=1)
+def _conversation(claude: Any, gateway: McpGateway, token: str, **kwargs: Any) -> Conversation:
+    return Conversation(_agent(claude, gateway), eventer_token=token, owner_telegram_id=1, **kwargs)
 
 
 def _hi() -> Incoming:
@@ -348,3 +354,52 @@ async def test_an_unreachable_server_becomes_a_friendly_message() -> None:
 
     # Assert
     assert reply == PLANNER_TROUBLE
+
+
+async def test_the_time_limit_cancels_through_the_mcp_connection_and_reports_the_change(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    """The cancel crosses the MCP client's task group and the gateway's unwrapping and must
+    still arrive as a TimeoutError (guards against MCP SDK changes)."""
+    # Arrange - the party is created, then Claude never answers
+    george = await new_user("George")
+    claude = ScriptedClaude([calls("create_event", **NYE), hangs()])
+    conversation = _conversation(claude, gateway, george, answer_timeout=1.0)
+
+    # Act
+    reply = await conversation.reply_to(_hi())
+
+    # Assert
+    assert reply == f"{TOO_SLOW}\n\n{ALREADY_DONE.format(done='create event')}"
+
+
+@pytest.mark.parametrize("stop", ["max_tokens", "refusal"])
+async def test_an_answer_cut_off_after_a_change_still_says_what_was_done(
+    gateway: McpGateway, new_user: NewUser, stop: str
+) -> None:
+    """Cut off while writing the next tool call: no text, but the party exists."""
+    # Arrange
+    george = await new_user("George")
+    claude = ScriptedClaude([calls("create_event", **NYE), lambda request: message(stop=stop)])
+    conversation = _conversation(claude, gateway, george)
+
+    # Act
+    reply = await conversation.reply_to(_hi())
+
+    # Assert - told, and remembered for the next message
+    expected = f"{EMPTY}\n\n{ALREADY_DONE.format(done='create event')}"
+    assert (reply, conversation.history.messages(1)[-1]["content"]) == (expected, expected)
+
+
+async def test_a_normal_answer_after_a_change_has_no_extra_note(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange
+    george = await new_user("George")
+    claude = ScriptedClaude([calls("create_event", **NYE), says("Party created!")])
+
+    # Act
+    reply = await _conversation(claude, gateway, george).reply_to(_hi())
+
+    # Assert - Claude said it itself
+    assert reply == "Party created!"

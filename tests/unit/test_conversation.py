@@ -14,6 +14,7 @@ from pytest_check import check
 from eventer_agent.agent.conversation import (
     AI_TROUBLE,
     ALREADY_DONE,
+    MAYBE_DONE,
     NOT_OPEN,
     OUR_BUG,
     PLANNER_TROUBLE,
@@ -39,11 +40,13 @@ class FakeAgent:
         *,
         error: Exception | None = None,
         changes: tuple[str, ...] = (),
+        in_flight: str | None = None,
         hang: bool = False,
     ) -> None:
         self.text = text
         self.error = error
         self.changes = changes
+        self.in_flight = in_flight
         self.hang = hang
         self.calls: list[dict[str, Any]] = []
 
@@ -51,6 +54,7 @@ class FakeAgent:
         self.calls.append(kwargs)
         progress.tool_calls.extend(["list_my_events", *self.changes])
         progress.changes.extend(self.changes)
+        progress.in_flight = self.in_flight
         if self.hang:
             await anyio.sleep(60)
         if self.error:
@@ -149,10 +153,13 @@ async def test_reset_forgets_the_chat() -> None:
         (httpx2.ConnectError("refused"), PLANNER_TROUBLE),
         (MCPError(code=-32603, message="server error"), PLANNER_TROUBLE),
         (ConnectionRefusedError("eventer-mcp is asleep"), PLANNER_TROUBLE),
+        (anyio.BrokenResourceError(), PLANNER_TROUBLE),
+        (anyio.ClosedResourceError(), PLANNER_TROUBLE),
+        (anyio.EndOfStream(), PLANNER_TROUBLE),
         (TimeoutError(), TOO_SLOW),
         (KeyError("a bug in our code"), OUR_BUG),
     ],
-    ids=["claude_api", "http", "mcp", "os", "timeout", "our_bug"],
+    ids=["claude_api", "http", "mcp", "os", "broken", "closed", "eof", "timeout", "our_bug"],
 )
 async def test_each_failure_gets_its_own_message_and_is_not_remembered(
     error: Exception, expected: str
@@ -215,7 +222,7 @@ async def test_a_failure_is_logged_by_type_and_place_never_by_its_text(
 
     # Assert
     with check:
-        assert "error=ValueError at test_conversation.py:" in caplog.text
+        assert "error=ValueError at conversation.py:" in caplog.text  # our frame, not the test's
     with check:
         assert "changes=add_item" in caplog.text
     with check:
@@ -241,3 +248,33 @@ async def test_an_answer_is_logged_with_what_was_done_but_never_the_message(
         assert "cache_read=80 cache_write=7" in caplog.text
     with check:
         assert SECRET_TEXT not in caplog.text and "secret plans" not in caplog.text
+
+
+async def test_a_call_broken_off_midway_says_it_may_have_happened() -> None:
+    # Arrange - one change done, the next one was sent when the connection dropped
+    agent = FakeAgent(
+        error=httpx2.ReadTimeout("no answer"), changes=("create_event",), in_flight="add_item"
+    )
+    conversation = _conversation(agent)
+
+    # Act
+    reply = await conversation.reply_to(_from(OWNER))
+
+    # Assert
+    done = ALREADY_DONE.format(done="create event")
+    maybe = MAYBE_DONE.format(doing="add item")
+    assert (reply, conversation.history.messages(10)[-1]["content"]) == (
+        f"{PLANNER_TROUBLE}\n\n{done}\n\n{maybe}",
+        f"{PLANNER_TROUBLE}\n\n{done}\n\n{maybe}",
+    )
+
+
+async def test_only_a_call_in_flight_is_still_reported() -> None:
+    # Arrange
+    conversation = _conversation(FakeAgent(error=TimeoutError(), in_flight="create_event"))
+
+    # Act
+    reply = await conversation.reply_to(_from(OWNER))
+
+    # Assert
+    assert reply == f"{TOO_SLOW}\n\n{MAYBE_DONE.format(doing='create event')}"

@@ -50,7 +50,10 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   nobody would hear about.
 - Anything that changed data during an answer is in `Progress.changes` (tools not marked read-only that
   succeeded). A failed answer with changes must tell the person what was already done - a bare
-  "try again" would do it twice. Same reason edited Telegram messages are ignored.
+  "try again" would do it twice. Same reason edited Telegram messages are ignored. A changing call is
+  marked `Progress.in_flight` BEFORE it is sent: if the answer breaks off there, the server may have
+  saved it, and the person is told it "may have happened". A cut-off/refused/empty answer after a change
+  gets the same note.
 - The tool list sent to Claude must stay byte-for-byte stable (sorted, fetched once): any change
   invalidates the prompt cache.
 - Group/identify people by Telegram user id or eventer user id, never by display name.
