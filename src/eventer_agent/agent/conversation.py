@@ -14,17 +14,21 @@ hold tool arguments or results (private).
 
 import logging
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Protocol
 
 import anthropic
 import anyio
 import httpx2
+from anthropic.types import MessageParam
 from mcp import MCPError
 
 from eventer_agent.agent.history import ChatHistory
 from eventer_agent.agent.loop import Agent, AgentReply, Progress
+from eventer_agent.agent.prompts import today_in_israel, user_turn
 from eventer_agent.agent.texts import TEXTS, Lang, Texts, readable
 
 log = logging.getLogger(__name__)
@@ -108,16 +112,19 @@ class Conversation:
         *,
         history: ChatHistory | None = None,
         answer_timeout: float = ANSWER_TIMEOUT_SECONDS,
+        today: Callable[[], date] = today_in_israel,
     ) -> None:
         self._agent = agent
         self._accounts = accounts
         self.history = history or ChatHistory()
         self._answer_timeout = answer_timeout
+        self._today = today
 
     async def reply_to(self, incoming: Incoming) -> str:
         """The reply to send back (bot/render.py splits it for Telegram if needed)."""
         texts = TEXTS[incoming.lang]
         progress = Progress()
+        turn: MessageParam | None = None  # the message as Claude gets it (kept in history)
         try:
             # The account lookup is inside the time limit and the error handling too: it
             # reads the database and decrypts, and the person must get an answer either way.
@@ -125,26 +132,33 @@ class Conversation:
                 account = await self._accounts.account_for(incoming.user_id)
                 if account is None:
                     return texts.not_open.format(user_id=incoming.user_id)
+                turn = user_turn(
+                    name=account.display_name or incoming.name,
+                    today=self._today(),
+                    chat="private",
+                    text=incoming.text,
+                )
                 reply = await self._agent.answer(
                     token=account.token,
-                    name=account.display_name or incoming.name,
                     history=self.history.messages(incoming.chat_id),
-                    text=incoming.text,
+                    turn=turn,
                     progress=progress,
                 )
         except Exception as error:
-            return self._failed(incoming, progress, error)
+            return self._failed(incoming, turn, progress, error)
 
         text = reply.text or texts.empty
         note = _progress_note(progress, incoming.lang)
         if note and (reply.stop not in COMPLETE_STOPS or not reply.text):
             # Cut off, refused or empty after a change: the answer may not say what was done.
             text = f"{text}\n\n{note}"
-        self.history.add(incoming.chat_id, incoming.text, text)
+        self.history.add(incoming.chat_id, turn, text)
         self._log_answer(reply, progress)
         return text
 
-    def _failed(self, incoming: Incoming, progress: Progress, error: Exception) -> str:
+    def _failed(
+        self, incoming: Incoming, turn: MessageParam | None, progress: Progress, error: Exception
+    ) -> str:
         # Only the type and the place: str(error) may contain tool arguments or results.
         log.error(
             "answer failed: error=%s at %s tools=%s changes=%s in_flight=%s",
@@ -156,11 +170,11 @@ class Conversation:
         )
         message = _failure_message(error, TEXTS[incoming.lang])
         note = _progress_note(progress, incoming.lang)
-        if note is None:
+        if note is None or turn is None:
             return message  # nothing happened: safe to just try again; nothing to remember
         text = f"{message}\n\n{note}"
         # Remembered, so the next answer knows what already happened.
-        self.history.add(incoming.chat_id, incoming.text, text)
+        self.history.add(incoming.chat_id, turn, text)
         return text
 
     @staticmethod

@@ -1,6 +1,7 @@
 """One message -> the reply (agent/conversation.py), with a fake agent."""
 
 import logging
+from datetime import date
 from typing import Any, cast
 
 import anthropic
@@ -14,11 +15,13 @@ from pytest_check import check
 from eventer_agent.accounts import SingleOwner
 from eventer_agent.agent.conversation import Account, Conversation, Incoming
 from eventer_agent.agent.loop import Agent, AgentReply, Progress
+from eventer_agent.agent.prompts import user_turn
 from eventer_agent.agent.texts import EN, HE, RU, Lang
 
 pytestmark = pytest.mark.anyio
 
 OWNER = 42
+TODAY = date(2026, 12, 12)
 SECRET_TEXT = "my secret party plans"
 SECRET_VALUE = "secret-tool-argument-123"
 
@@ -66,9 +69,12 @@ class FakeAgent:
 
 
 def _conversation(agent: FakeAgent, **kwargs: Any) -> Conversation:
-    return Conversation(
-        cast(Agent, agent), SingleOwner(token="etk_george", owner_id=OWNER), **kwargs
-    )
+    accounts = SingleOwner(token="etk_george", owner_id=OWNER)
+    return Conversation(cast(Agent, agent), accounts, today=lambda: TODAY, **kwargs)
+
+
+def _turn(text: str, name: str = "George") -> Any:
+    return user_turn(name=name, today=TODAY, chat="private", text=text)
 
 
 def _from(user_id: int, text: str = "hi", lang: Lang = "en") -> Incoming:
@@ -85,7 +91,7 @@ async def test_the_owner_gets_the_agents_answer_as_his_eventer_user() -> None:
     # Assert
     assert (reply, agent.calls) == (
         "Sure!",
-        [{"token": "etk_george", "name": "George", "history": [], "text": "my events?"}],
+        [{"token": "etk_george", "history": [], "turn": _turn("my events?")}],
     )
 
 
@@ -114,7 +120,7 @@ async def test_the_next_message_carries_the_previous_turn() -> None:
 
     # Assert
     assert agent.calls[1]["history"] == [
-        {"role": "user", "content": "create a party"},
+        _turn("create a party"),  # exactly as sent, note included
         {"role": "assistant", "content": "Party created."},
     ]
 
@@ -180,7 +186,7 @@ async def test_a_failure_after_changes_says_what_was_done_and_remembers_it() -> 
     assert (reply, conversation.history.messages(10)) == (
         expected,
         [
-            {"role": "user", "content": "party + 2 items"},
+            _turn("party + 2 items"),
             {"role": "assistant", "content": expected},
         ],
     )
@@ -342,10 +348,13 @@ async def test_the_stored_display_name_wins_over_the_telegram_name() -> None:
     agent = FakeAgent()
 
     # Act
-    await Conversation(cast(Agent, agent), Stored()).reply_to(_from(7))
+    await Conversation(cast(Agent, agent), Stored(), today=lambda: TODAY).reply_to(_from(7))
 
     # Assert
-    assert (agent.calls[0]["token"], agent.calls[0]["name"]) == ("etk_dana", "Dana K")
+    assert (agent.calls[0]["token"], agent.calls[0]["turn"]) == (
+        "etk_dana",
+        _turn("hi", name="Dana K"),
+    )
 
 
 def test_an_account_never_shows_its_token() -> None:

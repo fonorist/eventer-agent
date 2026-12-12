@@ -16,17 +16,18 @@ Lang = Literal["en", "he", "ru"]
 
 
 def _script_of(text: str) -> Lang | None:
-    """The language whose letters the text mostly uses, or None (emoji, digits, empty)."""
-    counts: dict[Lang, int] = {"he": 0, "ru": 0, "en": 0}
-    for char in text:
-        if "\u0590" <= char <= "\u05ff":
-            counts["he"] += 1
-        elif "\u0400" <= char <= "\u04ff":
-            counts["ru"] += 1
-        elif char.isascii() and char.isalpha():
-            counts["en"] += 1
-    best = max(counts, key=lambda lang: counts[lang])
-    return best if counts[best] else None
+    """The language of the text's letters, or None (emoji, digits, empty).
+
+    Hebrew and Russian messages are full of Latin words (Coca-Cola, links), but English
+    messages almost never contain Hebrew or Cyrillic letters. So any Hebrew or Cyrillic
+    letter means he or ru (whichever has more); English only when there are neither."""
+    hebrew = sum("\u0590" <= char <= "\u05ff" for char in text)
+    cyrillic = sum("\u0400" <= char <= "\u04ff" for char in text)
+    if hebrew or cyrillic:
+        return "he" if hebrew >= cyrillic else "ru"
+    if any(char.isascii() and char.isalpha() for char in text):
+        return "en"
+    return None
 
 
 def lang_of(language_code: str | None, text: str | None = None) -> Lang:

@@ -16,11 +16,9 @@ answer (network, API, time limit) are raised to the caller - which can still see
 was created (asking again would create it twice).
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
 from typing import Any, Literal, Protocol, cast
-from zoneinfo import ZoneInfo
 
 from anthropic.types import (
     Message,
@@ -32,13 +30,12 @@ from anthropic.types import (
 )
 from mcp.types import Tool
 
-from eventer_agent.agent.prompts import SYSTEM_PROMPT, ChatKind, context_note
+from eventer_agent.agent.prompts import SYSTEM_PROMPT
 from eventer_agent.agent.tools import to_claude_tools
 from eventer_agent.gateway.mcp_client import McpGateway
 
 MAX_STEPS = 8  # Claude calls per message; a normal request needs 2-4
 MAX_TOKENS = 1024  # per Claude call; answers are a few chat lines
-TIMEZONE = ZoneInfo("Asia/Jerusalem")  # the party's time zone, not the server's (UTC)
 
 # Prompt caching. A request is cached as a prefix: tools, then system, then messages.
 # - The breakpoint at the end of the system prompt caches tools + system, which are the
@@ -58,10 +55,6 @@ class MessagesApi(Protocol):
     """The part of the Anthropic client the loop uses (tests pass a scripted fake)."""
 
     async def create(self, **kwargs: Any) -> Message: ...
-
-
-def today_in_israel() -> date:
-    return datetime.now(TIMEZONE).date()
 
 
 @dataclass
@@ -115,7 +108,6 @@ class Agent:
         model: str,
         max_steps: int = MAX_STEPS,
         max_tokens: int = MAX_TOKENS,
-        today: Callable[[], date] = today_in_israel,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -124,33 +116,23 @@ class Agent:
         self._model = model
         self._max_steps = max_steps
         self._max_tokens = max_tokens
-        self._today = today
 
     async def answer(
         self,
         *,
         token: str,
-        name: str,
         history: list[MessageParam],
-        text: str,
+        turn: MessageParam,
         progress: Progress,
-        chat: ChatKind = "private",
     ) -> AgentReply:
-        """Answer one message from the person who owns `token` (shown to Claude as `name`).
-        `progress` is filled in as tools run."""
+        """Answer `turn` (the new message, built by prompts.user_turn) for the person who
+        owns `token`. `progress` is filled in as tools run."""
         reply = AgentReply(text="", stop="done")
         async with self._gateway.connect(token) as mcp:
             server_tools = await mcp.tools()
             read_only = read_only_names(server_tools)
             tools: list[ToolParam] = to_claude_tools(server_tools)
-            note = context_note(name=name, today=self._today(), chat=chat)
-            messages: list[MessageParam] = [
-                *history,
-                {
-                    "role": "user",
-                    "content": [{"type": "text", "text": note}, {"type": "text", "text": text}],
-                },
-            ]
+            messages: list[MessageParam] = [*history, turn]
 
             for step in range(1, self._max_steps + 1):
                 last_step = step == self._max_steps

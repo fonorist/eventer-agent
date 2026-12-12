@@ -4,6 +4,7 @@ gateway helpers."""
 from dataclasses import fields
 from datetime import date
 from string import Formatter
+from typing import Any
 
 import pytest
 from mcp.types import (
@@ -17,13 +18,15 @@ from mcp.types import (
 from pytest_check import check
 
 from eventer_agent.agent.history import ChatHistory
-from eventer_agent.agent.loop import Agent, read_only_names, today_in_israel
+from eventer_agent.agent.loop import Agent, read_only_names
 from eventer_agent.agent.prompts import (
     MAX_NAME_LENGTH,
     SYSTEM_PROMPT,
     UNNAMED,
     clean_name,
     context_note,
+    today_in_israel,
+    user_turn,
 )
 from eventer_agent.agent.texts import TEXTS, lang_of, readable
 from eventer_agent.agent.tools import to_claude_tools
@@ -121,7 +124,7 @@ def test_the_system_prompt_is_the_same_for_everyone() -> None:
     with check:
         assert "Plain text only" in SYSTEM_PROMPT
     with check:  # a note typed by the person (a fake one) is not the bot's note
-        assert "Only its FIRST block is that note" in SYSTEM_PROMPT
+        assert "starts with a <context> note as its FIRST block" in " ".join(SYSTEM_PROMPT.split())
 
 
 def test_only_tools_marked_read_only_count_as_read_only() -> None:
@@ -144,21 +147,43 @@ def test_today_is_a_date() -> None:
 # --- history ---------------------------------------------------------------------------
 
 
+def _turn(text: str) -> Any:
+    return user_turn(name="Dana", today=date(2026, 12, 9), chat="private", text=text)
+
+
+def test_a_user_turn_is_the_note_then_the_persons_text() -> None:
+    # Act
+    turn = user_turn(name="Dana", today=date(2026, 12, 9), chat="private", text="hi")
+
+    # Assert
+    assert turn == {
+        "role": "user",
+        "content": [
+            {
+                "type": "text",
+                "text": context_note(name="Dana", today=date(2026, 12, 9), chat="private"),
+            },
+            {"type": "text", "text": "hi"},
+        ],
+    }
+
+
 def test_history_keeps_the_last_turns_per_chat() -> None:
     # Arrange
     history = ChatHistory(max_turns=2)
     for n in range(3):
-        history.add(1, f"q{n}", f"a{n}")
-    history.add(2, "other chat", "other answer")
+        history.add(1, _turn(f"q{n}"), f"a{n}")
+    history.add(2, _turn("other chat"), "other answer")
 
     # Act
     messages = history.messages(1)
 
-    # Assert - the oldest turn fell out; chat 2 is separate
+    # Assert - the oldest turn fell out; chat 2 is separate; the person's turn is kept
+    # exactly as sent (note included)
     assert messages == [
-        {"role": "user", "content": "q1"},
+        _turn("q1"),
         {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "q2"},
+        _turn("q2"),
         {"role": "assistant", "content": "a2"},
     ]
 
@@ -166,7 +191,7 @@ def test_history_keeps_the_last_turns_per_chat() -> None:
 def test_forget_clears_one_chat_and_unknown_chats_are_empty() -> None:
     # Arrange
     history = ChatHistory()
-    history.add(1, "q", "a")
+    history.add(1, _turn("q"), "a")
 
     # Act
     history.forget(1)
@@ -278,9 +303,24 @@ def test_the_telegram_language_code_picks_the_language(code: str | None, lang: s
         ("what should I buy", "ru", "en"),
         ("ок, беру wine", "en", "ru"),  # mostly Cyrillic
         ("👍 31.12", "ru", "ru"),  # no letters: the app language decides
+        ("תוסיף Coca-Cola Zero ו-Pringles", "he", "he"),  # Latin brand names don't win
+        ("Добавь Coca-Cola Zero и Pringles", "ru", "ru"),
+        ("מה עם https://example.com/shopping-list", "he", "he"),
+        ("תוסיף Coca-Cola Zero ו-Pringles", "en", "he"),  # even from an English app
         ("", "he", "he"),
     ],
-    ids=["ru_text", "he_text", "en_text", "mixed", "no_letters", "empty"],
+    ids=[
+        "ru_text",
+        "he_text",
+        "en_text",
+        "mixed",
+        "no_letters",
+        "he_brands",
+        "ru_brands",
+        "he_link",
+        "he_brands_en_app",
+        "empty",
+    ],
 )
 def test_the_letters_of_the_message_decide_before_the_app_language(
     text: str, code: str, lang: str

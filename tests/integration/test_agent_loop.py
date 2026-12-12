@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 from eventer_agent.accounts import SingleOwner
 from eventer_agent.agent.conversation import Conversation, Incoming
 from eventer_agent.agent.loop import Agent, Progress, read_only_names
-from eventer_agent.agent.prompts import SYSTEM_PROMPT, context_note
+from eventer_agent.agent.prompts import SYSTEM_PROMPT, user_turn
 from eventer_agent.agent.texts import EN, TOOL_WORDS
 from eventer_agent.gateway.mcp_client import McpGateway
 from tests.fakes import (
@@ -43,13 +43,17 @@ API_DOWN = anthropic.APIConnectionError(request=httpx2.Request("POST", "https://
 
 
 def _agent(claude: Any, gateway: McpGateway, **kwargs: Any) -> Agent:
-    return Agent(claude, gateway, model="claude-test", today=lambda: TODAY, **kwargs)
+    return Agent(claude, gateway, model="claude-test", **kwargs)
+
+
+def _turn(text_: str = "hi", name: str = "George") -> Any:
+    return user_turn(name=name, today=TODAY, chat="private", text=text_)
 
 
 async def _answer(agent: Agent, token: str, text_: str = "hi", **kwargs: Any) -> Any:
     progress = Progress()
     reply = await agent.answer(
-        token=token, name="George", history=[], text=text_, progress=progress, **kwargs
+        token=token, history=[], turn=_turn(text_), progress=progress, **kwargs
     )
     return reply, progress
 
@@ -249,7 +253,7 @@ async def test_claude_gets_sorted_tools_the_system_prompt_history_and_caching(
 
     # Act
     await _agent(claude, gateway).answer(
-        token=george, name="George", history=history, text="hi", progress=Progress()
+        token=george, history=history, turn=_turn(), progress=Progress()
     )
 
     # Assert
@@ -263,20 +267,8 @@ async def test_claude_gets_sorted_tools_the_system_prompt_history_and_caching(
         assert request["system"] == [
             {"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}
         ]
-    with check:  # the name and the date arrive as a note in front of the message
-        assert request["messages"] == [
-            *history,
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": context_note(name="George", today=TODAY, chat="private"),
-                    },
-                    {"type": "text", "text": "hi"},
-                ],
-            },
-        ]
+    with check:
+        assert request["messages"] == [*history, _turn()]
     with check:  # automatic caching for the messages
         assert (request["cache_control"], request["model"]) == (
             {"type": "ephemeral"},
@@ -307,7 +299,7 @@ async def test_the_tool_list_is_fetched_once_per_gateway(
 
 def _conversation(claude: Any, gateway: McpGateway, token: str, **kwargs: Any) -> Conversation:
     accounts = SingleOwner(token=token, owner_id=1)
-    return Conversation(_agent(claude, gateway), accounts, **kwargs)
+    return Conversation(_agent(claude, gateway), accounts, today=lambda: TODAY, **kwargs)
 
 
 def _hi() -> Incoming:
@@ -502,7 +494,7 @@ async def test_two_people_send_the_same_tools_and_system_prompt(
 
     # Act
     for token, name in ((george, "George"), (zeruya, "Zeruya")):
-        await agent.answer(token=token, name=name, history=[], text="hi", progress=Progress())
+        await agent.answer(token=token, history=[], turn=_turn(name=name), progress=Progress())
 
     # Assert
     first, second = claude.requests
@@ -510,3 +502,28 @@ async def test_two_people_send_the_same_tools_and_system_prompt(
         assert (first["tools"], first["system"]) == (second["tools"], second["system"])
     with check:
         assert "Zeruya" not in json.dumps([second["tools"], second["system"]])
+
+
+async def test_the_next_message_repeats_the_earlier_ones_byte_for_byte(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    """The prompt cache matches on an exact prefix: if history rewrote the earlier user turn
+    (e.g. dropped its note), every message would pay to cache the whole history again."""
+    # Arrange
+    george = await new_user("George")
+    claude = ScriptedClaude([says("Hi George!"), says("Sure.")])
+    conversation = _conversation(claude, gateway, george)
+    await conversation.reply_to(Incoming(chat_id=1, user_id=1, name="George", text="hi"))
+
+    # Act
+    await conversation.reply_to(Incoming(chat_id=1, user_id=1, name="George", text="and now?"))
+
+    # Assert - the first request's messages start the second request, note included
+    first, second = (request["messages"] for request in claude.requests)
+    with check:
+        assert second[: len(first)] == first
+    with check:
+        assert second[len(first) :] == [
+            {"role": "assistant", "content": "Hi George!"},
+            _turn("and now?"),
+        ]
