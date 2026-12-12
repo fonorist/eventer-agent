@@ -1,4 +1,4 @@
-"""The Telegram handlers. Telegram and the conversation are faked - no network."""
+"""The Telegram handlers. Telegram and the front desk are faked - no network."""
 
 import asyncio
 import logging
@@ -8,180 +8,339 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pytest_check import check
-from telegram import Update
+from telegram import (
+    InlineKeyboardMarkup,
+    Message,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    Update,
+)
 from telegram.constants import ChatAction
-from telegram.error import NetworkError
+from telegram.error import BadRequest, NetworkError
 from telegram.ext import ContextTypes
 
-from eventer_agent.agent.conversation import Incoming
-from eventer_agent.agent.texts import EN, RU
+from eventer_agent.agent.texts import EN, HE, RU
 from eventer_agent.bot import handlers
+from eventer_agent.front import Reply, Visitor
 
 pytestmark = pytest.mark.anyio
 
+DANA = Visitor(chat_id=10, user_id=7, telegram_name="Dana", lang="en", app_lang="en")
 
-class FakeConversation:
-    def __init__(self, reply: str = "") -> None:
-        self.reply = reply
-        self.received: list[Incoming] = []
-        self.reset_chats: list[int] = []
 
-    async def reply_to(self, incoming: Incoming) -> str:
-        self.received.append(incoming)
+class FakeFront:
+    def __init__(self, reply: Reply | None = None) -> None:
+        self.reply = reply or Reply("ok")
+        self.calls: list[tuple[str, Any]] = []
+
+    async def on_start(self, visitor: Visitor, payload: str | None) -> Reply:
+        self.calls.append(("start", (visitor, payload)))
         return self.reply
 
-    def reset(self, chat_id: int) -> None:
-        self.reset_chats.append(chat_id)
+    async def on_text(self, visitor: Visitor, text: str) -> Reply:
+        self.calls.append(("text", (visitor, text)))
+        return self.reply
+
+    def on_forget(self, visitor: Visitor) -> Reply:
+        self.calls.append(("forget", visitor))
+        return Reply(EN.forget_ask, confirm_forget=True)
+
+    async def on_forget_confirmed(self, visitor: Visitor) -> Reply:
+        self.calls.append(("forget_confirmed", visitor))
+        return Reply(EN.forgotten, remove_keyboard=True)
+
+    async def on_name_confirmed(self, visitor: Visitor) -> Reply:
+        self.calls.append(("name_confirmed", visitor))
+        return Reply("Welcome!", remove_keyboard=True)
+
+    async def on_name_change(self, visitor: Visitor) -> Reply:
+        self.calls.append(("name_change", visitor))
+        return Reply(EN.ask_name_short, suggest_name="Dana")
+
+    async def reset(self, chat_id: int) -> None:
+        self.calls.append(("reset", chat_id))
+
+
+def _message(text: str | None = "hi") -> Any:
+    # spec=Message: isinstance() checks pass, like a real Telegram message
+    message = AsyncMock(spec=Message)
+    message.text = text
+    message.chat_id = 10
+    return message
 
 
 def _update(
-    text: str | None = "hi", first_name: str | None = "Dana", language_code: str | None = None
-) -> tuple[Update, AsyncMock]:
-    """A fake Update with just the fields the handlers read; returns it + its reply_text mock."""
-    reply = AsyncMock()
-    message = SimpleNamespace(text=text, chat_id=10, reply_text=reply)
-    user = (
-        None
-        if first_name is None
-        else SimpleNamespace(id=7, first_name=first_name, language_code=language_code)
+    text: str | None = "hi", language_code: str | None = None, *, user: bool = True
+) -> tuple[Update, Any]:
+    """A fake Update with just the fields the handlers read; returns it + its message."""
+    message = _message(text)
+    telegram_user = (
+        SimpleNamespace(id=7, first_name="Dana", language_code=language_code) if user else None
     )
-    fake: Any = SimpleNamespace(effective_message=message, effective_user=user)
-    return cast(Update, fake), reply
+    fake: Any = SimpleNamespace(effective_message=message, effective_user=telegram_user)
+    return cast(Update, fake), message
 
 
-def _context(conversation: FakeConversation | None = None) -> tuple[Any, AsyncMock]:
+def _context(front: FakeFront, args: list[str] | None = None) -> tuple[Any, AsyncMock]:
     send_action = AsyncMock()
     fake: Any = SimpleNamespace(
-        bot_data={handlers.CONVERSATION: conversation or FakeConversation()},
+        bot_data={handlers.FRONT: front},
         bot=SimpleNamespace(send_chat_action=send_action),
+        args=args,
     )
     return cast(ContextTypes.DEFAULT_TYPE, fake), send_action
 
 
+def _shown(markup: Any) -> Any:
+    """What a keyboard shows (Telegram's markup objects can't be compared with ==)."""
+    if isinstance(markup, ReplyKeyboardRemove):
+        return "remove keyboard"
+    if isinstance(markup, ReplyKeyboardMarkup):
+        flags = (markup.resize_keyboard, markup.one_time_keyboard)
+        return ("keyboard", [[button.text for button in row] for row in markup.keyboard], flags)
+    if isinstance(markup, InlineKeyboardMarkup):
+        rows = markup.inline_keyboard
+        return ("inline", [[(button.text, button.callback_data) for button in row] for row in rows])
+    return markup
+
+
+def _sent(message: Any) -> list[tuple[str, Any]]:
+    return [
+        (c.args[0], _shown(c.kwargs["reply_markup"])) for c in message.reply_text.await_args_list
+    ]
+
+
 def _no_message_update() -> Update:
-    fake: Any = SimpleNamespace(effective_message=None, effective_user=None)
+    fake: Any = SimpleNamespace(effective_message=None, effective_user=None, callback_query=None)
     return cast(Update, fake)
 
 
-async def test_chat_passes_the_message_on_and_sends_the_reply() -> None:
-    # Arrange
-    conversation = FakeConversation("Sure, wine is yours.")
-    context, send_action = _context(conversation)
-    update, reply = _update("אני מביאה יין", language_code="he")
+async def test_chat_passes_who_wrote_and_the_text_and_sends_the_reply() -> None:
+    # Arrange - Russian text from a Telegram app set to Hebrew
+    front = FakeFront(Reply("Sure, wine is yours."))
+    context, send_action = _context(front)
+    update, message = _update("я принесу вино", language_code="he")
 
     # Act
     await handlers.chat(update, context)
 
-    # Assert
+    # Assert - the language follows the message, not only the app
     with check:
-        assert conversation.received == [
-            Incoming(chat_id=10, user_id=7, name="Dana", text="אני מביאה יין", lang="he")
+        assert front.calls == [
+            (
+                "text",
+                (
+                    Visitor(chat_id=10, user_id=7, telegram_name="Dana", lang="ru", app_lang="he"),
+                    "я принесу вино",
+                ),
+            )
         ]
     with check:
-        assert [c.args for c in reply.await_args_list] == [("Sure, wine is yours.",)]
+        assert _sent(message) == [("Sure, wine is yours.", None)]
     with check:
         send_action.assert_awaited_with(chat_id=10, action=ChatAction.TYPING)
 
 
-async def test_a_long_reply_goes_out_in_several_messages() -> None:
-    # Arrange
-    conversation = FakeConversation("x" * 5000)
-    update, reply = _update()
+async def test_start_passes_the_invite_code_from_the_link() -> None:
+    # Arrange - t.me/<bot>?start=X7K2P9AB arrives as "/start X7K2P9AB"
+    front = FakeFront()
+    update, _ = _update("/start X7K2P9AB")
 
     # Act
-    await handlers.chat(update, _context(conversation)[0])
+    await handlers.start(update, _context(front, args=["X7K2P9AB"])[0])
 
     # Assert
-    assert [len(c.args[0]) for c in reply.await_args_list] == [4096, 904]
+    assert front.calls == [
+        ("start", (Visitor(chat_id=10, user_id=7, telegram_name="Dana", lang="en"), "X7K2P9AB"))
+    ]
+
+
+async def test_start_without_a_code() -> None:
+    # Arrange
+    front = FakeFront()
+    update, _ = _update("/start")
+
+    # Act
+    await handlers.start(update, _context(front, args=[])[0])
+
+    # Assert
+    assert front.calls[0][1][1] is None
+
+
+async def test_a_suggested_name_becomes_a_one_tap_button() -> None:
+    # Arrange
+    update, message = _update("/start")
+
+    # Act
+    await handlers.start(update, _context(FakeFront(Reply(EN.ask_name, suggest_name="Dana")))[0])
+
+    # Assert
+    assert _sent(message) == [(EN.ask_name, ("keyboard", [["Dana"]], (True, True)))]
+
+
+async def test_the_name_keyboard_is_removed_when_done() -> None:
+    # Arrange
+    update, message = _update("Dana")
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(Reply("Welcome!", remove_keyboard=True)))[0])
+
+    # Assert
+    assert _sent(message) == [("Welcome!", "remove keyboard")]
+
+
+async def test_a_long_reply_goes_out_in_several_messages_with_buttons_on_the_last() -> None:
+    # Arrange
+    update, message = _update()
+    front = FakeFront(Reply("x" * 5000, remove_keyboard=True))
+
+    # Act
+    await handlers.chat(update, _context(front)[0])
+
+    # Assert
+    assert [(len(text), markup) for text, markup in _sent(message)] == [
+        (4096, None),
+        (904, "remove keyboard"),
+    ]
 
 
 async def test_chat_ignores_a_message_without_text() -> None:
-    # Arrange - e.g. a sticker (photos come in B7)
-    conversation = FakeConversation("never")
-    context, _ = _context(conversation)
-    update, reply = _update(text=None)
-
-    # Act
-    await handlers.chat(update, context)
-
-    # Assert
-    assert (conversation.received, reply.await_count) == ([], 0)
-
-
-async def test_start_greets_by_first_name_and_explains() -> None:
     # Arrange
-    update, reply = _update(first_name="Dana")
+    front = FakeFront()
+    update, message = _update(text=None)
 
     # Act
-    await handlers.start(update, _context()[0])
+    await handlers.chat(update, _context(front)[0])
 
     # Assert
-    reply.assert_awaited_once_with(f"Hi Dana! {handlers.HELP_TEXT}")
+    assert (front.calls, message.reply_text.await_count) == ([], 0)
 
 
-async def test_start_without_a_user_still_answers() -> None:
-    # Arrange - channel posts have no user
-    update, reply = _update(first_name=None)
-
-    # Act
-    await handlers.start(update, _context()[0])
-
-    # Assert
-    reply.assert_awaited_once_with(f"Hi there! {handlers.HELP_TEXT}")
-
-
-async def test_help_lists_the_commands() -> None:
+async def test_help_is_in_the_persons_language() -> None:
     # Arrange
-    update, reply = _update()
+    update, message = _update("/help", language_code="he")
 
     # Act
-    await handlers.help_command(update, _context()[0])
+    await handlers.help_command(update, _context(FakeFront())[0])
 
     # Assert
-    reply.assert_awaited_once_with(handlers.HELP_TEXT)
+    message.reply_text.assert_awaited_once_with(HE.help)
 
 
-async def test_reset_forgets_this_chat() -> None:
+async def test_reset_forgets_this_chat_in_the_persons_language() -> None:
     # Arrange
-    conversation = FakeConversation()
-    update, reply = _update()
+    front = FakeFront()
+    update, message = _update("/reset", language_code="ru")
 
     # Act
-    await handlers.reset(update, _context(conversation)[0])
+    await handlers.reset(update, _context(front)[0])
 
     # Assert
-    assert (conversation.reset_chats, reply.await_args_list[0].args) == ([10], (EN.reset_done,))
+    assert (front.calls, message.reply_text.await_args_list[0].args) == (
+        [("reset", 10)],
+        (RU.reset_done,),
+    )
 
 
-async def test_the_language_follows_the_message_not_only_the_app() -> None:
-    # Arrange - Russian text from a Telegram app set to Hebrew
-    conversation = FakeConversation("ok")
-    update, _ = _update("что купить?", language_code="he")
-
-    # Act
-    await handlers.chat(update, _context(conversation)[0])
-
-    # Assert
-    assert conversation.received[0].lang == "ru"
-
-
-async def test_reset_answers_in_the_persons_language() -> None:
+async def test_forget_asks_first_with_a_button() -> None:
     # Arrange
-    update, reply = _update(language_code="ru")
+    update, message = _update("/forget")
 
     # Act
-    await handlers.reset(update, _context()[0])
+    await handlers.forget(update, _context(FakeFront())[0])
 
     # Assert
-    reply.assert_awaited_once_with(RU.reset_done)
+    assert _sent(message) == [
+        (EN.forget_ask, ("inline", [[(EN.forget_button, handlers.FORGET_YES)]]))
+    ]
+
+
+def _tap(data: str, *, edit_fails: bool = False) -> tuple[Any, Any, Any]:
+    """A tap on an inline button: (update, the query, the message it was under)."""
+    message = _message()
+    query = SimpleNamespace(
+        data=data,
+        message=message,
+        answer=AsyncMock(),
+        edit_message_reply_markup=AsyncMock(
+            side_effect=BadRequest("message is not modified") if edit_fails else None
+        ),
+    )
+    user = SimpleNamespace(id=7, first_name="Dana", language_code=None)
+    return SimpleNamespace(callback_query=query, effective_user=user), query, message
+
+
+@pytest.mark.parametrize("edit_fails", [False, True], ids=["edited", "too_old_to_edit"])
+async def test_the_yes_tap_forgets_whoever_tapped(edit_fails: bool) -> None:
+    # Arrange
+    front = FakeFront()
+    update, query, message = _tap(handlers.FORGET_YES, edit_fails=edit_fails)
+
+    # Act
+    await handlers.tapped(update, _context(front)[0])
+
+    # Assert - the button is taken away, the deletion confirmed
+    with check:
+        assert front.calls == [("forget_confirmed", DANA)]
+    with check:
+        query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+    with check:
+        assert _sent(message) == [(EN.forgotten, "remove keyboard")]
 
 
 @pytest.mark.parametrize(
-    "handler", [handlers.start, handlers.help_command, handlers.reset, handlers.chat]
+    ("data", "call", "expected"),
+    [
+        (handlers.NAME_YES, "name_confirmed", [("Welcome!", "remove keyboard")]),
+        (
+            handlers.NAME_CHANGE,
+            "name_change",
+            [(EN.ask_name_short, ("keyboard", [["Dana"]], (True, True)))],
+        ),
+    ],
+    ids=["yes", "change"],
+)
+async def test_the_name_taps_go_to_the_front_desk(
+    data: str, call: str, expected: list[Any]
+) -> None:
+    # Arrange
+    front = FakeFront()
+    update, _, message = _tap(data)
+
+    # Act
+    await handlers.tapped(update, _context(front)[0])
+
+    # Assert
+    assert (front.calls, _sent(message)) == ([(call, DANA)], expected)
+
+
+async def test_a_typed_name_gets_yes_and_change_buttons() -> None:
+    # Arrange
+    update, message = _update("Dana K")
+    front = FakeFront(Reply(EN.confirm_name.format(name="Dana K"), confirm_name=True))
+
+    # Act
+    await handlers.chat(update, _context(front)[0])
+
+    # Assert
+    buttons = [[(EN.name_yes, handlers.NAME_YES), (EN.name_change, handlers.NAME_CHANGE)]]
+    assert _sent(message) == [(EN.confirm_name.format(name="Dana K"), ("inline", buttons))]
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        handlers.start,
+        handlers.help_command,
+        handlers.reset,
+        handlers.forget,
+        handlers.tapped,
+        handlers.chat,
+    ],
 )
 async def test_updates_without_a_message_are_ignored(handler: Any) -> None:
     # Act + Assert - no crash, nothing to answer
-    await handler(_no_message_update(), _context()[0])
+    await handler(_no_message_update(), _context(FakeFront())[0])
 
 
 async def test_typing_is_shown_again_and_again_until_the_block_ends() -> None:

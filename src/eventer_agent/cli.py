@@ -14,12 +14,17 @@ from typing import cast
 import anthropic
 
 from eventer_agent import __version__
-from eventer_agent.accounts import SingleOwner
+from eventer_agent.accounts import DbAccounts
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.loop import Agent, MessagesApi
 from eventer_agent.bot.application import build_application
 from eventer_agent.config import ConfigError, Settings, load_settings
+from eventer_agent.crypto import TokenBox
+from eventer_agent.db import init_db, make_engine
+from eventer_agent.front import Front
+from eventer_agent.gateway.admin import AdminClient
 from eventer_agent.gateway.mcp_client import McpGateway
+from eventer_agent.history_store import DbHistory
 
 # HTTP libraries log every request URL at INFO, and Telegram's URLs contain the bot
 # token (https://api.telegram.org/bot<TOKEN>/...). Keep them at WARNING so no token
@@ -37,25 +42,37 @@ def setup_logging(settings: Settings) -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
-def build_accounts(settings: Settings) -> SingleOwner:
-    return SingleOwner(token=settings.eventer_token, owner_id=settings.owner_telegram_id)
+def build_front(settings: Settings) -> Front:
+    """Everything the bot needs, wired together. Creates missing database tables."""
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    accounts = DbAccounts(engine, TokenBox(settings.token_encryption_key))
+    history = DbHistory(engine)
+    gateway = McpGateway(settings.eventer_mcp_url)
+    return Front(
+        accounts=accounts,
+        history=history,
+        conversation=Conversation(_agent(settings, gateway), accounts, history=history),
+        admin=AdminClient(settings.eventer_mcp_url, settings.eventer_admin_key),
+        gateway=gateway,
+        owner_id=settings.owner_telegram_id,
+    )
 
 
-def build_conversation(settings: Settings) -> Conversation:
+def _agent(settings: Settings, gateway: McpGateway) -> Agent:
     # The SDK's default timeout is 10 minutes per request; one answer makes up to 8 calls.
     client = anthropic.AsyncAnthropic(
         api_key=settings.anthropic_api_key,
         timeout=CLAUDE_TIMEOUT_SECONDS,
         max_retries=2,  # retries rate limits / overload with backoff
     )
-    agent = Agent(
+    return Agent(
         # cast: the SDK's create() is overloaded (streaming or not), which a Protocol can't
         # spell out; the loop only uses the non-streaming form.
         cast(MessagesApi, client.messages),
-        McpGateway(settings.eventer_mcp_url),
+        gateway,
         model=settings.model,
     )
-    return Conversation(agent, build_accounts(settings))
 
 
 def run(settings: Settings) -> None:
@@ -70,10 +87,11 @@ def run(settings: Settings) -> None:
     )
     if settings.owner_telegram_id is None:
         log.warning(
-            "OWNER_TELEGRAM_ID is not set: the bot answers nobody. Write to the bot - it "
-            "tells you your id - then put it in .env and restart."
+            "OWNER_TELEGRAM_ID is not set: nobody can sign up without an invite link, so "
+            "nobody can create an event. Write to the bot - it tells you your id - then put "
+            "it in .env and restart."
         )
-    build_application(settings.telegram_bot_token, build_conversation(settings)).run_polling()
+    build_application(settings.telegram_bot_token, build_front(settings)).run_polling()
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:

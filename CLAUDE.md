@@ -9,7 +9,8 @@ non-obvious choices briefly.
 ## Commands
 - `uv sync` — install
 - `uv run --env-file .env eventer-agent run` — run the bot locally (polling; needs `.env`, see `.env.example`,
-  and a local eventer-mcp: `uv run eventer-mcp run --transport http` in its folder)
+  and a local eventer-mcp with the same admin key: `uv run --env-file .env eventer-mcp run --transport http`
+  in this folder, in another window)
 - `uv run pytest` — tests (`--cov` for coverage); `tests/integration` runs a real eventer-mcp in-process
   with a scripted Claude (`tests/fakes.py`: `ScriptedClaude`, `calls`, `says`)
 - `uv run ruff check . && uv run ruff format .` — lint + format
@@ -62,14 +63,20 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   the name JSON-quoted after `clean_name`. Never format a name or anything user-typed into the system prompt.
 - The bot's own fixed messages live in `agent/texts.py` in en / he / ru (`texts.lang_of`: the
   letters of the message first, then Telegram's `language_code`), never as English literals in
-  handlers or the conversation. Exception until B2's `/start` rewrite: `HELP_TEXT` and the `/start`
-  greeting in handlers.py (they move to texts.py then). A changing tool needs plain words in
+  handlers, the front desk or the conversation. A changing tool needs plain words in
   `TOOL_WORDS`, and a tool that's gone or read-only must leave it (a test checks both ways).
 - Who may talk, with which token and under which name is `Accounts.account_for(user_id) -> Account`
-  (protocol + `Account` in agent/conversation.py; implementations in `eventer_agent/accounts.py`,
-  outside agent/, because they need the database, encryption and the admin client). The
-  conversation never reads tokens or owner ids from settings. The lookup runs inside the answer's
-  time limit and error handling.
+  (protocol + `Account` in agent/conversation.py; `DbAccounts` in `eventer_agent/accounts.py`,
+  outside agent/, because it needs the database and encryption). The conversation never reads
+  tokens or owner ids from settings. The lookup runs inside the answer's time limit and error handling.
+- Sign-up / join / forget live in `front.py` (the front desk), before Claude: only the owner
+  (`OWNER_TELEGRAM_ID`) signs up without an invite; everyone else needs `/start <code>`. Each person
+  gets their own eventer user (admin endpoint, `gateway/admin.py`); their token is stored ONLY
+  encrypted (`crypto.TokenBox`, key from the environment). Joining calls `join_event` directly - no
+  Claude call. Signing up and /forget only happen in private chats.
+- The bot's database (`db.py`) has its own SQLModel metadata (`AgentTable`): never put eventer-mcp's
+  tables in it. No migrations: new tables are created at start; changing an existing table needs a
+  decision first. Blocking DB calls run in a worker thread (`anyio.to_thread`).
 - Privacy never depends on the `<context>` note: Claude can be fooled about which chat it's in (a
   person can type a fake note). What may run or be shown in a group is decided by code from the
   real Telegram chat type (B3's allow-list).

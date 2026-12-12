@@ -1,5 +1,5 @@
 """What the bot does with each Telegram update. Thin on purpose: read the update, call
-one function, send the reply. The logic lives in agent/conversation.py.
+one function of the front desk (front.py), draw the reply and its buttons.
 """
 
 import asyncio
@@ -7,32 +7,81 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
-from telegram import Bot, Update
+from telegram import (
+    Bot,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    Update,
+    User,
+)
 from telegram.constants import ChatAction
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
-from eventer_agent.agent.conversation import Conversation, Incoming
-from eventer_agent.agent.texts import TEXTS, lang_of
+from eventer_agent.agent.texts import TEXTS, Texts, lang_of
 from eventer_agent.bot.render import split_for_telegram
+from eventer_agent.front import Front, Reply, Visitor
 
 log = logging.getLogger(__name__)
 
-CONVERSATION = "conversation"  # key in application.bot_data
+FRONT = "front"  # key in application.bot_data
+# Callback data of the inline buttons (bot/application.py routes all of them to `tapped`)
+FORGET_YES = "forget:yes"
+NAME_YES = "name:yes"
+NAME_CHANGE = "name:change"
 TYPING_EVERY_SECONDS = 4.0  # Telegram shows "typing…" for about 5 seconds
 
-HELP_TEXT = (
-    "I'm EventerBot. I help plan our party: who brings what, the shopping list, shared "
-    "expenses and a secret Santa. Just write to me in plain words.\n\n"
-    "Commands:\n"
-    "/start - say hello\n"
-    "/help - this message\n"
-    "/reset - forget our recent conversation"
-)
+Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 
 
-def _conversation(context: ContextTypes.DEFAULT_TYPE) -> Conversation:
-    return context.bot_data[CONVERSATION]
+def _front(context: ContextTypes.DEFAULT_TYPE) -> Front:
+    return context.bot_data[FRONT]
+
+
+def _visitor(message: Message, user: User, text: str | None = None) -> Visitor:
+    return Visitor(
+        chat_id=message.chat_id,
+        user_id=user.id,
+        telegram_name=user.first_name,
+        lang=lang_of(user.language_code, text),
+        app_lang=lang_of(user.language_code),
+    )
+
+
+def _markup(reply: Reply, texts: Texts) -> Markup | None:
+    if reply.confirm_forget:
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton(texts.forget_button, callback_data=FORGET_YES)]]
+        )
+    if reply.confirm_name:
+        return InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(texts.name_yes, callback_data=NAME_YES),
+                    InlineKeyboardButton(texts.name_change, callback_data=NAME_CHANGE),
+                ]
+            ]
+        )
+    if reply.suggest_name:
+        return ReplyKeyboardMarkup(
+            [[KeyboardButton(reply.suggest_name)]], resize_keyboard=True, one_time_keyboard=True
+        )
+    if reply.remove_keyboard:
+        return ReplyKeyboardRemove()
+    return None
+
+
+async def _send(message: Message, reply: Reply, visitor: Visitor) -> None:
+    """The reply, split for Telegram if long; buttons go on the last part."""
+    parts = split_for_telegram(reply.text)
+    markup = _markup(reply, TEXTS[visitor.lang])
+    for index, part in enumerate(parts):
+        last = index == len(parts) - 1
+        await message.reply_text(part, reply_markup=markup if last else None)
 
 
 @asynccontextmanager
@@ -62,48 +111,74 @@ async def keep_typing(
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    message = update.effective_message
-    if message is None:
+    """/start, or /start <invite code> from a link t.me/<bot>?start=<code>."""
+    message, user = update.effective_message, update.effective_user
+    if message is None or user is None:
         return
-    user = update.effective_user
-    name = user.first_name if user else "there"
-    await message.reply_text(f"Hi {name}! {HELP_TEXT}")
+    payload = context.args[0] if context.args else None
+    visitor = _visitor(message, user)
+    async with keep_typing(context.bot, message.chat_id):
+        reply = await _front(context).on_start(visitor, payload)
+    await _send(message, reply, visitor)
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    message = update.effective_message
+    message, user = update.effective_message, update.effective_user
     if message is None:
         return
-    await message.reply_text(HELP_TEXT)
+    lang = lang_of(user.language_code if user else None)
+    await message.reply_text(TEXTS[lang].help)
 
 
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    message = update.effective_message
+    message, user = update.effective_message, update.effective_user
     if message is None:
         return
-    _conversation(context).reset(message.chat_id)
-    user = update.effective_user
+    await _front(context).reset(message.chat_id)
     lang = lang_of(user.language_code if user else None)
     await message.reply_text(TEXTS[lang].reset_done)
 
 
+async def forget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/forget: asks first with an inline button; the tap goes to forget_confirmed."""
+    message, user = update.effective_message, update.effective_user
+    if message is None or user is None:
+        return
+    visitor = _visitor(message, user)
+    await _send(message, _front(context).on_forget(visitor), visitor)
+
+
+async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """An inline button: "Yes, delete" (/forget) or "Yes" / "Change" (a typed name). Acts
+    on whoever TAPPED (the update's user) - in a private chat that's the only person who
+    could see the button. The buttons are taken away after a tap, so an old question
+    can't be answered twice by accident."""
+    query, user = update.callback_query, update.effective_user
+    if query is None or user is None or not isinstance(query.message, Message):
+        return
+    await query.answer()
+    visitor = _visitor(query.message, user)
+    front = _front(context)
+    if query.data == FORGET_YES:
+        reply = await front.on_forget_confirmed(visitor)
+    elif query.data == NAME_YES:
+        reply = await front.on_name_confirmed(visitor)
+    else:
+        reply = await front.on_name_change(visitor)
+    with suppress(TelegramError):  # the question may be too old to edit: fine
+        await query.edit_message_reply_markup(reply_markup=None)
+    await _send(query.message, reply, visitor)
+
+
 async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """A text message in a private chat: answer it with the agent."""
-    message = update.effective_message
-    user = update.effective_user
+    """A text message in a private chat: a name while signing up, else the agent."""
+    message, user = update.effective_message, update.effective_user
     if message is None or user is None or not message.text:
         return
-    incoming = Incoming(
-        chat_id=message.chat_id,
-        user_id=user.id,
-        name=user.first_name,
-        text=message.text,
-        lang=lang_of(user.language_code, message.text),
-    )
+    visitor = _visitor(message, user, message.text)
     async with keep_typing(context.bot, message.chat_id):
-        reply = await _conversation(context).reply_to(incoming)
-    for part in split_for_telegram(reply):
-        await message.reply_text(part)
+        reply = await _front(context).on_text(visitor, message.text)
+    await _send(message, reply, visitor)
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:

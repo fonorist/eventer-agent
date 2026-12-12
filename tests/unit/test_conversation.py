@@ -12,11 +12,11 @@ from anthropic.types import Usage
 from mcp import MCPError
 from pytest_check import check
 
-from eventer_agent.accounts import SingleOwner
 from eventer_agent.agent.conversation import Account, Conversation, Incoming
 from eventer_agent.agent.loop import Agent, AgentReply, Progress
 from eventer_agent.agent.prompts import user_turn
 from eventer_agent.agent.texts import EN, HE, RU, Lang
+from tests.fakes import OneAccount
 
 pytestmark = pytest.mark.anyio
 
@@ -69,7 +69,7 @@ class FakeAgent:
 
 
 def _conversation(agent: FakeAgent, **kwargs: Any) -> Conversation:
-    accounts = SingleOwner(token="etk_george", owner_id=OWNER)
+    accounts = OneAccount(token="etk_george", owner_id=OWNER)
     return Conversation(cast(Agent, agent), accounts, today=lambda: TODAY, **kwargs)
 
 
@@ -100,7 +100,7 @@ async def test_nobody_else_can_use_the_bot_yet(owner: int | None) -> None:
     """B1 acts as George's eventer user: a stranger must not reach it (or his API credit)."""
     # Arrange
     agent = FakeAgent()
-    conversation = Conversation(cast(Agent, agent), SingleOwner(token="etk_george", owner_id=owner))
+    conversation = Conversation(cast(Agent, agent), OneAccount(token="etk_george", owner_id=owner))
 
     # Act
     reply = await conversation.reply_to(_from(99))
@@ -132,7 +132,7 @@ async def test_reset_forgets_the_chat() -> None:
     await conversation.reply_to(_from(OWNER, "first"))
 
     # Act
-    conversation.reset(10)
+    await conversation.reset(10)
     await conversation.reply_to(_from(OWNER, "second"))
 
     # Assert
@@ -167,7 +167,7 @@ async def test_each_failure_gets_its_own_message_and_is_not_remembered(
     reply = await conversation.reply_to(_from(OWNER))
 
     # Assert - nothing was changed, so "try again" is safe and there's nothing to remember
-    assert (reply, conversation.history.messages(10)) == (expected, [])
+    assert (reply, await conversation.history.messages(10)) == (expected, [])
 
 
 async def test_a_failure_after_changes_says_what_was_done_and_remembers_it() -> None:
@@ -183,7 +183,7 @@ async def test_a_failure_after_changes_says_what_was_done_and_remembers_it() -> 
     # Assert
     done = EN.already_done.format(done="create the event, add an item (×2)")
     expected = f"{EN.planner_trouble}\n\n{done}"
-    assert (reply, conversation.history.messages(10)) == (
+    assert (reply, await conversation.history.messages(10)) == (
         expected,
         [
             _turn("party + 2 items"),
@@ -259,7 +259,7 @@ async def test_a_call_broken_off_midway_says_it_may_have_happened() -> None:
     # Assert
     done = EN.already_done.format(done="create the event")
     maybe = EN.maybe_done.format(doing="add an item")
-    assert (reply, conversation.history.messages(10)[-1]["content"]) == (
+    assert (reply, (await conversation.history.messages(10))[-1]["content"]) == (
         f"{EN.planner_trouble}\n\n{done}\n\n{maybe}",
         f"{EN.planner_trouble}\n\n{done}\n\n{maybe}",
     )

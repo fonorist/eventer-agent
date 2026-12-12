@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -391,9 +391,11 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
+    { name = "cryptography" },
     { name = "httpx2" },
     { name = "mcp" },
     { name = "python-telegram-bot" },
+    { name = "sqlmodel" },
     { name = "tzdata" },
 ]
 
@@ -411,9 +413,11 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.18,<3" },
+    { name = "cryptography", specifier = ">=44,<52" },
     { name = "httpx2", specifier = ">=2.16,<3" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "python-telegram-bot", specifier = ">=22.8,<23" },
+    { name = "sqlmodel", specifier = ">=0.0.24,<0.1" },
     { name = "tzdata", specifier = ">=2025.2" },
 ]
 
@@ -431,7 +435,7 @@ dev = [
 [[package]]
 name = "eventer-mcp"
 version = "0.1.0"
-source = { git = "https://github.com/fonorist/eventer-mcp?rev=main#416d0be7844be65505daf731971479fb64fb83c4" }
+source = { git = "https://github.com/fonorist/eventer-mcp?rev=main#8496bce15c3f9bbd5dfd28fffd240e81556dc804" }
 dependencies = [
     { name = "alembic" },
     { name = "mcp", extra = ["cli"] },

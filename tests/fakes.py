@@ -10,6 +10,8 @@ from typing import Any
 import anyio
 from anthropic.types import Message, TextBlock, ToolUseBlock, Usage
 
+from eventer_agent.agent.conversation import Account
+
 # One scripted Claude turn: gets the request (model, system, tools, messages...) and
 # returns Claude's answer. A function, so a step can use ids from earlier tool results.
 # It may also return an awaitable (e.g. `hangs()`), which is awaited.
@@ -108,3 +110,17 @@ class RaisingClaude:
 
     async def create(self, **kwargs: Any) -> Message:
         raise self.error
+
+
+@dataclass(frozen=True)
+class OneAccount:
+    """Accounts with a single account: `owner_id` acts with `token`; nobody else has one."""
+
+    token: str
+    owner_id: int | None
+    display_name: str | None = None
+
+    async def account_for(self, user_id: int) -> Account | None:
+        if self.owner_id is None or user_id != self.owner_id:
+            return None
+        return Account(token=self.token, display_name=self.display_name)

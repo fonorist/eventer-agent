@@ -26,7 +26,7 @@ import httpx2
 from anthropic.types import MessageParam
 from mcp import MCPError
 
-from eventer_agent.agent.history import ChatHistory
+from eventer_agent.agent.history import ChatHistory, History
 from eventer_agent.agent.loop import Agent, AgentReply, Progress
 from eventer_agent.agent.prompts import today_in_israel, user_turn
 from eventer_agent.agent.texts import TEXTS, Lang, Texts, readable
@@ -74,7 +74,7 @@ class Incoming:
     lang: Lang = "en"  # texts.lang_of: the message's script, else the Telegram app language
 
 
-def _where(error: BaseException) -> str:
+def where(error: BaseException) -> str:
     """file:line of the last frames in OUR code (library frames say little), without any
     values. Falls back to the last frames anywhere."""
     frames = traceback.extract_tb(error.__traceback__)
@@ -94,7 +94,7 @@ def _progress_note(progress: Progress, lang: Lang) -> str | None:
     return "\n\n".join(notes) or None
 
 
-def _failure_message(error: Exception, texts: Texts) -> str:
+def failure_message(error: Exception, texts: Texts) -> str:
     if isinstance(error, anthropic.APIError):
         return texts.ai_trouble
     if isinstance(error, TimeoutError):  # before OSError: TimeoutError is an OSError
@@ -110,13 +110,13 @@ class Conversation:
         agent: Agent,
         accounts: Accounts,
         *,
-        history: ChatHistory | None = None,
+        history: History | None = None,
         answer_timeout: float = ANSWER_TIMEOUT_SECONDS,
         today: Callable[[], date] = today_in_israel,
     ) -> None:
         self._agent = agent
         self._accounts = accounts
-        self.history = history or ChatHistory()
+        self.history: History = history or ChatHistory()
         self._answer_timeout = answer_timeout
         self._today = today
 
@@ -140,41 +140,41 @@ class Conversation:
                 )
                 reply = await self._agent.answer(
                     token=account.token,
-                    history=self.history.messages(incoming.chat_id),
+                    history=await self.history.messages(incoming.chat_id),
                     turn=turn,
                     progress=progress,
                 )
         except Exception as error:
-            return self._failed(incoming, turn, progress, error)
+            return await self._failed(incoming, turn, progress, error)
 
         text = reply.text or texts.empty
         note = _progress_note(progress, incoming.lang)
         if note and (reply.stop not in COMPLETE_STOPS or not reply.text):
             # Cut off, refused or empty after a change: the answer may not say what was done.
             text = f"{text}\n\n{note}"
-        self.history.add(incoming.chat_id, turn, text)
+        await self.history.add(incoming.chat_id, incoming.user_id, turn, text)
         self._log_answer(reply, progress)
         return text
 
-    def _failed(
+    async def _failed(
         self, incoming: Incoming, turn: MessageParam | None, progress: Progress, error: Exception
     ) -> str:
         # Only the type and the place: str(error) may contain tool arguments or results.
         log.error(
             "answer failed: error=%s at %s tools=%s changes=%s in_flight=%s",
             type(error).__name__,
-            _where(error),
+            where(error),
             ",".join(progress.tool_calls) or "-",
             ",".join(progress.changes) or "-",
             progress.in_flight or "-",
         )
-        message = _failure_message(error, TEXTS[incoming.lang])
+        message = failure_message(error, TEXTS[incoming.lang])
         note = _progress_note(progress, incoming.lang)
         if note is None or turn is None:
             return message  # nothing happened: safe to just try again; nothing to remember
         text = f"{message}\n\n{note}"
         # Remembered, so the next answer knows what already happened.
-        self.history.add(incoming.chat_id, turn, text)
+        await self.history.add(incoming.chat_id, incoming.user_id, turn, text)
         return text
 
     @staticmethod
@@ -192,5 +192,5 @@ class Conversation:
             sum(u.output_tokens for u in reply.usage),
         )
 
-    def reset(self, chat_id: int) -> None:
-        self.history.forget(chat_id)
+    async def reset(self, chat_id: int) -> None:
+        await self.history.forget_chat(chat_id)
