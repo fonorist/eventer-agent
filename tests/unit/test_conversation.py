@@ -11,18 +11,10 @@ from anthropic.types import Usage
 from mcp import MCPError
 from pytest_check import check
 
-from eventer_agent.agent.conversation import (
-    AI_TROUBLE,
-    ALREADY_DONE,
-    MAYBE_DONE,
-    NOT_OPEN,
-    OUR_BUG,
-    PLANNER_TROUBLE,
-    TOO_SLOW,
-    Conversation,
-    Incoming,
-)
+from eventer_agent.agent.accounts import SingleOwner
+from eventer_agent.agent.conversation import Conversation, Incoming
 from eventer_agent.agent.loop import Agent, AgentReply, Progress
+from eventer_agent.agent.texts import EN, HE, RU, Lang
 
 pytestmark = pytest.mark.anyio
 
@@ -75,12 +67,12 @@ class FakeAgent:
 
 def _conversation(agent: FakeAgent, **kwargs: Any) -> Conversation:
     return Conversation(
-        cast(Agent, agent), eventer_token="etk_george", owner_telegram_id=OWNER, **kwargs
+        cast(Agent, agent), SingleOwner(token="etk_george", owner_id=OWNER), **kwargs
     )
 
 
-def _from(user_id: int, text: str = "hi") -> Incoming:
-    return Incoming(chat_id=10, user_id=user_id, name="George", text=text)
+def _from(user_id: int, text: str = "hi", lang: Lang = "en") -> Incoming:
+    return Incoming(chat_id=10, user_id=user_id, name="George", text=text, lang=lang)
 
 
 async def test_the_owner_gets_the_agents_answer_as_his_eventer_user() -> None:
@@ -102,15 +94,13 @@ async def test_nobody_else_can_use_the_bot_yet(owner: int | None) -> None:
     """B1 acts as George's eventer user: a stranger must not reach it (or his API credit)."""
     # Arrange
     agent = FakeAgent()
-    conversation = Conversation(
-        cast(Agent, agent), eventer_token="etk_george", owner_telegram_id=owner
-    )
+    conversation = Conversation(cast(Agent, agent), SingleOwner(token="etk_george", owner_id=owner))
 
     # Act
     reply = await conversation.reply_to(_from(99))
 
     # Assert - told their id (so the owner can find his), agent never called
-    assert (reply, agent.calls) == (NOT_OPEN.format(user_id=99), [])
+    assert (reply, agent.calls) == (EN.not_open.format(user_id=99), [])
 
 
 async def test_the_next_message_carries_the_previous_turn() -> None:
@@ -148,16 +138,16 @@ async def test_reset_forgets_the_chat() -> None:
     [
         (
             anthropic.APIConnectionError(request=httpx2.Request("POST", "https://a.test")),
-            AI_TROUBLE,
+            EN.ai_trouble,
         ),
-        (httpx2.ConnectError("refused"), PLANNER_TROUBLE),
-        (MCPError(code=-32603, message="server error"), PLANNER_TROUBLE),
-        (ConnectionRefusedError("eventer-mcp is asleep"), PLANNER_TROUBLE),
-        (anyio.BrokenResourceError(), PLANNER_TROUBLE),
-        (anyio.ClosedResourceError(), PLANNER_TROUBLE),
-        (anyio.EndOfStream(), PLANNER_TROUBLE),
-        (TimeoutError(), TOO_SLOW),
-        (KeyError("a bug in our code"), OUR_BUG),
+        (httpx2.ConnectError("refused"), EN.planner_trouble),
+        (MCPError(code=-32603, message="server error"), EN.planner_trouble),
+        (ConnectionRefusedError("eventer-mcp is asleep"), EN.planner_trouble),
+        (anyio.BrokenResourceError(), EN.planner_trouble),
+        (anyio.ClosedResourceError(), EN.planner_trouble),
+        (anyio.EndOfStream(), EN.planner_trouble),
+        (TimeoutError(), EN.too_slow),
+        (KeyError("a bug in our code"), EN.our_bug),
     ],
     ids=["claude_api", "http", "mcp", "os", "broken", "closed", "eof", "timeout", "our_bug"],
 )
@@ -185,8 +175,8 @@ async def test_a_failure_after_changes_says_what_was_done_and_remembers_it() -> 
     reply = await conversation.reply_to(_from(OWNER, "party + 2 items"))
 
     # Assert
-    done = ALREADY_DONE.format(done="create event, add item (2x)")
-    expected = f"{PLANNER_TROUBLE}\n\n{done}"
+    done = EN.already_done.format(done="create the event, add an item (×2)")
+    expected = f"{EN.planner_trouble}\n\n{done}"
     assert (reply, conversation.history.messages(10)) == (
         expected,
         [
@@ -206,7 +196,7 @@ async def test_an_answer_that_takes_too_long_is_stopped() -> None:
     reply = await conversation.reply_to(_from(OWNER))
 
     # Assert - stopped by the time limit, and still says what was done
-    assert reply == f"{TOO_SLOW}\n\n{ALREADY_DONE.format(done='create event')}"
+    assert reply == f"{EN.too_slow}\n\n{EN.already_done.format(done='create the event')}"
 
 
 async def test_a_failure_is_logged_by_type_and_place_never_by_its_text(
@@ -261,11 +251,11 @@ async def test_a_call_broken_off_midway_says_it_may_have_happened() -> None:
     reply = await conversation.reply_to(_from(OWNER))
 
     # Assert
-    done = ALREADY_DONE.format(done="create event")
-    maybe = MAYBE_DONE.format(doing="add item")
+    done = EN.already_done.format(done="create the event")
+    maybe = EN.maybe_done.format(doing="add an item")
     assert (reply, conversation.history.messages(10)[-1]["content"]) == (
-        f"{PLANNER_TROUBLE}\n\n{done}\n\n{maybe}",
-        f"{PLANNER_TROUBLE}\n\n{done}\n\n{maybe}",
+        f"{EN.planner_trouble}\n\n{done}\n\n{maybe}",
+        f"{EN.planner_trouble}\n\n{done}\n\n{maybe}",
     )
 
 
@@ -277,4 +267,33 @@ async def test_only_a_call_in_flight_is_still_reported() -> None:
     reply = await conversation.reply_to(_from(OWNER))
 
     # Assert
-    assert reply == f"{TOO_SLOW}\n\n{MAYBE_DONE.format(doing='create event')}"
+    assert reply == f"{EN.too_slow}\n\n{EN.maybe_done.format(doing='create the event')}"
+
+
+async def test_an_empty_answer_gets_a_fixed_message() -> None:
+    # Act
+    reply = await _conversation(FakeAgent("")).reply_to(_from(OWNER))
+
+    # Assert
+    assert reply == EN.empty
+
+
+async def test_the_bots_own_messages_are_in_the_persons_language() -> None:
+    """Guests write Hebrew and Russian: a failure note in English would be lost on them."""
+    # Arrange
+    agent = FakeAgent(error=httpx2.ConnectError("refused"), changes=("create_event",))
+
+    # Act
+    hebrew = await _conversation(agent).reply_to(_from(OWNER, lang="he"))
+    russian = await _conversation(agent).reply_to(_from(OWNER, lang="ru"))
+    stranger = await _conversation(agent).reply_to(_from(99, lang="ru"))
+
+    # Assert
+    with check:
+        assert hebrew == f"{HE.planner_trouble}\n\n{HE.already_done.format(done='יצירת האירוע')}"
+    with check:
+        assert russian == (
+            f"{RU.planner_trouble}\n\n{RU.already_done.format(done='создать событие')}"
+        )
+    with check:
+        assert stranger == RU.not_open.format(user_id=99)

@@ -14,6 +14,7 @@ from typing import cast
 import anthropic
 
 from eventer_agent import __version__
+from eventer_agent.agent.accounts import SingleOwner
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.loop import Agent, MessagesApi
 from eventer_agent.bot.application import build_application
@@ -50,11 +51,9 @@ def build_conversation(settings: Settings) -> Conversation:
         McpGateway(settings.eventer_mcp_url),
         model=settings.model,
     )
-    return Conversation(
-        agent,
-        eventer_token=settings.eventer_token,
-        owner_telegram_id=settings.owner_telegram_id,
-    )
+    accounts = SingleOwner(token=settings.eventer_token, owner_id=settings.owner_telegram_id)
+
+    return Conversation(agent, accounts)
 
 
 def run(settings: Settings) -> None:

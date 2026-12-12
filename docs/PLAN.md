@@ -148,15 +148,14 @@ How the parallel work goes: P2 is developed against a **local** eventer-mcp in H
 | Mon Dec 7 | A + B | **6.2 admin endpoint** ✅ (another session) + **B0 setup + echo bot** [OK] (scaffold done) |
 | Tue Dec 8 | B | **B0 check** (echo in Telegram, CI green) + **B1** starts a day early |
 | Wed Dec 9 | B | **B1 gateway + agent loop v0** |
-| Thu Dec 10 | B | **B2 accounts + join by link** |
-| Fri Dec 11 | A | **6.3 Postgres + Alembic** |
-| Sat Dec 12 | B | **B3 group chat + tool policy** |
-| Sun Dec 13 | | buffer |
-| Mon Dec 14 | A | **6.4 deploy eventer-mcp** [OK] |
-| Tue Dec 15 | B | **B4 confirmations + limits + usage** |
-| Wed Dec 16 | B | **B5 deploy the bot + keep-alive** [OK] |
-| Thu Dec 17 | B | **B6 smoke evals + T1–T7 on the hosted bot** |
-| Fri Dec 18 | B | **B7 receipts** (or buffer if behind); keep-alive schedule starts |
+| Dec 10–11 | B | B1 review rounds 1–4 (B2 slipped). Track A's 6.3 / 6.4 were done early (Dec 7) |
+| Sat Dec 12 | B | **B2 accounts + join by link** (re-planned Dec 12: track A's days are free) |
+| Sun Dec 13 | B | **B3 group chat + tool policy** |
+| Mon Dec 14 | B | **B4 confirmations + limits + usage** |
+| Tue Dec 15 | B | **B5 deploy the bot + keep-alive** [OK] |
+| Wed Dec 16 | B | **B6 smoke evals + T1–T7 on the hosted bot** |
+| Thu Dec 17 | B | **B7 receipts** (first to cut if behind) |
+| Fri Dec 18 | | buffer; keep-alive schedule starts |
 | Sat Dec 19 | B | **Soft launch** with 1–2 friends, fixes, then create the real event |
 | **Sun Dec 20** | | **LAUNCH:** bot in the party group, `/link`, invite link + 2-line explanation to guests |
 | Mon Dec 21 | B | **B8 Santa draw support** (notices, T4) |
@@ -190,6 +189,7 @@ Each task ≈ one evening (2–2.5 h). ✅ = done-when check. For exact syntax (
   - Locally: `eventer-mcp run --transport http` + George's token from `user create`.
   - ✅ Private chat: "create a NY party on Dec 31, budget 1500" creates it in the local eventer-mcp; integration test with fake Claude passes.
 - [ ] **B2 Accounts + join by link**
+  - Do-first part done 2026-12-12: `agent/accounts.py` (`Accounts.token_for`, `SingleOwner` for now); the system prompt is the same for everyone and gets the cache breakpoint (it comes after the tools in the cached prefix, so one breakpoint there caches tools + system for the whole party - simpler than one on the last tool); name, date and chat kind go in a `<context>` note in front of the message (name cleaned + JSON-quoted); `agent/texts.py` with en / he / ru fixed messages and changing tools in plain words (guard test against the real server's tool list). 122 tests, 99%.
   - From the B1 review, do first: (B) a `TokenLookup` seam - `Conversation(agent, accounts)` with `token_for(user_id) -> str | None`, so only the accounts part changes; (5) the person's name (and the date) leave the system prompt - they go into the user turn as quoted context, so a Telegram name can't act as instructions (T7) and the system prompt is the same for everyone; (6) an explicit `cache_control` on the last tool, so the tool definitions are cached across people, plus `cache_creation` in the logs (already logged as `cache_write`). Also: the bot's fixed messages (errors, "already done", "not open yet") are English only, but guests write Hebrew and Russian from Dec 20 - pick them by the Telegram user's `language_code` (he / ru / else en), with tool names in plain words.
   - `/start <code>` deep link → first contact asks for a display name (default: Telegram first name), set once, no rename. Then admin endpoint → token encrypted → `join_event(code)` as that person → the model asks about food.
   - `/start` without a code: hello + what the bot can do + data note (messages go to Claude, kept until Jan 31, `/forget` deletes yours). `/forget`: deletes your messages and token (your eventer user stays, so the books stay right).

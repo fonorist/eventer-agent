@@ -57,6 +57,14 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - The tool list sent to Claude must stay byte-for-byte stable (sorted, fetched once): any change
   invalidates the prompt cache.
 - Group/identify people by Telegram user id or eventer user id, never by display name.
+- The system prompt is the same for everyone (cached with the tools): per-person or per-day facts
+  (display name, date, chat kind) go in the `<context>` note of the user turn (`prompts.context_note`),
+  the name JSON-quoted after `clean_name`. Never format a name or anything user-typed into the system prompt.
+- The bot's own fixed messages live in `agent/texts.py` in en / he / ru (picked by Telegram
+  `language_code`), never as English literals in handlers or the conversation. A new changing tool
+  needs plain words in `TOOL_WORDS` (a test fails otherwise).
+- Who may talk and with which token is `Accounts.token_for(user_id)`; the conversation never reads
+  tokens or owner ids from settings.
 - No `assert` for real checks (`python -O` removes them): use `if ...: raise`.
 - Tests: no network. Telegram is faked; Claude is a scripted fake in integration tests; evals with
   the real model run by hand only (they cost money).
