@@ -1,21 +1,22 @@
 """Which update goes to which handler (bot/application.py). No network: nothing is started."""
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from telegram import Chat, Message, MessageEntity, Update, User
 from telegram.ext import CommandHandler, MessageHandler
 
+from eventer_agent.agent.conversation import Conversation
 from eventer_agent.bot import handlers
 from eventer_agent.bot.application import PRIVATE_TEXT, build_application
-from eventer_agent.config import Settings
 
-SETTINGS = Settings(telegram_bot_token="123456:test-token")
+CONVERSATION = cast(Conversation, object())  # only stored, never used here
 DANA = User(id=1, first_name="Dana", is_bot=False)
 
 
-def _text_update(text: str, chat_type: str) -> Update:
-    """Like Telegram sends it: a /command comes with a bot_command entity."""
+def _text_update(text: str, chat_type: str, *, edited: bool = False) -> Update:
+    """Like Telegram sends it: a /command comes with a bot_command entity; an edit arrives
+    as `edited_message` instead of `message`."""
     chat = Chat(id=10, type=chat_type)
     entities = (
         [MessageEntity(type=MessageEntity.BOT_COMMAND, offset=0, length=len(text.split()[0]))]
@@ -30,12 +31,14 @@ def _text_update(text: str, chat_type: str) -> Update:
         text=text,
         entities=entities,
     )
+    if edited:
+        return Update(update_id=1, edited_message=message)
     return Update(update_id=1, message=message)
 
 
-def test_commands_and_echo_are_registered() -> None:
+def test_handlers_and_conversation_are_registered() -> None:
     # Act
-    app = build_application(SETTINGS)
+    app = build_application("123456:test-token", CONVERSATION)
 
     # Assert
     registered: list[Any] = app.handlers[0]
@@ -45,9 +48,17 @@ def test_commands_and_echo_are_registered() -> None:
         if isinstance(h, CommandHandler)
         for command in h.commands
     }
-    echoes = [h for h in registered if isinstance(h, MessageHandler)]
-    assert commands == {"start": handlers.start, "help": handlers.help_command}
-    assert [h.callback for h in echoes] == [handlers.echo]
+    texts = [h.callback for h in registered if isinstance(h, MessageHandler)]
+    assert commands == {
+        "start": handlers.start,
+        "help": handlers.help_command,
+        "reset": handlers.reset,
+    }, "commands"
+    assert (texts, app.bot_data[handlers.CONVERSATION], list(app.error_handlers)) == (
+        [handlers.chat],
+        CONVERSATION,
+        [handlers.on_error],
+    )
 
 
 @pytest.mark.parametrize(
@@ -60,7 +71,7 @@ def test_commands_and_echo_are_registered() -> None:
     ],
     ids=["private_text", "group", "supergroup", "command"],
 )
-def test_echo_only_answers_plain_text_in_private_chats(
+def test_the_agent_only_answers_plain_text_in_private_chats(
     text: str, chat_type: str, expected: bool
 ) -> None:
     # Arrange
@@ -71,3 +82,15 @@ def test_echo_only_answers_plain_text_in_private_chats(
 
     # Assert
     assert matches is expected
+
+
+def test_an_edited_message_is_not_answered_again() -> None:
+    """Telegram resends an edited message; answering it could repeat an action."""
+    # Arrange
+    update = _text_update("add 3 wines", Chat.PRIVATE, edited=True)
+
+    # Act
+    matches = bool(PRIVATE_TEXT.check_update(update))
+
+    # Assert
+    assert matches is False

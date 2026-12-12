@@ -9,15 +9,22 @@ import logging
 import os
 import sys
 from collections.abc import Mapping, Sequence
+from typing import cast
+
+import anthropic
 
 from eventer_agent import __version__
+from eventer_agent.agent.conversation import Conversation
+from eventer_agent.agent.loop import Agent, MessagesApi
 from eventer_agent.bot.application import build_application
 from eventer_agent.config import ConfigError, Settings, load_settings
+from eventer_agent.gateway.mcp_client import McpGateway
 
-# httpx logs every request URL at INFO, and Telegram's URLs contain the bot token
-# (https://api.telegram.org/bot<TOKEN>/...). Keep these loggers at WARNING so the
-# token never lands in a log.
-NOISY_LOGGERS = ("httpx", "httpcore")
+# HTTP libraries log every request URL at INFO, and Telegram's URLs contain the bot
+# token (https://api.telegram.org/bot<TOKEN>/...). Keep them at WARNING so no token
+# lands in a log. httpx = Telegram + Anthropic, httpx2 = the MCP client.
+NOISY_LOGGERS = ("httpx", "httpcore", "httpx2", "httpcore2")
+CLAUDE_TIMEOUT_SECONDS = 60.0  # one Claude call; the whole answer has its own limit
 
 
 def setup_logging(settings: Settings) -> None:
@@ -29,11 +36,43 @@ def setup_logging(settings: Settings) -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
+def build_conversation(settings: Settings) -> Conversation:
+    # The SDK's default timeout is 10 minutes per request; one answer makes up to 8 calls.
+    client = anthropic.AsyncAnthropic(
+        api_key=settings.anthropic_api_key,
+        timeout=CLAUDE_TIMEOUT_SECONDS,
+        max_retries=2,  # retries rate limits / overload with backoff
+    )
+    agent = Agent(
+        # cast: the SDK's create() is overloaded (streaming or not), which a Protocol can't
+        # spell out; the loop only uses the non-streaming form.
+        cast(MessagesApi, client.messages),
+        McpGateway(settings.eventer_mcp_url),
+        model=settings.model,
+    )
+    return Conversation(
+        agent,
+        eventer_token=settings.eventer_token,
+        owner_telegram_id=settings.owner_telegram_id,
+    )
+
+
 def run(settings: Settings) -> None:
     """Start the bot and poll until Ctrl+C."""
     setup_logging(settings)
-    logging.getLogger(__name__).info("eventer-agent %s starting (polling)", __version__)
-    build_application(settings).run_polling()
+    log = logging.getLogger(__name__)
+    log.info(
+        "eventer-agent %s starting (polling; model %s; eventer-mcp at %s)",
+        __version__,
+        settings.model,
+        settings.eventer_mcp_url,
+    )
+    if settings.owner_telegram_id is None:
+        log.warning(
+            "OWNER_TELEGRAM_ID is not set: the bot answers nobody. Write to the bot - it "
+            "tells you your id - then put it in .env and restart."
+        )
+    build_application(settings.telegram_bot_token, build_conversation(settings)).run_polling()
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:

@@ -9,9 +9,13 @@ license-files = ["LICENSE"]
 authors = [{ name = "George" }]
 requires-python = ">=3.12"
 # Runtime dependencies. `<N+1` = don't jump to a future major version that may break us.
-# Only what the current task uses; B1 adds anthropic + mcp, B5 adds fastapi + uvicorn.
+# Each task adds the libraries it first uses (B2: sqlmodel + cryptography, B5: fastapi + uvicorn).
 dependencies = [
-    "python-telegram-bot>=22.8,<23",
+    "anthropic>=2.18,<3",            # Claude (Messages API, tool use, prompt caching)
+    "httpx2>=2.16,<3",               # HTTP client the MCP SDK uses; we set each person's token on it
+    "mcp>=2.3,<3",                   # MCP client: calls eventer-mcp's tools over Streamable HTTP
+    "python-telegram-bot>=22.8,<23", # Telegram
+    "tzdata>=2025.2",                # time zone data ("today" in Israel) - Windows and slim images lack it
 ]
 
 # Creates the `eventer-agent` command, which calls main() in src/eventer_agent/cli.py.
@@ -43,6 +47,8 @@ venv = ".venv"
 # -ra: summary of skipped/failed tests; --strict-markers: typos in @pytest.mark.* are errors.
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The repo root on the import path, so tests can share helpers: `from tests.fakes import ...`.
+pythonpath = ["."]
 addopts = "-ra --strict-markers"
 
 # Coverage measures which lines the tests run. branch=true also checks both sides of each if.
@@ -62,6 +68,10 @@ exclude_also = ['if __name__ == "__main__":']
 [dependency-groups]
 dev = [
     "anyio>=4.16.0",
+    # The real server, started in-process by the integration tests (never imported by src/).
+    # From git until it's on PyPI (M7). uv.lock pins the exact commit; `uv lock --upgrade-package
+    # eventer-mcp` moves it to the newest main.
+    "eventer-mcp @ git+https://github.com/fonorist/eventer-mcp@main",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "pytest-check>=3.2.0",
