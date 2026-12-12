@@ -11,10 +11,12 @@ import anthropic
 import httpx2
 import pytest
 from pytest_check import check
+from starlette.applications import Starlette
 
 from eventer_agent.agent.conversation import (
     AI_TROUBLE,
     ALREADY_DONE,
+    MAYBE_DONE,
     PLANNER_TROUBLE,
     TOO_SLOW,
     Conversation,
@@ -403,3 +405,52 @@ async def test_a_normal_answer_after_a_change_has_no_extra_note(
 
     # Assert - Claude said it itself
     assert reply == "Party created!"
+
+
+class LoseToolAnswers(httpx2.AsyncBaseTransport):
+    """Passes every request to the real server, but for tools/call it drops the answer
+    AFTER the server handled it - like a read timeout while waking a sleeping service."""
+
+    def __init__(self, app: Starlette) -> None:
+        self._inner = httpx2.ASGITransport(app=app)
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        body = await request.aread()
+        response = await self._inner.handle_async_request(request)
+        if b'"tools/call"' in body:
+            await response.aread()  # the server has done the work and answered...
+            raise httpx2.ReadTimeout("answer lost", request=request)  # ...we never hear it
+        return response
+
+
+async def test_a_lost_answer_after_the_server_saved_says_it_may_have_happened(
+    mcp_app: Starlette, new_user: NewUser
+) -> None:
+    """Through the REAL MCP client: the error surfaces only after the connection closes,
+    so only the in-flight mark (set before sending) can tell the person."""
+    # Arrange
+    george = await new_user("George")
+    gateway = McpGateway(
+        "http://127.0.0.1:8000/mcp",
+        make_http=lambda headers: httpx2.AsyncClient(
+            transport=LoseToolAnswers(mcp_app), base_url="http://127.0.0.1:8000", headers=headers
+        ),
+    )
+    conversation = _conversation(ScriptedClaude([calls("create_event", **NYE)]), gateway, george)
+    reader = McpGateway(
+        "http://127.0.0.1:8000/mcp",
+        make_http=lambda headers: httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=mcp_app),
+            base_url="http://127.0.0.1:8000",
+            headers=headers,
+        ),
+    )
+
+    # Act
+    reply = await conversation.reply_to(_hi())
+
+    # Assert - the person is warned, and the party really exists
+    with check:
+        assert reply == f"{PLANNER_TROUBLE}\n\n{MAYBE_DONE.format(doing='create event')}"
+    with check:
+        assert await _my_event_titles(reader, george) == ["New Year party"]

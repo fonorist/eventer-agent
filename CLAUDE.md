@@ -65,6 +65,10 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   empty. For expected errors use `# Act + Assert` with `pytest.raises`.
 - Several independent checks in one test: prefer comparing a whole object (one assert, full diff).
   Otherwise use soft asserts: `from pytest_check import check` then `with check: assert ...`.
+- Anything about WHERE an error surfaces (which exception, at which line) must be tested through the
+  REAL MCP client, not a fake session: the client sends from its own task, so a failed request cancels
+  the caller and the error only appears when the connection closes (unwrapped by McpGateway.connect).
+  A fake that raises from call() proved a fix that the real client never reached (B1 review round 4).
 - Race/bug-reproduction tests: confirm they FAIL against the naive code (mutation check) before
   trusting them.
 - Don't deploy, create accounts or send messages to real users without George's explicit OK.

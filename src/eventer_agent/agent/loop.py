@@ -22,7 +22,6 @@ from datetime import date, datetime
 from typing import Any, Literal, Protocol, cast
 from zoneinfo import ZoneInfo
 
-import httpx2
 from anthropic.types import Message, MessageParam, ToolParam, ToolResultBlockParam, Usage
 from mcp.types import Tool
 
@@ -35,10 +34,6 @@ MAX_TOKENS = 1024  # per Claude call; answers are a few chat lines
 TIMEZONE = ZoneInfo("Asia/Jerusalem")  # the party's time zone, not the server's (UTC)
 
 EMPTY = "Sorry, I have no answer for that. Could you say it differently?"
-
-# Errors that prove a request never reached the server (no connection was made). Any
-# other failure during a call may come after the server saved it (see Progress).
-NOT_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout)
 
 Stop = Literal["done", "max_steps", "max_tokens", "refusal", "other"]
 
@@ -170,11 +165,11 @@ class Agent:
                     changing = call.name not in read_only
                     if changing:
                         progress.in_flight = call.name  # set BEFORE the call (see Progress)
-                    try:
-                        outcome = await mcp.call(call.name, cast(dict[str, Any], call.input))
-                    except NOT_SENT:
-                        progress.in_flight = None  # never reached the server: nothing happened
-                        raise
+                    # If this call breaks off, in_flight stays set: we can't tell whether the
+                    # server saved it. (Even a failed connection can't be told apart here: the
+                    # MCP client sends from its own task, so the call is cancelled and the
+                    # real error only surfaces after the connection closes.)
+                    outcome = await mcp.call(call.name, cast(dict[str, Any], call.input))
                     progress.in_flight = None  # answered: we know whether it happened
                     if changing and not outcome.is_error:
                         progress.changes.append(call.name)

@@ -67,21 +67,6 @@ async def test_a_changing_call_that_breaks_off_is_left_in_flight() -> None:
     assert (progress.in_flight, progress.changes) == ("create_event", [])
 
 
-@pytest.mark.parametrize(
-    "error", [httpx2.ConnectError("refused"), httpx2.ConnectTimeout("no route")]
-)
-async def test_a_call_that_never_connected_is_not_in_flight(error: Exception) -> None:
-    """No connection = the server never saw it: "may have happened" would be wrong."""
-    # Arrange
-    agent = _agent("create_event", error)
-    progress = Progress()
-
-    # Act + Assert
-    with pytest.raises(type(error)):
-        await _answer(agent, progress)
-    assert (progress.in_flight, progress.changes) == (None, [])
-
-
 async def test_a_read_only_call_that_breaks_off_changes_nothing() -> None:
     # Arrange
     agent = _agent("list_my_events", httpx2.ReadTimeout("no answer"))
