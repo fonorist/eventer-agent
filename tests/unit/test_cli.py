@@ -1,17 +1,21 @@
 """The command line (cli.py). The bot itself is never started: `run` is replaced."""
 
+import base64
 import logging
+from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine, inspect
 
 from eventer_agent import cli
-from eventer_agent.agent.conversation import Account, Conversation
 from eventer_agent.config import Settings, load_settings
+from eventer_agent.front import Front
 
 ENV = {
     "TELEGRAM_BOT_TOKEN": "123456:secret-token-value",
     "ANTHROPIC_API_KEY": "sk-ant-secret",
-    "EVENTER_TOKEN": "etk_secret",
+    "EVENTER_ADMIN_KEY": "admin-secret-0123456789abcdefghijklmnop",
+    "TOKEN_ENCRYPTION_KEY": base64.urlsafe_b64encode(b"k" * 32).decode(),
 }
 
 
@@ -44,24 +48,19 @@ def test_a_command_is_required() -> None:
     assert exit_info.value.code == 2
 
 
-def test_build_conversation_builds_without_connecting() -> None:
-    # Act - builds the real Anthropic client and gateway; nothing connects yet
-    conversation = cli.build_conversation(load_settings({**ENV, "OWNER_TELEGRAM_ID": "42"}))
+def test_build_front_creates_the_tables_and_connects_nothing_else(tmp_path: Path) -> None:
+    # Arrange - a database in a folder that doesn't exist yet
+    url = f"sqlite:///{tmp_path / 'new' / 'agent.db'}"
+
+    # Act - builds the real Anthropic client, gateway and admin client; nothing connects
+    front = cli.build_front(load_settings({**ENV, "BOT_DATABASE_URL": url}))
 
     # Assert
-    assert isinstance(conversation, Conversation)
-
-
-@pytest.mark.anyio
-async def test_only_the_owner_has_an_account_and_it_uses_eventer_token() -> None:
-    # Arrange
-    accounts = cli.build_accounts(load_settings({**ENV, "OWNER_TELEGRAM_ID": "42"}))
-
-    # Act
-    owner, stranger = await accounts.account_for(42), await accounts.account_for(43)
-
-    # Assert
-    assert (owner, stranger) == (Account(token=ENV["EVENTER_TOKEN"]), None)
+    tables = inspect(create_engine(url)).get_table_names()
+    assert (isinstance(front, Front), sorted(tables)) == (
+        True,
+        ["message", "person", "signup"],
+    )
 
 
 @pytest.mark.parametrize("owner", ["42", ""], ids=["owner_set", "no_owner"])
@@ -76,7 +75,8 @@ def test_run_sets_logging_then_polls(
             calls.append("run_polling")
 
     monkeypatch.setattr(cli, "setup_logging", lambda settings: calls.append("logging"))
-    monkeypatch.setattr(cli, "build_application", lambda token, conversation: FakeApp())
+    monkeypatch.setattr(cli, "build_application", lambda token, front: FakeApp())
+    monkeypatch.setattr(cli, "build_front", lambda settings: "front")
     settings = load_settings({**ENV, "OWNER_TELEGRAM_ID": owner})
 
     # Act

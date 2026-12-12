@@ -12,9 +12,11 @@ requires-python = ">=3.12"
 # Each task adds the libraries it first uses (B2: sqlmodel + cryptography, B5: fastapi + uvicorn).
 dependencies = [
     "anthropic>=2.18,<3",            # Claude (Messages API, tool use, prompt caching)
+    "cryptography>=44,<52",          # encrypts each guest's eventer token in our database (Fernet)
     "httpx2>=2.16,<3",               # HTTP client the MCP SDK uses; we set each person's token on it
     "mcp>=2.3,<3",                   # MCP client: calls eventer-mcp's tools over Streamable HTTP
     "python-telegram-bot>=22.8,<23", # Telegram
+    "sqlmodel>=0.0.24,<0.1",         # our database: people, chat history, sign-ups in progress
     "tzdata>=2025.2",                # time zone data ("today" in Israel) - Windows and slim images lack it
 ]
 

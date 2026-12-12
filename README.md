@@ -29,17 +29,20 @@ Needs [uv](https://docs.astral.sh/uv/) and a local
 [eventer-mcp](https://github.com/fonorist/eventer-mcp) in HTTP mode.
 
 ```
-# in the eventer-mcp folder
-uv run eventer-mcp user create --name George          # prints a token: EVENTER_TOKEN below
-uv run eventer-mcp run --transport http                # keep it running
-
-# in this folder
 uv sync
 cp .env.example .env      # then fill in the values (see the comments in it)
+
+# window 1: eventer-mcp (a dev dependency), with the same admin key as the bot
+uv run --env-file .env eventer-mcp run --transport http
+
+# window 2: the bot
 uv run --env-file .env eventer-agent run
 ```
 
-Then write to your bot in a private chat in Telegram.
+Then write `/start` to your bot in Telegram. The owner (`OWNER_TELEGRAM_ID`) signs up
+without an invite and creates the event; guests join with the host's invite link
+`https://t.me/<bot>?start=<invite code>`. Each person gets their own eventer user, created
+through eventer-mcp's admin endpoint; their token is stored encrypted in the bot's database.
 
 ## Checks
 
