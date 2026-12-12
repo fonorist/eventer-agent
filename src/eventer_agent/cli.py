@@ -14,7 +14,7 @@ from typing import cast
 import anthropic
 
 from eventer_agent import __version__
-from eventer_agent.agent.accounts import SingleOwner
+from eventer_agent.accounts import SingleOwner
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.loop import Agent, MessagesApi
 from eventer_agent.bot.application import build_application
@@ -37,6 +37,10 @@ def setup_logging(settings: Settings) -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
+def build_accounts(settings: Settings) -> SingleOwner:
+    return SingleOwner(token=settings.eventer_token, owner_id=settings.owner_telegram_id)
+
+
 def build_conversation(settings: Settings) -> Conversation:
     # The SDK's default timeout is 10 minutes per request; one answer makes up to 8 calls.
     client = anthropic.AsyncAnthropic(
@@ -51,9 +55,7 @@ def build_conversation(settings: Settings) -> Conversation:
         McpGateway(settings.eventer_mcp_url),
         model=settings.model,
     )
-    accounts = SingleOwner(token=settings.eventer_token, owner_id=settings.owner_telegram_id)
-
-    return Conversation(agent, accounts)
+    return Conversation(agent, build_accounts(settings))
 
 
 def run(settings: Settings) -> None:

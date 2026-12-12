@@ -14,7 +14,7 @@ import pytest
 from pytest_check import check
 from starlette.applications import Starlette
 
-from eventer_agent.agent.accounts import SingleOwner
+from eventer_agent.accounts import SingleOwner
 from eventer_agent.agent.conversation import Conversation, Incoming
 from eventer_agent.agent.loop import Agent, Progress, read_only_names
 from eventer_agent.agent.prompts import SYSTEM_PROMPT, context_note
@@ -482,8 +482,10 @@ async def test_every_tool_that_changes_data_has_plain_words_in_every_language(
 
     # Assert
     changing = {tool.name for tool in tools} - read_only_names(tools)
-    with check:
+    with check:  # every changing tool has words
         assert changing - set(TOOL_WORDS) == set()
+    with check:  # and no stale words for a tool that's gone or became read-only
+        assert set(TOOL_WORDS) - changing == set()
     with check:
         assert all(set(words) == {"en", "he", "ru"} for words in TOOL_WORDS.values())
 

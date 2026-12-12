@@ -1,6 +1,9 @@
 """The bot's own fixed messages (errors, "already done", "not open yet") in the person's
 language. Claude answers in whatever language the person writes; these messages don't go
-through Claude, so they're picked by the Telegram user's `language_code` instead.
+through Claude, so the bot picks the language itself (`lang_of`): from the letters of the
+message when it can tell (that's the language Claude answers in), else from the Telegram
+app's language. The app language alone isn't enough: many Russian speakers in Israel run
+Telegram in Hebrew or English, and a Russian answer with a Hebrew note would be odd.
 
 Guests write Hebrew, Russian or English. Anything else gets English.
 Hebrew uses plural verbs ("נסו") so a message doesn't have to guess the reader's gender.
@@ -12,8 +15,25 @@ from typing import Literal
 Lang = Literal["en", "he", "ru"]
 
 
-def lang_of(language_code: str | None) -> Lang:
-    """Telegram's IETF code ("he", "ru", "en-US"...) -> one of our languages."""
+def _script_of(text: str) -> Lang | None:
+    """The language whose letters the text mostly uses, or None (emoji, digits, empty)."""
+    counts: dict[Lang, int] = {"he": 0, "ru": 0, "en": 0}
+    for char in text:
+        if "\u0590" <= char <= "\u05ff":
+            counts["he"] += 1
+        elif "\u0400" <= char <= "\u04ff":
+            counts["ru"] += 1
+        elif char.isascii() and char.isalpha():
+            counts["en"] += 1
+    best = max(counts, key=lambda lang: counts[lang])
+    return best if counts[best] else None
+
+
+def lang_of(language_code: str | None, text: str | None = None) -> Lang:
+    """The language for the bot's own messages: the script of `text` if it has letters,
+    else Telegram's IETF app language ("he", "ru", "en-US"...), else English."""
+    if text and (by_letters := _script_of(text)):
+        return by_letters
     code = (language_code or "").lower().split("-")[0]
     if code in ("he", "iw"):  # "iw" = the old code for Hebrew, still sent by some clients
         return "he"

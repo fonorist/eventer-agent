@@ -11,8 +11,8 @@ from anthropic.types import Usage
 from mcp import MCPError
 from pytest_check import check
 
-from eventer_agent.agent.accounts import SingleOwner
-from eventer_agent.agent.conversation import Conversation, Incoming
+from eventer_agent.accounts import SingleOwner
+from eventer_agent.agent.conversation import Account, Conversation, Incoming
 from eventer_agent.agent.loop import Agent, AgentReply, Progress
 from eventer_agent.agent.texts import EN, HE, RU, Lang
 
@@ -297,3 +297,56 @@ async def test_the_bots_own_messages_are_in_the_persons_language() -> None:
         )
     with check:
         assert stranger == RU.not_open.format(user_id=99)
+
+
+class BrokenAccounts:
+    """The account store fails (database down, wrong encryption key) or hangs."""
+
+    def __init__(self, *, hang: bool = False) -> None:
+        self.hang = hang
+
+    async def account_for(self, user_id: int) -> Account | None:
+        if self.hang:
+            await anyio.sleep(60)
+        raise RuntimeError("database is locked")
+
+
+@pytest.mark.parametrize(
+    ("accounts", "expected"),
+    [(BrokenAccounts(), EN.our_bug), (BrokenAccounts(hang=True), EN.too_slow)],
+    ids=["fails", "hangs"],
+)
+async def test_a_failing_account_lookup_still_gets_an_answer(
+    accounts: BrokenAccounts, expected: str
+) -> None:
+    """Otherwise the error would go to the Telegram error handler: logged, no reply."""
+    # Arrange
+    agent = FakeAgent()
+    conversation = Conversation(cast(Agent, agent), accounts, answer_timeout=0.05)
+
+    # Act
+    reply = await conversation.reply_to(_from(OWNER))
+
+    # Assert
+    assert (reply, agent.calls) == (expected, [])
+
+
+async def test_the_stored_display_name_wins_over_the_telegram_name() -> None:
+    """The name the others see in the event is the one Claude should use."""
+
+    # Arrange
+    class Stored:
+        async def account_for(self, user_id: int) -> Account | None:
+            return Account(token="etk_dana", display_name="Dana K")
+
+    agent = FakeAgent()
+
+    # Act
+    await Conversation(cast(Agent, agent), Stored()).reply_to(_from(7))
+
+    # Assert
+    assert (agent.calls[0]["token"], agent.calls[0]["name"]) == ("etk_dana", "Dana K")
+
+
+def test_an_account_never_shows_its_token() -> None:
+    assert "etk_secret" not in repr(Account(token="etk_secret", display_name="Dana"))

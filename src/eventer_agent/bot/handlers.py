@@ -98,7 +98,7 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user_id=user.id,
         name=user.first_name,
         text=message.text,
-        lang=lang_of(user.language_code),
+        lang=lang_of(user.language_code, message.text),
     )
     async with keep_typing(context.bot, message.chat_id):
         reply = await _conversation(context).reply_to(incoming)

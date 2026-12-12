@@ -1,7 +1,8 @@
 """One text message -> the reply. No Telegram here (bot/render.py fits the reply into
 Telegram messages), so everything about a conversation can be tested without Telegram.
 
-Who may talk, and with which eventer token, is `Accounts`' question (agent/accounts.py).
+Who may talk, with which eventer token and under which name, is `Accounts`' question
+(implemented outside agent/, in eventer_agent/accounts.py).
 The bot's own messages (errors, "already done") are in the person's language
 (agent/texts.py); Claude's answers are in whatever language they write.
 
@@ -13,15 +14,15 @@ hold tool arguments or results (private).
 
 import logging
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 import anthropic
 import anyio
 import httpx2
 from mcp import MCPError
 
-from eventer_agent.agent.accounts import Accounts
 from eventer_agent.agent.history import ChatHistory
 from eventer_agent.agent.loop import Agent, AgentReply, Progress
 from eventer_agent.agent.texts import TEXTS, Lang, Texts, readable
@@ -45,12 +46,28 @@ COMPLETE_STOPS = ("done", "max_steps")
 
 
 @dataclass(frozen=True)
+class Account:
+    """What the conversation needs to know about a person who has an account."""
+
+    token: str = field(repr=False)  # their eventer-mcp token: a secret
+    # The name the others see in the event (set once at join). None = no stored name yet
+    # (SingleOwner): the Telegram name is used instead.
+    display_name: str | None = None
+
+
+class Accounts(Protocol):
+    async def account_for(self, user_id: int) -> Account | None:
+        """This Telegram user's account, or None if they have none (yet)."""
+        ...
+
+
+@dataclass(frozen=True)
 class Incoming:
     chat_id: int
     user_id: int
-    name: str
+    name: str  # Telegram name; used only when the account has no display name
     text: str
-    lang: Lang = "en"  # from the Telegram user's language_code (texts.lang_of)
+    lang: Lang = "en"  # texts.lang_of: the message's script, else the Telegram app language
 
 
 def _where(error: BaseException) -> str:
@@ -93,22 +110,24 @@ class Conversation:
         answer_timeout: float = ANSWER_TIMEOUT_SECONDS,
     ) -> None:
         self._agent = agent
-        self.accounts = accounts
+        self._accounts = accounts
         self.history = history or ChatHistory()
         self._answer_timeout = answer_timeout
 
     async def reply_to(self, incoming: Incoming) -> str:
         """The reply to send back (bot/render.py splits it for Telegram if needed)."""
         texts = TEXTS[incoming.lang]
-        token = await self.accounts.token_for(incoming.user_id)
-        if token is None:
-            return texts.not_open.format(user_id=incoming.user_id)
         progress = Progress()
         try:
+            # The account lookup is inside the time limit and the error handling too: it
+            # reads the database and decrypts, and the person must get an answer either way.
             with anyio.fail_after(self._answer_timeout):
+                account = await self._accounts.account_for(incoming.user_id)
+                if account is None:
+                    return texts.not_open.format(user_id=incoming.user_id)
                 reply = await self._agent.answer(
-                    token=token,
-                    name=incoming.name,
+                    token=account.token,
+                    name=account.display_name or incoming.name,
                     history=self.history.messages(incoming.chat_id),
                     text=incoming.text,
                     progress=progress,

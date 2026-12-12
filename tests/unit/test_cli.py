@@ -5,7 +5,7 @@ import logging
 import pytest
 
 from eventer_agent import cli
-from eventer_agent.agent.conversation import Conversation
+from eventer_agent.agent.conversation import Account, Conversation
 from eventer_agent.config import Settings, load_settings
 
 ENV = {
@@ -44,17 +44,24 @@ def test_a_command_is_required() -> None:
     assert exit_info.value.code == 2
 
 
-@pytest.mark.anyio
-async def test_build_conversation_wires_owner_and_token() -> None:
+def test_build_conversation_builds_without_connecting() -> None:
     # Act - builds the real Anthropic client and gateway; nothing connects yet
     conversation = cli.build_conversation(load_settings({**ENV, "OWNER_TELEGRAM_ID": "42"}))
 
-    # Assert - the owner acts with EVENTER_TOKEN, nobody else has an account
+    # Assert
     assert isinstance(conversation, Conversation)
-    assert (
-        await conversation.accounts.token_for(42),
-        await conversation.accounts.token_for(43),
-    ) == (ENV["EVENTER_TOKEN"], None)
+
+
+@pytest.mark.anyio
+async def test_only_the_owner_has_an_account_and_it_uses_eventer_token() -> None:
+    # Arrange
+    accounts = cli.build_accounts(load_settings({**ENV, "OWNER_TELEGRAM_ID": "42"}))
+
+    # Act
+    owner, stranger = await accounts.account_for(42), await accounts.account_for(43)
+
+    # Assert
+    assert (owner, stranger) == (Account(token=ENV["EVENTER_TOKEN"]), None)
 
 
 @pytest.mark.parametrize("owner", ["42", ""], ids=["owner_set", "no_owner"])

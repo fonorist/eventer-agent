@@ -153,6 +153,18 @@ async def test_reset_forgets_this_chat() -> None:
     assert (conversation.reset_chats, reply.await_args_list[0].args) == ([10], (EN.reset_done,))
 
 
+async def test_the_language_follows_the_message_not_only_the_app() -> None:
+    # Arrange - Russian text from a Telegram app set to Hebrew
+    conversation = FakeConversation("ok")
+    update, _ = _update("что купить?", language_code="he")
+
+    # Act
+    await handlers.chat(update, _context(conversation)[0])
+
+    # Assert
+    assert conversation.received[0].lang == "ru"
+
+
 async def test_reset_answers_in_the_persons_language() -> None:
     # Arrange
     update, reply = _update(language_code="ru")
