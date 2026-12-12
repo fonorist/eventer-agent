@@ -16,24 +16,37 @@ answer (network, API, time limit) are raised to the caller - which can still see
 was created (asking again would create it twice).
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
 from typing import Any, Literal, Protocol, cast
-from zoneinfo import ZoneInfo
 
-from anthropic.types import Message, MessageParam, ToolParam, ToolResultBlockParam, Usage
+from anthropic.types import (
+    Message,
+    MessageParam,
+    TextBlockParam,
+    ToolParam,
+    ToolResultBlockParam,
+    Usage,
+)
 from mcp.types import Tool
 
-from eventer_agent.agent.prompts import ChatKind, system_prompt
+from eventer_agent.agent.prompts import SYSTEM_PROMPT
 from eventer_agent.agent.tools import to_claude_tools
 from eventer_agent.gateway.mcp_client import McpGateway
 
 MAX_STEPS = 8  # Claude calls per message; a normal request needs 2-4
 MAX_TOKENS = 1024  # per Claude call; answers are a few chat lines
-TIMEZONE = ZoneInfo("Asia/Jerusalem")  # the party's time zone, not the server's (UTC)
 
-EMPTY = "Sorry, I have no answer for that. Could you say it differently?"
+# Prompt caching. A request is cached as a prefix: tools, then system, then messages.
+# - The breakpoint at the end of the system prompt caches tools + system, which are the
+#   same for everyone: one entry serves every person and every chat. (A cache entry only
+#   exists where a breakpoint wrote one; without this one, each person's first message
+#   would pay for the whole tool list again.)
+# - The top-level `cache_control` (automatic caching) puts a second breakpoint at the end
+#   of the messages, so the next step of the same answer reuses the conversation so far.
+SYSTEM: list[TextBlockParam] = [
+    {"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}
+]
 
 Stop = Literal["done", "max_steps", "max_tokens", "refusal", "other"]
 
@@ -42,10 +55,6 @@ class MessagesApi(Protocol):
     """The part of the Anthropic client the loop uses (tests pass a scripted fake)."""
 
     async def create(self, **kwargs: Any) -> Message: ...
-
-
-def today_in_israel() -> date:
-    return datetime.now(TIMEZONE).date()
 
 
 @dataclass
@@ -63,7 +72,7 @@ class Progress:
 
 @dataclass
 class AgentReply:
-    text: str
+    text: str  # "" if Claude gave no text (the caller says so in the person's language)
     stop: Stop  # "done", or why it stopped early
     usage: list[Usage] = field(default_factory=list)  # one per Claude call (cost in B4)
 
@@ -99,7 +108,6 @@ class Agent:
         model: str,
         max_steps: int = MAX_STEPS,
         max_tokens: int = MAX_TOKENS,
-        today: Callable[[], date] = today_in_israel,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -108,27 +116,23 @@ class Agent:
         self._model = model
         self._max_steps = max_steps
         self._max_tokens = max_tokens
-        self._today = today
 
     async def answer(
         self,
         *,
         token: str,
-        name: str,
         history: list[MessageParam],
-        text: str,
+        turn: MessageParam,
         progress: Progress,
-        chat: ChatKind = "private",
     ) -> AgentReply:
-        """Answer one message from the person who owns `token` (shown to Claude as `name`).
-        `progress` is filled in as tools run."""
+        """Answer `turn` (the new message, built by prompts.user_turn) for the person who
+        owns `token`. `progress` is filled in as tools run."""
         reply = AgentReply(text="", stop="done")
         async with self._gateway.connect(token) as mcp:
             server_tools = await mcp.tools()
             read_only = read_only_names(server_tools)
             tools: list[ToolParam] = to_claude_tools(server_tools)
-            system = system_prompt(name=name, today=self._today(), chat=chat)
-            messages: list[MessageParam] = [*history, {"role": "user", "content": text}]
+            messages: list[MessageParam] = [*history, turn]
 
             for step in range(1, self._max_steps + 1):
                 last_step = step == self._max_steps
@@ -138,11 +142,10 @@ class Agent:
                 response = await self._api.create(
                     model=self._model,
                     max_tokens=self._max_tokens,
-                    system=system,
+                    system=SYSTEM,
                     tools=tools,
                     messages=messages,
-                    # Automatic prompt caching: tools + system + earlier messages are
-                    # reused from the previous call at a fraction of the input price.
+                    # Automatic caching of the messages (see SYSTEM above).
                     cache_control={"type": "ephemeral"},
                     **extra,
                 )
@@ -152,7 +155,7 @@ class Agent:
                 calls = [block for block in response.content if block.type == "tool_use"]
                 if last_step or response.stop_reason != "tool_use" or not calls:
                     # On the last step tools are never run, even if Claude asked anyway.
-                    reply.text = _text_of(response) or EMPTY
+                    reply.text = _text_of(response)
                     # step > 1 on the last step = every earlier call wanted tools, and this
                     # one was forced to sum up instead. (If Claude would have finished on its
                     # own right then, it's still labelled max_steps: telemetry only.)

@@ -14,6 +14,7 @@ from telegram.error import NetworkError
 from telegram.ext import ContextTypes
 
 from eventer_agent.agent.conversation import Incoming
+from eventer_agent.agent.texts import EN, RU
 from eventer_agent.bot import handlers
 
 pytestmark = pytest.mark.anyio
@@ -33,11 +34,17 @@ class FakeConversation:
         self.reset_chats.append(chat_id)
 
 
-def _update(text: str | None = "hi", first_name: str | None = "Dana") -> tuple[Update, AsyncMock]:
+def _update(
+    text: str | None = "hi", first_name: str | None = "Dana", language_code: str | None = None
+) -> tuple[Update, AsyncMock]:
     """A fake Update with just the fields the handlers read; returns it + its reply_text mock."""
     reply = AsyncMock()
     message = SimpleNamespace(text=text, chat_id=10, reply_text=reply)
-    user = None if first_name is None else SimpleNamespace(id=7, first_name=first_name)
+    user = (
+        None
+        if first_name is None
+        else SimpleNamespace(id=7, first_name=first_name, language_code=language_code)
+    )
     fake: Any = SimpleNamespace(effective_message=message, effective_user=user)
     return cast(Update, fake), reply
 
@@ -60,7 +67,7 @@ async def test_chat_passes_the_message_on_and_sends_the_reply() -> None:
     # Arrange
     conversation = FakeConversation("Sure, wine is yours.")
     context, send_action = _context(conversation)
-    update, reply = _update("I'll bring wine")
+    update, reply = _update("אני מביאה יין", language_code="he")
 
     # Act
     await handlers.chat(update, context)
@@ -68,7 +75,7 @@ async def test_chat_passes_the_message_on_and_sends_the_reply() -> None:
     # Assert
     with check:
         assert conversation.received == [
-            Incoming(chat_id=10, user_id=7, name="Dana", text="I'll bring wine")
+            Incoming(chat_id=10, user_id=7, name="Dana", text="אני מביאה יין", lang="he")
         ]
     with check:
         assert [c.args for c in reply.await_args_list] == [("Sure, wine is yours.",)]
@@ -143,7 +150,30 @@ async def test_reset_forgets_this_chat() -> None:
     await handlers.reset(update, _context(conversation)[0])
 
     # Assert
-    assert (conversation.reset_chats, reply.await_count) == ([10], 1)
+    assert (conversation.reset_chats, reply.await_args_list[0].args) == ([10], (EN.reset_done,))
+
+
+async def test_the_language_follows_the_message_not_only_the_app() -> None:
+    # Arrange - Russian text from a Telegram app set to Hebrew
+    conversation = FakeConversation("ok")
+    update, _ = _update("что купить?", language_code="he")
+
+    # Act
+    await handlers.chat(update, _context(conversation)[0])
+
+    # Assert
+    assert conversation.received[0].lang == "ru"
+
+
+async def test_reset_answers_in_the_persons_language() -> None:
+    # Arrange
+    update, reply = _update(language_code="ru")
+
+    # Act
+    await handlers.reset(update, _context()[0])
+
+    # Assert
+    reply.assert_awaited_once_with(RU.reset_done)
 
 
 @pytest.mark.parametrize(

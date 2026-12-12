@@ -3,6 +3,7 @@ the real server can't be made to fail mid-call on demand."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import date
 from typing import Any, cast
 
 import httpx2
@@ -10,6 +11,7 @@ import pytest
 from mcp.types import Tool, ToolAnnotations
 
 from eventer_agent.agent.loop import Agent, Progress
+from eventer_agent.agent.prompts import user_turn
 from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
 from tests.fakes import ScriptedClaude, calls
 
@@ -53,7 +55,8 @@ def _agent(tool: str, error: Exception) -> Agent:
 
 
 async def _answer(agent: Agent, progress: Progress) -> None:
-    await agent.answer(token="etk_x", name="G", history=[], text="hi", progress=progress)
+    turn = user_turn(name="G", today=date(2026, 12, 12), chat="private", text="hi")
+    await agent.answer(token="etk_x", history=[], turn=turn, progress=progress)
 
 
 async def test_a_changing_call_that_breaks_off_is_left_in_flight() -> None:

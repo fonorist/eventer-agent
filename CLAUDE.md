@@ -42,7 +42,7 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - The server enforces permissions; the bot's policy only decides what may be *shown* where and what
   needs a tap. Never rely on the bot's policy alone for a permission.
 - Handlers stay thin: read the update, call one function, reply. Logic lives in `agent/` (e.g.
-  `agent/conversation.py`), `accounts`, `features/` so it can be tested without Telegram.
+  `agent/conversation.py`), `accounts.py`, `features/` so it can be tested without Telegram.
 - Logs never contain message text or tool results (private), only what was done and what it cost.
   Errors are logged by TYPE and file:line (`conversation._where`), never `str(error)` or a traceback:
   an error's text can carry tool arguments. No `log.exception`.
@@ -57,6 +57,22 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - The tool list sent to Claude must stay byte-for-byte stable (sorted, fetched once): any change
   invalidates the prompt cache.
 - Group/identify people by Telegram user id or eventer user id, never by display name.
+- The system prompt is the same for everyone (cached with the tools): per-person or per-day facts
+  (display name, date, chat kind) go in the `<context>` note of the user turn (`prompts.context_note`),
+  the name JSON-quoted after `clean_name`. Never format a name or anything user-typed into the system prompt.
+- The bot's own fixed messages live in `agent/texts.py` in en / he / ru (`texts.lang_of`: the
+  letters of the message first, then Telegram's `language_code`), never as English literals in
+  handlers or the conversation. Exception until B2's `/start` rewrite: `HELP_TEXT` and the `/start`
+  greeting in handlers.py (they move to texts.py then). A changing tool needs plain words in
+  `TOOL_WORDS`, and a tool that's gone or read-only must leave it (a test checks both ways).
+- Who may talk, with which token and under which name is `Accounts.account_for(user_id) -> Account`
+  (protocol + `Account` in agent/conversation.py; implementations in `eventer_agent/accounts.py`,
+  outside agent/, because they need the database, encryption and the admin client). The
+  conversation never reads tokens or owner ids from settings. The lookup runs inside the answer's
+  time limit and error handling.
+- Privacy never depends on the `<context>` note: Claude can be fooled about which chat it's in (a
+  person can type a fake note). What may run or be shown in a group is decided by code from the
+  real Telegram chat type (B3's allow-list).
 - No `assert` for real checks (`python -O` removes them): use `if ...: raise`.
 - Tests: no network. Telegram is faked; Claude is a scripted fake in integration tests; evals with
   the real model run by hand only (they cost money).

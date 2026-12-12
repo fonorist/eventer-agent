@@ -13,6 +13,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from eventer_agent.agent.conversation import Conversation, Incoming
+from eventer_agent.agent.texts import TEXTS, lang_of
 from eventer_agent.bot.render import split_for_telegram
 
 log = logging.getLogger(__name__)
@@ -81,7 +82,9 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message is None:
         return
     _conversation(context).reset(message.chat_id)
-    await message.reply_text("Done - I've forgotten our recent conversation.")
+    user = update.effective_user
+    lang = lang_of(user.language_code if user else None)
+    await message.reply_text(TEXTS[lang].reset_done)
 
 
 async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -91,7 +94,11 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message is None or user is None or not message.text:
         return
     incoming = Incoming(
-        chat_id=message.chat_id, user_id=user.id, name=user.first_name, text=message.text
+        chat_id=message.chat_id,
+        user_id=user.id,
+        name=user.first_name,
+        text=message.text,
+        lang=lang_of(user.language_code, message.text),
     )
     async with keep_typing(context.bot, message.chat_id):
         reply = await _conversation(context).reply_to(incoming)

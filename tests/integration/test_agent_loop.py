@@ -5,6 +5,7 @@ database. What's fake: only Claude's decisions (free, deterministic, no network)
 """
 
 import json
+from datetime import date
 from typing import Any
 
 import anthropic
@@ -13,16 +14,11 @@ import pytest
 from pytest_check import check
 from starlette.applications import Starlette
 
-from eventer_agent.agent.conversation import (
-    AI_TROUBLE,
-    ALREADY_DONE,
-    MAYBE_DONE,
-    PLANNER_TROUBLE,
-    TOO_SLOW,
-    Conversation,
-    Incoming,
-)
-from eventer_agent.agent.loop import EMPTY, Agent, Progress
+from eventer_agent.accounts import SingleOwner
+from eventer_agent.agent.conversation import Conversation, Incoming
+from eventer_agent.agent.loop import Agent, Progress, read_only_names
+from eventer_agent.agent.prompts import SYSTEM_PROMPT, user_turn
+from eventer_agent.agent.texts import EN, TOOL_WORDS
 from eventer_agent.gateway.mcp_client import McpGateway
 from tests.fakes import (
     NewUser,
@@ -42,6 +38,7 @@ from tests.fakes import (
 pytestmark = pytest.mark.anyio
 
 NYE = {"title": "New Year party", "date": "2026-12-31"}
+TODAY = date(2026, 12, 12)
 API_DOWN = anthropic.APIConnectionError(request=httpx2.Request("POST", "https://api.test"))
 
 
@@ -49,10 +46,14 @@ def _agent(claude: Any, gateway: McpGateway, **kwargs: Any) -> Agent:
     return Agent(claude, gateway, model="claude-test", **kwargs)
 
 
+def _turn(text_: str = "hi", name: str = "George") -> Any:
+    return user_turn(name=name, today=TODAY, chat="private", text=text_)
+
+
 async def _answer(agent: Agent, token: str, text_: str = "hi", **kwargs: Any) -> Any:
     progress = Progress()
     reply = await agent.answer(
-        token=token, name="George", history=[], text=text_, progress=progress, **kwargs
+        token=token, history=[], turn=_turn(text_), progress=progress, **kwargs
     )
     return reply, progress
 
@@ -252,7 +253,7 @@ async def test_claude_gets_sorted_tools_the_system_prompt_history_and_caching(
 
     # Act
     await _agent(claude, gateway).answer(
-        token=george, name="George", history=history, text="hi", progress=Progress()
+        token=george, history=history, turn=_turn(), progress=Progress()
     )
 
     # Assert
@@ -262,11 +263,13 @@ async def test_claude_gets_sorted_tools_the_system_prompt_history_and_caching(
         assert names == sorted(names) and "create_event" in names
     with check:
         assert set(request["tools"][0]) == {"name", "description", "input_schema"}
+    with check:  # one system block, the same for everyone, cached together with the tools
+        assert request["system"] == [
+            {"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}
+        ]
     with check:
-        assert "talking with George in a private chat" in request["system"]
-    with check:
-        assert request["messages"] == [*history, {"role": "user", "content": "hi"}]
-    with check:
+        assert request["messages"] == [*history, _turn()]
+    with check:  # automatic caching for the messages
         assert (request["cache_control"], request["model"]) == (
             {"type": "ephemeral"},
             "claude-test",
@@ -295,7 +298,8 @@ async def test_the_tool_list_is_fetched_once_per_gateway(
 
 
 def _conversation(claude: Any, gateway: McpGateway, token: str, **kwargs: Any) -> Conversation:
-    return Conversation(_agent(claude, gateway), eventer_token=token, owner_telegram_id=1, **kwargs)
+    accounts = SingleOwner(token=token, owner_id=1)
+    return Conversation(_agent(claude, gateway), accounts, today=lambda: TODAY, **kwargs)
 
 
 def _hi() -> Incoming:
@@ -314,7 +318,7 @@ async def test_a_claude_api_error_before_any_change_says_try_again(
     reply = await conversation.reply_to(_hi())
 
     # Assert - nothing happened, so nothing to remember
-    assert (reply, conversation.history.messages(1)) == (AI_TROUBLE, [])
+    assert (reply, conversation.history.messages(1)) == (EN.ai_trouble, [])
 
 
 async def test_a_failure_after_a_change_says_what_was_already_done(
@@ -330,7 +334,7 @@ async def test_a_failure_after_a_change_says_what_was_already_done(
     reply = await conversation.reply_to(_hi())
 
     # Assert - told, and remembered for the next message
-    expected = f"{AI_TROUBLE}\n\n{ALREADY_DONE.format(done='create event')}"
+    expected = f"{EN.ai_trouble}\n\n{EN.already_done.format(done='create the event')}"
     with check:
         assert reply == expected
     with check:
@@ -355,7 +359,7 @@ async def test_an_unreachable_server_becomes_a_friendly_message() -> None:
     reply = await _conversation(ScriptedClaude([]), gateway, "etk_x").reply_to(_hi())
 
     # Assert
-    assert reply == PLANNER_TROUBLE
+    assert reply == EN.planner_trouble
 
 
 async def test_the_time_limit_cancels_through_the_mcp_connection_and_reports_the_change(
@@ -372,7 +376,7 @@ async def test_the_time_limit_cancels_through_the_mcp_connection_and_reports_the
     reply = await conversation.reply_to(_hi())
 
     # Assert
-    assert reply == f"{TOO_SLOW}\n\n{ALREADY_DONE.format(done='create event')}"
+    assert reply == f"{EN.too_slow}\n\n{EN.already_done.format(done='create the event')}"
 
 
 @pytest.mark.parametrize("stop", ["max_tokens", "refusal"])
@@ -389,7 +393,7 @@ async def test_an_answer_cut_off_after_a_change_still_says_what_was_done(
     reply = await conversation.reply_to(_hi())
 
     # Assert - told, and remembered for the next message
-    expected = f"{EMPTY}\n\n{ALREADY_DONE.format(done='create event')}"
+    expected = f"{EN.empty}\n\n{EN.already_done.format(done='create the event')}"
     assert (reply, conversation.history.messages(1)[-1]["content"]) == (expected, expected)
 
 
@@ -451,6 +455,75 @@ async def test_a_lost_answer_after_the_server_saved_says_it_may_have_happened(
 
     # Assert - the person is warned, and the party really exists
     with check:
-        assert reply == f"{PLANNER_TROUBLE}\n\n{MAYBE_DONE.format(doing='create event')}"
+        assert reply == f"{EN.planner_trouble}\n\n{EN.maybe_done.format(doing='create the event')}"
     with check:
         assert await _my_event_titles(reader, george) == ["New Year party"]
+
+
+async def test_every_tool_that_changes_data_has_plain_words_in_every_language(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    """ "I had already done this: ..." must read well in Hebrew and Russian too. A new
+    changing tool on the server fails this test until it gets its words."""
+    # Arrange
+    george = await new_user("George")
+
+    # Act
+    async with gateway.connect(george) as mcp:
+        tools = await mcp.tools()
+
+    # Assert
+    changing = {tool.name for tool in tools} - read_only_names(tools)
+    with check:  # every changing tool has words
+        assert changing - set(TOOL_WORDS) == set()
+    with check:  # and no stale words for a tool that's gone or became read-only
+        assert set(TOOL_WORDS) - changing == set()
+    with check:
+        assert all(set(words) == {"en", "he", "ru"} for words in TOOL_WORDS.values())
+
+
+async def test_two_people_send_the_same_tools_and_system_prompt(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    """Tools + system prompt are the cached prefix: if they differed per person, every
+    guest's first message would pay for the whole tool list again."""
+    # Arrange
+    george, zeruya = await new_user("George"), await new_user("Zeruya")
+    claude = ScriptedClaude([says("Hi George!"), says("Hi Zeruya!")])
+    agent = _agent(claude, gateway)
+
+    # Act
+    for token, name in ((george, "George"), (zeruya, "Zeruya")):
+        await agent.answer(token=token, history=[], turn=_turn(name=name), progress=Progress())
+
+    # Assert
+    first, second = claude.requests
+    with check:
+        assert (first["tools"], first["system"]) == (second["tools"], second["system"])
+    with check:
+        assert "Zeruya" not in json.dumps([second["tools"], second["system"]])
+
+
+async def test_the_next_message_repeats_the_earlier_ones_byte_for_byte(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    """The prompt cache matches on an exact prefix: if history rewrote the earlier user turn
+    (e.g. dropped its note), every message would pay to cache the whole history again."""
+    # Arrange
+    george = await new_user("George")
+    claude = ScriptedClaude([says("Hi George!"), says("Sure.")])
+    conversation = _conversation(claude, gateway, george)
+    await conversation.reply_to(Incoming(chat_id=1, user_id=1, name="George", text="hi"))
+
+    # Act
+    await conversation.reply_to(Incoming(chat_id=1, user_id=1, name="George", text="and now?"))
+
+    # Assert - the first request's messages start the second request, note included
+    first, second = (request["messages"] for request in claude.requests)
+    with check:
+        assert second[: len(first)] == first
+    with check:
+        assert second[len(first) :] == [
+            {"role": "assistant", "content": "Hi George!"},
+            _turn("and now?"),
+        ]
