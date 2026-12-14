@@ -54,11 +54,32 @@ class Texts:
     maybe_done: str  # {doing}
     empty: str  # Claude gave no text at all
     reset_done: str
+    # Joining (front.py)
+    ask_name: str  # first contact: which name the others see + what happens to messages
+    name_again: str  # that didn't work as a name; {max} characters
+    confirm_name: str  # {name}: a typed name, before it's saved for good
+    name_yes: str
+    name_change: str
+    old_button: str  # a "Yes" / "Change" under an older question
+    ask_name_short: str  # after "Change"
+    joined: str  # {name}, {title}
+    bad_invite: str
+    invite_removed: str  # the host removed them from that event
+    invite_too_many: str  # too many wrong codes: wait
+    already_joined: str  # {title}
+    welcome_owner: str  # {name}: signed up without an invite, to create an event
+    hello: str  # {name}: /start again, already has an account
+    help: str
+    forget_ask: str
+    forget_button: str
+    forget_expired: str  # an old "Yes, delete" button
+    forgotten: str
 
 
 EN = Texts(
     not_open=(
-        "Hi! I'm not open to guests yet - I'm still being built. (Your Telegram id is {user_id}.)"
+        "Hi! To use me, open the invite link from the party's host. "
+        "(Your Telegram id is {user_id}.)"
     ),
     ai_trouble=(
         "Sorry, I can't think right now (the AI service had a problem). Try again in a minute."
@@ -79,10 +100,64 @@ EN = Texts(
     ),
     empty="Sorry, I have no answer for that. Could you say it differently?",
     reset_done="Done - I've forgotten our recent conversation.",
+    ask_name=(
+        "Hi! I'm EventerBot, I help plan the party. First: what name should the others see? "
+        "Just the name - tap the button to use your Telegram name, or type another one.\n\n"
+        "Good to know: I send your messages to Claude (Anthropic's AI) to answer them, and "
+        "keep them until Jan 31. /forget deletes yours."
+    ),
+    name_again=(
+        "Just the name please (up to {max} characters, e.g. Dana). Or tap the button to use "
+        "your Telegram name."
+    ),
+    confirm_name='The others will see you as "{name}". Is that right?',
+    name_yes="Yes",
+    name_change="Change",
+    old_button="That button is from an older question - please use the newest one.",
+    ask_name_short="OK - what name should the others see?",
+    joined=(
+        "Welcome to {title}, {name}! 🎉 Is there anything you don't eat or drink? Tell me, and "
+        "ask me anything about the party: who brings what, the shopping list, expenses or "
+        "Secret Santa."
+    ),
+    bad_invite=(
+        "That invite link didn't work (the code is wrong, expired or used up). "
+        "Ask the host for a new one."
+    ),
+    invite_removed="The host removed you from this event, so you can't join it again.",
+    invite_too_many=(
+        "Too many invite codes that didn't work. Please wait a while (up to an hour), "
+        "then open the link from the host again."
+    ),
+    already_joined="You're already in {title}. Just write to me!",
+    welcome_owner=(
+        "Welcome, {name}! To create an event, tell me its title, date and place, e.g. "
+        '"New Year party on Dec 31 at my place".'
+    ),
+    hello="Hi {name}! Just write to me in plain words. /help shows what I can do.",
+    help=(
+        "I'm EventerBot. I help plan the party: who brings what, the shopping list, shared "
+        "expenses and a Secret Santa. Just write to me in plain words.\n\n"
+        "Commands:\n"
+        "/help - this message\n"
+        "/reset - forget our recent conversation\n"
+        "/forget - delete your messages and your account here\n\n"
+        "I send your messages to Claude (Anthropic's AI) to answer them, and keep them until "
+        "Jan 31."
+    ),
+    forget_ask=(
+        "This deletes your messages here and your account in this bot, and the bot can't act "
+        "as you any more. Your name stays on the event's guest list and in its books (they "
+        "must stay right) - ask the host if you want to be removed. To use the bot again "
+        "you'd need a new invite link.\n\nDelete everything?"
+    ),
+    forget_button="Yes, delete",
+    forget_expired="That question is too old. Send /forget again if you still want it.",
+    forgotten="Done - I've deleted your messages and your account here.",
 )
 
 HE = Texts(
-    not_open="היי! אני עדיין לא פתוח לאורחים - עדיין בונים אותי. (מספר הטלגרם שלך: {user_id}.)",
+    not_open="היי! כדי להשתמש בי, פתחו את קישור ההזמנה ממארח המסיבה. (מספר הטלגרם שלך: {user_id}.)",
     ai_trouble="סליחה, אני לא מצליח לחשוב כרגע (הייתה תקלה בשירות ה-AI). נסו שוב בעוד דקה.",
     planner_trouble=(
         "סליחה, אין לי גישה למתכנן האירועים כרגע (אולי הוא עוד מתעורר). נסו שוב בעוד דקה."
@@ -99,11 +174,60 @@ HE = Texts(
     ),
     empty="סליחה, אין לי תשובה לזה. אפשר לנסח את זה אחרת?",
     reset_done="בוצע - שכחתי את השיחה האחרונה שלנו.",
+    ask_name=(
+        "היי! אני EventerBot, אני עוזר לתכנן את המסיבה. קודם כול: איזה שם האחרים יראו? "
+        "רק השם - אפשר ללחוץ על הכפתור כדי להשתמש בשם שלך בטלגרם, או לכתוב שם אחר.\n\n"
+        "כדאי לדעת: אני שולח את ההודעות שלך ל-Claude (הבינה המלאכותית של Anthropic) כדי לענות "
+        "עליהן, ושומר אותן עד 31 בינואר. ‎/forget מוחק את שלך."
+    ),
+    name_again=(
+        "רק השם בבקשה (עד {max} תווים, למשל: דנה). או ללחוץ על הכפתור כדי להשתמש בשם שלך בטלגרם."
+    ),
+    confirm_name='האחרים יראו אותך בשם "{name}". נכון?',
+    name_yes="כן",
+    name_change="לשנות",
+    old_button="הכפתור הזה שייך לשאלה ישנה - השתמשו בבקשה בחדשה.",
+    ask_name_short="בסדר - איזה שם האחרים יראו?",
+    joined=(
+        'ברוכים הבאים ל"{title}", {name}! 🎉 יש משהו שלא מתאים לך לאכול או לשתות? ספרו לי, '
+        "ושאלו אותי כל דבר על המסיבה: מי מביא מה, רשימת הקניות, ההוצאות או הסנטה הסודי."
+    ),
+    bad_invite="קישור ההזמנה הזה לא עבד (הקוד שגוי, פג תוקפו או נוצל). בקשו מהמארח קישור חדש.",
+    invite_removed="המארח הסיר אותך מהאירוע הזה, לכן אי אפשר להצטרף אליו שוב.",
+    invite_too_many=(
+        "יותר מדי קודי הזמנה שלא עבדו. חכו קצת (עד שעה), ואז פתחו שוב את הקישור מהמארח."
+    ),
+    already_joined='כבר הצטרפת ל"{title}". פשוט כתבו לי!',
+    welcome_owner=(
+        "ברוכים הבאים, {name}! כדי ליצור אירוע, כתבו לי שם, תאריך ומקום, למשל: "
+        '"מסיבת סילבסטר ב-31 בדצמבר אצלי".'
+    ),
+    hello="היי {name}! פשוט כתבו לי במילים רגילות. ‎/help מראה מה אני יודע לעשות.",
+    help=(
+        "אני EventerBot. אני עוזר לתכנן את המסיבה: מי מביא מה, רשימת הקניות, הוצאות משותפות "
+        "וסנטה סודי. פשוט כתבו לי במילים רגילות.\n\n"
+        "פקודות:\n"
+        "/help - ההודעה הזו\n"
+        "/reset - לשכוח את השיחה האחרונה שלנו\n"
+        "/forget - למחוק את ההודעות והחשבון שלך כאן\n\n"
+        "אני שולח את ההודעות שלך ל-Claude (הבינה המלאכותית של Anthropic) כדי לענות עליהן, "
+        "ושומר אותן עד 31 בינואר."
+    ),
+    forget_ask=(
+        "זה מוחק את ההודעות שלך כאן ואת החשבון שלך בבוט, והבוט לא יוכל לפעול בשמך יותר. "
+        "השם שלך נשאר ברשימת האורחים ובחשבונות של האירוע (הם צריכים להישאר נכונים) - אפשר "
+        "לבקש מהמארח להסיר אותך. כדי להשתמש בבוט שוב יהיה צורך בקישור הזמנה חדש.\n\n"
+        "למחוק הכול?"
+    ),
+    forget_button="כן, למחוק",
+    forget_expired="השאלה הזו ישנה מדי. שלחו ‎/forget שוב אם עדיין רוצים.",
+    forgotten="בוצע - מחקתי את ההודעות שלך ואת החשבון שלך כאן.",
 )
 
 RU = Texts(
     not_open=(
-        "Привет! Я пока не открыт для гостей - меня ещё собирают. (Твой Telegram id: {user_id}.)"
+        "Привет! Чтобы пользоваться мной, открой ссылку-приглашение от организатора вечеринки. "
+        "(Твой Telegram id: {user_id}.)"
     ),
     ai_trouble=(
         "Извини, я сейчас не могу думать (сбой у AI-сервиса). Попробуй ещё раз через минуту."
@@ -126,6 +250,61 @@ RU = Texts(
     ),
     empty="Извини, мне нечего на это ответить. Можешь сказать по-другому?",
     reset_done="Готово - я забыл наш недавний разговор.",
+    ask_name=(
+        "Привет! Я EventerBot, помогаю планировать вечеринку. Сначала: какое имя будут видеть "
+        "остальные? Только имя - нажми на кнопку, чтобы взять имя из Telegram, или напиши "
+        "другое.\n\n"
+        "Важно: я отправляю твои сообщения Claude (ИИ от Anthropic), чтобы ответить на них, и "
+        "храню их до 31 января. /forget удаляет твои."
+    ),
+    name_again=(
+        "Только имя, пожалуйста (до {max} символов, например: Даша). Или нажми на кнопку, "
+        "чтобы взять имя из Telegram."
+    ),
+    confirm_name="Остальные увидят тебя как «{name}». Всё верно?",
+    name_yes="Да",
+    name_change="Изменить",
+    old_button="Эта кнопка от старого вопроса - пожалуйста, используй последний.",
+    ask_name_short="Хорошо - какое имя будут видеть остальные?",
+    joined=(
+        "Добро пожаловать на «{title}», {name}! 🎉 Есть что-то, что ты не ешь или не пьёшь? "
+        "Расскажи мне - и спрашивай что угодно о вечеринке: кто что приносит, список покупок, "
+        "расходы или Тайный Санта."
+    ),
+    bad_invite=(
+        "Эта ссылка-приглашение не сработала (код неверный, устарел или уже использован). "
+        "Попроси у организатора новую."
+    ),
+    invite_removed="Организатор удалил тебя из этого события, поэтому снова присоединиться нельзя.",
+    invite_too_many=(
+        "Слишком много неработающих кодов. Подожди немного (до часа) и снова открой ссылку "
+        "от организатора."
+    ),
+    already_joined="Ты уже в «{title}». Просто пиши мне!",
+    welcome_owner=(
+        "Добро пожаловать, {name}! Чтобы создать событие, напиши его название, дату и место, "
+        "например: «Новогодняя вечеринка 31 декабря у меня»."
+    ),
+    hello="Привет, {name}! Просто пиши мне обычными словами. /help покажет, что я умею.",
+    help=(
+        "Я EventerBot. Помогаю планировать вечеринку: кто что приносит, список покупок, общие "
+        "расходы и Тайный Санта. Просто пиши мне обычными словами.\n\n"
+        "Команды:\n"
+        "/help - это сообщение\n"
+        "/reset - забыть наш недавний разговор\n"
+        "/forget - удалить твои сообщения и аккаунт здесь\n\n"
+        "Я отправляю твои сообщения Claude (ИИ от Anthropic), чтобы ответить на них, и храню "
+        "их до 31 января."
+    ),
+    forget_ask=(
+        "Это удалит твои сообщения здесь и твой аккаунт в боте, и бот больше не сможет "
+        "действовать от твоего имени. Твоё имя останется в списке гостей и в расчётах события "
+        "(они должны сходиться) - попроси организатора, если хочешь, чтобы тебя удалили. "
+        "Чтобы снова пользоваться ботом, понадобится новая ссылка-приглашение.\n\nУдалить всё?"
+    ),
+    forget_button="Да, удалить",
+    forget_expired="Этот вопрос уже устарел. Отправь /forget ещё раз, если всё ещё хочешь.",
+    forgotten="Готово - я удалил твои сообщения и аккаунт здесь.",
 )
 
 TEXTS: dict[Lang, Texts] = {"en": EN, "he": HE, "ru": RU}

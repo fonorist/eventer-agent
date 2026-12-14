@@ -4,13 +4,13 @@ from typing import Any, cast
 
 import pytest
 from telegram import Chat, Message, MessageEntity, Update, User
-from telegram.ext import CommandHandler, MessageHandler
+from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler
 
-from eventer_agent.agent.conversation import Conversation
 from eventer_agent.bot import handlers
 from eventer_agent.bot.application import PRIVATE_TEXT, build_application
+from eventer_agent.front import Front
 
-CONVERSATION = cast(Conversation, object())  # only stored, never used here
+FRONT = cast(Front, object())  # only stored, never used here
 DANA = User(id=1, first_name="Dana", is_bot=False)
 
 
@@ -36,9 +36,9 @@ def _text_update(text: str, chat_type: str, *, edited: bool = False) -> Update:
     return Update(update_id=1, message=message)
 
 
-def test_handlers_and_conversation_are_registered() -> None:
+def test_handlers_and_the_front_desk_are_registered() -> None:
     # Act
-    app = build_application("123456:test-token", CONVERSATION)
+    app = build_application("123456:test-token", FRONT)
 
     # Assert
     registered: list[Any] = app.handlers[0]
@@ -49,16 +49,38 @@ def test_handlers_and_conversation_are_registered() -> None:
         for command in h.commands
     }
     texts = [h.callback for h in registered if isinstance(h, MessageHandler)]
+    taps = [h.callback for h in registered if isinstance(h, CallbackQueryHandler)]
     assert commands == {
         "start": handlers.start,
         "help": handlers.help_command,
         "reset": handlers.reset,
+        "forget": handlers.forget,
     }, "commands"
-    assert (texts, app.bot_data[handlers.CONVERSATION], list(app.error_handlers)) == (
+    assert (texts, taps, app.bot_data[handlers.FRONT], list(app.error_handlers)) == (
         [handlers.chat],
-        CONVERSATION,
+        [handlers.tapped],
+        FRONT,
         [handlers.on_error],
     )
+
+
+@pytest.mark.parametrize("command", ["start", "forget"])
+@pytest.mark.parametrize(
+    ("chat_type", "expected"), [(Chat.PRIVATE, True), (Chat.GROUP, False)], ids=["private", "group"]
+)
+def test_signing_up_and_forgetting_only_happen_in_a_private_chat(
+    command: str, chat_type: str, expected: bool
+) -> None:
+    # Arrange
+    app = build_application("123456:test-token", FRONT)
+    registered: list[Any] = app.handlers[0]
+    [handler] = [h for h in registered if isinstance(h, CommandHandler) and command in h.commands]
+
+    # Act
+    matches = bool(handler.filters.check_update(_text_update(f"/{command}", chat_type)))
+
+    # Assert
+    assert matches is expected
 
 
 @pytest.mark.parametrize(

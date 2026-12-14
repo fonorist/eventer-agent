@@ -168,15 +168,15 @@ def test_a_user_turn_is_the_note_then_the_persons_text() -> None:
     }
 
 
-def test_history_keeps_the_last_turns_per_chat() -> None:
+async def test_history_keeps_the_last_turns_per_chat() -> None:
     # Arrange
     history = ChatHistory(max_turns=2)
     for n in range(3):
-        history.add(1, _turn(f"q{n}"), f"a{n}")
-    history.add(2, _turn("other chat"), "other answer")
+        await history.add(1, 7, _turn(f"q{n}"), f"a{n}")
+    await history.add(2, 7, _turn("other chat"), "other answer")
 
     # Act
-    messages = history.messages(1)
+    messages = await history.messages(1)
 
     # Assert - the oldest turn fell out; chat 2 is separate; the person's turn is kept
     # exactly as sent (note included)
@@ -188,17 +188,30 @@ def test_history_keeps_the_last_turns_per_chat() -> None:
     ]
 
 
-def test_forget_clears_one_chat_and_unknown_chats_are_empty() -> None:
+async def test_forget_chat_clears_one_chat_and_unknown_chats_are_empty() -> None:
     # Arrange
     history = ChatHistory()
-    history.add(1, _turn("q"), "a")
+    await history.add(1, 7, _turn("q"), "a")
 
     # Act
-    history.forget(1)
-    history.forget(404)  # never seen: no error
+    await history.forget_chat(1)
+    await history.forget_chat(404)  # never seen: no error
 
     # Assert
-    assert (history.messages(1), history.messages(404)) == ([], [])
+    assert (await history.messages(1), await history.messages(404)) == ([], [])
+
+
+async def test_forget_person_removes_only_their_turns() -> None:
+    # Arrange
+    history = ChatHistory()
+    await history.add(1, 7, _turn("dana's"), "a")
+    await history.add(1, 8, _turn("alex's"), "b")
+
+    # Act
+    await history.forget_person(7)
+
+    # Assert
+    assert await history.messages(1) == [_turn("alex's"), {"role": "assistant", "content": "b"}]
 
 
 # --- gateway helpers -------------------------------------------------------------------

@@ -1,8 +1,11 @@
 """Settings from the environment (config.load_settings)."""
 
+import base64
+
 import pytest
 
 from eventer_agent.config import (
+    DEFAULT_DATABASE_FILE,
     DEFAULT_MCP_URL,
     DEFAULT_MODEL,
     ConfigError,
@@ -12,11 +15,14 @@ from eventer_agent.config import (
 
 TOKEN = "123456:secret-token-value"
 API_KEY = "sk-ant-secret-key"
-EVENTER_TOKEN = "etk_secret_eventer_token"
+ADMIN_KEY = "admin-secret-0123456789abcdefghijklmnop"
+ENCRYPTION_KEY = base64.urlsafe_b64encode(b"k" * 32).decode()
+DATABASE_URL = "postgresql://bot:db-password@neon.example/agent"
 REQUIRED = {
     "TELEGRAM_BOT_TOKEN": TOKEN,
     "ANTHROPIC_API_KEY": API_KEY,
-    "EVENTER_TOKEN": EVENTER_TOKEN,
+    "EVENTER_ADMIN_KEY": ADMIN_KEY,
+    "TOKEN_ENCRYPTION_KEY": ENCRYPTION_KEY,
 }
 
 
@@ -28,8 +34,10 @@ def test_reads_required_values_and_defaults() -> None:
     assert settings == Settings(
         telegram_bot_token=TOKEN,
         anthropic_api_key=API_KEY,
-        eventer_token=EVENTER_TOKEN,
+        eventer_admin_key=ADMIN_KEY,
+        token_encryption_key=ENCRYPTION_KEY,
         owner_telegram_id=None,
+        database_url=f"sqlite:///{DEFAULT_DATABASE_FILE}",
         eventer_mcp_url=DEFAULT_MCP_URL,
         model=DEFAULT_MODEL,
         log_level="INFO",
@@ -44,6 +52,7 @@ def test_reads_optional_values() -> None:
         "EVENTER_MCP_URL": "https://eventer.example.com/mcp",
         "MODEL": "claude-haiku-5-5",
         "LOG_LEVEL": "debug",
+        "BOT_DATABASE_URL": DATABASE_URL,
     }
 
     # Act
@@ -55,7 +64,8 @@ def test_reads_optional_values() -> None:
         settings.eventer_mcp_url,
         settings.model,
         settings.log_level,
-    ) == (123456789, "https://eventer.example.com/mcp", "claude-haiku-5-5", "DEBUG")
+        settings.database_url,
+    ) == (123456789, "https://eventer.example.com/mcp", "claude-haiku-5-5", "DEBUG", DATABASE_URL)
 
 
 @pytest.mark.parametrize(
@@ -63,7 +73,8 @@ def test_reads_optional_values() -> None:
     [
         ("TELEGRAM_BOT_TOKEN", "BotFather"),
         ("ANTHROPIC_API_KEY", "console.anthropic.com"),
-        ("EVENTER_TOKEN", "eventer-mcp user create"),
+        ("EVENTER_ADMIN_KEY", "secrets.token_urlsafe"),
+        ("TOKEN_ENCRYPTION_KEY", "urlsafe_b64encode"),
     ],
 )
 def test_a_missing_required_value_says_how_to_fix(missing: str, hint: str) -> None:
@@ -90,8 +101,25 @@ def test_unknown_log_level_is_refused() -> None:
 
 def test_secrets_never_show_in_repr() -> None:
     """Printing or logging the settings must not leak any secret."""
+    # Act + Assert
+    settings = load_settings({**REQUIRED, "BOT_DATABASE_URL": DATABASE_URL})
+    text = repr(settings)
+    secrets = (TOKEN, API_KEY, ADMIN_KEY, ENCRYPTION_KEY, "db-password")
+    assert [secret for secret in secrets if secret in text] == []
+
+
+def test_a_short_admin_key_is_refused() -> None:
+    # Act + Assert - eventer-mcp itself refuses keys under 32 characters
+    with pytest.raises(ConfigError, match="at least 32 characters"):
+        load_settings({**REQUIRED, "EVENTER_ADMIN_KEY": "short"})
+
+
+@pytest.mark.parametrize("value", ["not-a-key", "a" * 44, ENCRYPTION_KEY[:-4]])
+def test_a_broken_encryption_key_is_refused_without_showing_it(value: str) -> None:
     # Act
-    text = repr(load_settings(REQUIRED))
+    with pytest.raises(ConfigError) as caught:
+        load_settings({**REQUIRED, "TOKEN_ENCRYPTION_KEY": value})
 
     # Assert
-    assert [secret for secret in (TOKEN, API_KEY, EVENTER_TOKEN) if secret in text] == []
+    message = str(caught.value)
+    assert ("not a valid key" in message, value in message) == (True, False)

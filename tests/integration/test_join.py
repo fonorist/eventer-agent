@@ -1,0 +1,926 @@
+"""Signing up and joining by invite link, against a REAL eventer-mcp and a real (temp)
+bot database. Only Claude is scripted - and joining never needs Claude.
+
+B2's done-check in code: two Telegram users act as two eventer users; the second joins
+by link; the token is never in the logs, the database or anything sent to Claude.
+Plus a test for each bug found in review: a made-up code must give no account, an old
+"Yes" must not confirm a newer name, and a failed join must not lose the invite.
+"""
+
+import base64
+import json
+import logging
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+from pytest_check import check
+from sqlalchemy import Engine, text
+from sqlmodel import Session, select
+
+from eventer_agent.accounts import DbAccounts
+from eventer_agent.agent.conversation import Conversation
+from eventer_agent.agent.loop import Agent
+from eventer_agent.agent.prompts import user_turn
+from eventer_agent.agent.texts import EN, HE, RU, Lang
+from eventer_agent.crypto import TokenBox
+from eventer_agent.db import Person, make_engine
+from eventer_agent.front import (
+    DISPLAY_NAME_MAX,
+    FORGET_BUTTON_SECONDS,
+    JOIN_TURN_TEXT,
+    Front,
+    Reply,
+    Visitor,
+    _refusal,
+)
+from eventer_agent.gateway.admin import AdminClient, AdminError
+from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
+from eventer_agent.history_store import DbHistory
+from tests.fakes import NewUser, ScriptedClaude, calls, says
+
+pytestmark = pytest.mark.anyio
+
+KEY = base64.urlsafe_b64encode(b"k" * 32).decode()
+TODAY = date(2026, 12, 12)
+OWNER, DANA, STRANGER = 1, 2, 3
+NYE: dict[str, object] = {"title": "New Year party", "date": "2026-12-31"}
+LOCAL = "http://127.0.0.1:8000/mcp"
+
+
+@dataclass
+class Desk:
+    front: Front
+    accounts: DbAccounts
+    history: DbHistory
+    claude: ScriptedClaude
+
+
+def _desk(
+    engine: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    claude: ScriptedClaude | None = None,
+    *,
+    key: str = KEY,
+    join_gateway: McpGateway | None = None,
+    now: Callable[[], float] = time.time,
+) -> Desk:
+    claude = claude or ScriptedClaude([])
+    accounts = DbAccounts(engine, TokenBox(key))
+    history = DbHistory(engine)
+    agent = Agent(claude, gateway, model="claude-test")
+    front = Front(
+        accounts=accounts,
+        history=history,
+        conversation=Conversation(agent, history=history, today=lambda: TODAY),
+        admin=admin,
+        gateway=join_gateway or gateway,
+        owner_id=OWNER,
+        today=lambda: TODAY,
+        now=now,
+    )
+    return Desk(front, accounts, history, claude)
+
+
+@pytest.fixture
+def desk(agent_db: Engine, admin: AdminClient, gateway: McpGateway) -> Desk:
+    return _desk(agent_db, admin, gateway)
+
+
+def _visitor(user_id: int, name: str = "Dana", lang: Lang = "en") -> Visitor:
+    return Visitor(chat_id=user_id, user_id=user_id, telegram_name=name, lang=lang, app_lang=lang)
+
+
+async def _party_with_invite(gateway: McpGateway, host_token: str) -> tuple[str, str]:
+    """(event id, invite code), made by the host through the real tools."""
+    async with gateway.connect(host_token) as mcp:
+        event = json.loads((await mcp.call("create_event", NYE)).text)["event"]
+        invite = json.loads((await mcp.call("create_invite", {"event_id": event["id"]})).text)
+    return event["id"], invite["code"]
+
+
+async def _guests(gateway: McpGateway, host_token: str, event_id: str) -> dict[str, str]:
+    """display name -> eventer user id."""
+    async with gateway.connect(host_token) as mcp:
+        guests = json.loads((await mcp.call("list_guests", {"event_id": event_id})).text)
+    return {guest["display_name"]: guest["user_id"] for guest in guests["guests"]}
+
+
+async def _sign_up(desk: Desk, user_id: int, name: str, code: str | None = None) -> Reply:
+    """/start (with a code), then the Telegram-name button: no Yes needed."""
+    await desk.front.on_start(_visitor(user_id, name), code)
+    return await desk.front.on_text(_visitor(user_id, name), name)
+
+
+# --- the owner ---------------------------------------------------------------------------
+
+
+async def test_the_owner_signs_up_without_an_invite_and_can_create_an_event(
+    desk: Desk, gateway: McpGateway
+) -> None:
+    # Act
+    asked = await desk.front.on_start(_visitor(OWNER, "George"), None)
+    welcomed = await desk.front.on_text(_visitor(OWNER, "George"), "George")
+
+    # Assert - asked once (Telegram name as one tap), welcomed, and the account works
+    with check:
+        assert asked == Reply(EN.ask_name, suggest_name="George")
+    with check:
+        assert welcomed == Reply(EN.welcome_owner.format(name="George"), remove_keyboard=True)
+    account = await desk.accounts.account_for(OWNER)
+    assert account is not None
+    event_id, _ = await _party_with_invite(gateway, account.token)
+    with check:
+        assert list(await _guests(gateway, account.token, event_id)) == ["George"]
+
+
+async def test_the_owner_writing_before_start_is_asked_for_a_name(desk: Desk) -> None:
+    # Act
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "hi")
+
+    # Assert
+    assert reply == Reply(EN.ask_name, suggest_name="George")
+
+
+async def test_start_again_with_an_account_just_says_hello(desk: Desk) -> None:
+    # Arrange
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    reply = await desk.front.on_start(_visitor(OWNER, "George"), None)
+
+    # Assert
+    assert reply == Reply(EN.hello.format(name="George"))
+
+
+async def test_a_stranger_without_an_invite_gets_no_account(desk: Desk) -> None:
+    """Nobody but the owner may sign up without an invite: protects the API credit."""
+    # Act
+    started = await desk.front.on_start(_visitor(STRANGER), None)
+    wrote = await desk.front.on_text(_visitor(STRANGER), "hi, let me in")
+
+    # Assert
+    not_open = Reply(EN.not_open.format(user_id=STRANGER))
+    with check:
+        assert (started, wrote) == (not_open, not_open)
+    with check:
+        assert await desk.accounts.signup_of(STRANGER) is None
+
+
+async def test_a_sign_up_without_a_code_is_never_finished_for_someone_else(desk: Desk) -> None:
+    """Only the owner signs up without an invite - checked again where the eventer user
+    is created, not only where the sign-up starts (concurrent updates, B5)."""
+    # Arrange - a sign-up row without a code for a non-owner (however it came about)
+    await desk.accounts.start_signup(DANA, None)
+
+    # Act
+    reply = await desk.front.on_text(_visitor(DANA), "Dana")
+
+    # Assert
+    assert (reply, await desk.accounts.account_for(DANA)) == (
+        Reply(EN.not_open.format(user_id=DANA)),
+        None,
+    )
+
+
+# --- a guest joins by link ---------------------------------------------------------------
+
+
+async def test_a_guest_joins_by_link_as_their_own_eventer_user(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - the host's party and invite
+    host = await new_user("George")
+    event_id, code = await _party_with_invite(gateway, host)
+
+    # Act - Dana opens t.me/<bot>?start=<code>, types another name, confirms it
+    asked = await desk.front.on_start(_visitor(DANA), code)
+    confirm = await desk.front.on_text(_visitor(DANA), "Dana K")
+    assert confirm.confirm_name is not None
+    joined = await desk.front.on_name_confirmed(_visitor(DANA), confirm.confirm_name)
+
+    # Assert
+    welcome = EN.joined.format(name="Dana K", title="New Year party")
+    with check:
+        assert asked == Reply(EN.ask_name, suggest_name="Dana")
+    with check:
+        assert confirm.text == EN.confirm_name.format(name="Dana K")
+    with check:
+        assert joined == Reply(welcome, remove_keyboard=True)
+    with check:  # the host sees her, under the name she chose
+        assert list(await _guests(gateway, host, event_id)) == ["George", "Dana K"]
+    with check:  # the welcome is in her history; the invite code isn't repeated there
+        assert await desk.history.messages(DANA) == [
+            user_turn(name="Dana K", today=TODAY, chat="private", text=JOIN_TURN_TEXT),
+            {"role": "assistant", "content": welcome},
+        ]
+
+
+async def test_two_people_act_as_two_eventer_users(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    """B2's ✅: each Telegram user's messages reach eventer-mcp as THEIR user."""
+    # Arrange - George (owner) and Dana (by link) both ask "my events?"
+    host = await new_user("Host")
+    _, code = await _party_with_invite(gateway, host)
+    steps = [calls("list_my_events"), says("ok"), calls("list_my_events"), says("ok")]
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude(steps))
+    await _sign_up(desk, OWNER, "George")
+    await _sign_up(desk, DANA, "Dana", code)
+
+    # Act
+    await desk.front.on_text(_visitor(OWNER, "George"), "my events?")
+    await desk.front.on_text(_visitor(DANA), "my events?")
+
+    # Assert - George has none yet; Dana is in the host's party
+    def events(request: dict[str, Any]) -> list[str]:
+        result = request["messages"][-1]["content"][0]["content"]
+        return [event["title"] for event in json.loads(result)["events"]]
+
+    requests = desk.claude.requests
+    assert (events(requests[1]), events(requests[3])) == ([], ["New Year party"])
+
+
+async def test_someone_with_an_account_joins_another_event_at_once(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - Dana already has an account
+    host = await new_user("Host")
+    _, first_code = await _party_with_invite(gateway, host)
+    await _sign_up(desk, DANA, "Dana", first_code)
+    second_id, second_code = await _party_with_invite(gateway, host)
+
+    # Act - no name question this time
+    reply = await desk.front.on_start(_visitor(DANA), second_code)
+
+    # Assert
+    with check:
+        assert reply == Reply(
+            EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
+        )
+    with check:
+        assert list(await _guests(gateway, host, second_id)) == ["Host", "Dana"]
+
+
+async def test_opening_a_link_again_just_says_already_in(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+    await _sign_up(desk, DANA, "Dana", code)
+    turns_before = len(await desk.history.messages(DANA))
+
+    # Act
+    reply = await desk.front.on_start(_visitor(DANA), code)
+
+    # Assert - no second food question, no duplicate history turn
+    assert (reply, len(await desk.history.messages(DANA))) == (
+        Reply(EN.already_joined.format(title="New Year party")),
+        turns_before,
+    )
+
+
+async def test_the_messages_are_in_the_persons_language(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+
+    # Act
+    asked = await desk.front.on_start(_visitor(DANA, lang="he"), code)
+    confirm = await desk.front.on_text(_visitor(DANA, lang="he"), "דנה")
+    joined = await desk.front.on_name_confirmed(
+        _visitor(DANA, lang="he"), confirm.confirm_name or 0
+    )
+
+    # Assert
+    assert (asked.text, confirm.text, joined.text) == (
+        HE.ask_name,
+        HE.confirm_name.format(name="דנה"),
+        HE.joined.format(name="דנה", title="New Year party"),
+    )
+
+
+async def test_a_name_in_latin_letters_doesnt_switch_the_language(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    """Found in the Telegram check: Liza (app in Russian) typed "Liza" and got the welcome
+    in English. A name is no sign of the language its owner reads."""
+    # Arrange
+    _, code = await _party_with_invite(gateway, await new_user("George"))
+    await desk.front.on_start(_visitor(DANA, "Liza", lang="ru"), code)
+    liza = Visitor(chat_id=DANA, user_id=DANA, telegram_name="Liza", lang="en", app_lang="ru")
+
+    # Act
+    reply = await desk.front.on_text(liza, "Liza")
+
+    # Assert
+    assert reply.text == RU.joined.format(name="Liza", title="New Year party")
+
+
+# --- review bug 1: a made-up code gives no account -----------------------------------------
+
+
+async def test_a_made_up_code_gives_no_account(desk: Desk) -> None:
+    """Otherwise any stranger reaches Claude (and the API credit) with /start x."""
+    # Act
+    refused = await _sign_up(desk, STRANGER, "Eve", "WRONG123")
+    then = await desk.front.on_text(_visitor(STRANGER, "Eve"), "create an event for me")
+
+    # Assert - told so, no account, and the next message never reaches Claude
+    with check:
+        assert refused == Reply(EN.bad_invite, remove_keyboard=True)
+    with check:
+        assert await desk.accounts.account_for(STRANGER) is None
+    with check:
+        assert then == Reply(EN.not_open.format(user_id=STRANGER))
+    with check:
+        assert desk.claude.requests == []
+
+
+async def test_a_malformed_code_creates_nothing_at_all(desk: Desk) -> None:
+    """Not even a sign-up row, so no eventer user can be created for junk links."""
+    # Act
+    started = await desk.front.on_start(_visitor(STRANGER, "Eve"), "not-a-code!")
+    then = await desk.front.on_text(_visitor(STRANGER, "Eve"), "Eve")
+
+    # Assert
+    assert (started, await desk.accounts.signup_of(STRANGER), then) == (
+        Reply(EN.bad_invite, remove_keyboard=True),
+        None,
+        Reply(EN.not_open.format(user_id=STRANGER)),
+    )
+
+
+async def test_after_a_refused_code_a_real_link_joins_without_asking_the_name_again(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - a wrong code first
+    host = await new_user("Host")
+    event_id, code = await _party_with_invite(gateway, host)
+    await _sign_up(desk, DANA, "Dana", "WRONG123")
+    first_user = (await desk.accounts.signup_of(DANA)).eventer_user_id  # type: ignore[union-attr]
+
+    # Act
+    reply = await desk.front.on_start(_visitor(DANA), code)
+
+    # Assert - joined with the SAME eventer user (retries never pile up users)
+    with check:
+        assert reply == Reply(
+            EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
+        )
+    with check:
+        assert (await _guests(gateway, host, event_id))["Dana"] == first_user
+
+
+# --- review bug 2: an old "Yes" can't confirm a newer name ---------------------------------
+
+
+async def test_an_old_yes_doesnt_confirm_a_newer_name(desk: Desk) -> None:
+    # Arrange - "Dana" asked, then "Hi there" typed
+    await desk.front.on_start(_visitor(OWNER, "George"), None)
+    first = await desk.front.on_text(_visitor(OWNER, "George"), "Dana")
+    second = await desk.front.on_text(_visitor(OWNER, "George"), "Hi there")
+
+    # Act - Yes under the FIRST question
+    old_yes = await desk.front.on_name_confirmed(_visitor(OWNER, "George"), first.confirm_name or 0)
+
+    # Assert - nothing saved; the newest question still works
+    with check:
+        assert (old_yes, await desk.accounts.account_for(OWNER)) == (Reply(EN.old_button), None)
+    new_yes = await desk.front.on_name_confirmed(
+        _visitor(OWNER, "George"), second.confirm_name or 0
+    )
+    with check:
+        assert new_yes.text == EN.welcome_owner.format(name="Hi there")
+
+
+async def test_change_asks_again_and_disables_the_old_yes(desk: Desk) -> None:
+    # Arrange
+    await desk.front.on_start(_visitor(OWNER, "George"), None)
+    asked = await desk.front.on_text(_visitor(OWNER, "George"), "hi")
+
+    # Act
+    changed = await desk.front.on_name_change(_visitor(OWNER, "George"))
+    old_yes = await desk.front.on_name_confirmed(_visitor(OWNER, "George"), asked.confirm_name or 0)
+    retyped = await desk.front.on_text(_visitor(OWNER, "George"), "Georgy")
+    welcomed = await desk.front.on_name_confirmed(
+        _visitor(OWNER, "George"), retyped.confirm_name or 0
+    )
+
+    # Assert
+    with check:
+        assert changed == Reply(EN.ask_name_short, suggest_name="George")
+    with check:
+        assert old_yes == Reply(EN.old_button)
+    with check:
+        assert welcomed == Reply(EN.welcome_owner.format(name="Georgy"), remove_keyboard=True)
+
+
+async def test_a_typed_name_is_not_saved_until_yes(desk: Desk) -> None:
+    """The name is set once: "hi" must not become someone's name by accident."""
+    # Arrange
+    await desk.front.on_start(_visitor(OWNER, "George"), None)
+
+    # Act
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "hi")
+
+    # Assert - asked, nothing created yet
+    with check:
+        assert (reply.text, reply.confirm_name is not None) == (
+            EN.confirm_name.format(name="hi"),
+            True,
+        )
+    with check:
+        assert await desk.accounts.account_for(OWNER) is None
+
+
+async def test_yes_tapped_twice_doesnt_sign_up_twice(desk: Desk) -> None:
+    # Arrange
+    await desk.front.on_start(_visitor(OWNER, "George"), None)
+    asked = await desk.front.on_text(_visitor(OWNER, "George"), "Georgy")
+    await desk.front.on_name_confirmed(_visitor(OWNER, "George"), asked.confirm_name or 0)
+
+    # Act
+    again = await desk.front.on_name_confirmed(_visitor(OWNER, "George"), asked.confirm_name or 0)
+
+    # Assert
+    assert again == Reply(EN.hello.format(name="Georgy"))
+
+
+async def test_yes_or_change_without_a_sign_up_is_an_old_button(desk: Desk) -> None:
+    with check:
+        assert await desk.front.on_name_confirmed(_visitor(DANA), 1) == Reply(EN.old_button)
+    with check:
+        assert await desk.front.on_name_change(_visitor(DANA)) == Reply(EN.old_button)
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    ["/help", "   ", "x" * (DISPLAY_NAME_MAX + 1), "Create a party on Dec 31"],
+    ids=["command", "blank", "long", "sentence"],
+)
+async def test_a_name_that_cant_be_used_is_asked_again(desk: Desk, bad_name: str) -> None:
+    # Arrange
+    await desk.front.on_start(_visitor(OWNER, "George"), None)
+
+    # Act
+    again = await desk.front.on_text(_visitor(OWNER, "George"), bad_name)
+    then = await desk.front.on_text(_visitor(OWNER, "George"), "George")
+
+    # Assert - nothing created for the bad one; the next try works
+    with check:
+        assert again == Reply(EN.name_again.format(max=DISPLAY_NAME_MAX), suggest_name="George")
+    with check:
+        assert then.text == EN.welcome_owner.format(name="George")
+
+
+# --- review bug 3: a failed join keeps the invite --------------------------------------------
+
+
+class AsleepOnce(McpGateway):
+    """eventer-mcp unreachable for the first connection, then fine."""
+
+    def __init__(self, real: McpGateway) -> None:
+        self._real = real
+        self.failures_left = 1
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[McpSession]:
+        if self.failures_left:
+            self.failures_left -= 1
+            raise httpx2.ConnectError("refused")
+        async with self._real.connect(token) as session:
+            yield session
+
+
+async def test_a_join_that_fails_is_tried_again_with_the_next_message(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - the server is asleep exactly when Dana's join is sent
+    host = await new_user("Host")
+    event_id, code = await _party_with_invite(gateway, host)
+    desk = _desk(agent_db, admin, gateway, join_gateway=AsleepOnce(gateway))
+
+    # Act
+    failed = await _sign_up(desk, DANA, "Dana", code)
+    retried = await desk.front.on_text(_visitor(DANA), "hello?")
+
+    # Assert - "try again", and any next message finishes the join (nothing goes to Claude)
+    with check:
+        assert failed == Reply(EN.planner_trouble)
+    with check:
+        assert retried == Reply(
+            EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
+        )
+    with check:
+        assert "Dana" in await _guests(gateway, host, event_id)
+    with check:
+        assert desk.claude.requests == []
+
+
+# --- refused joins say why -------------------------------------------------------------------
+
+
+async def test_someone_the_host_removed_is_told_so(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - Dana joined, then the host removed her
+    host = await new_user("Host")
+    event_id, code = await _party_with_invite(gateway, host)
+    await _sign_up(desk, DANA, "Dana", code)
+    dana_id = (await _guests(gateway, host, event_id))["Dana"]
+    async with gateway.connect(host) as mcp:
+        removed = await mcp.call("remove_guest", {"event_id": event_id, "user_id": dana_id})
+    assert not removed.is_error
+
+    # Act
+    reply = await desk.front.on_start(_visitor(DANA), code)
+
+    # Assert
+    assert reply == Reply(EN.invite_removed, remove_keyboard=True)
+
+
+async def test_too_many_wrong_codes_says_wait(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - an account, then 10 wrong codes (eventer-mcp allows 10 an hour)
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+    await _sign_up(desk, DANA, "Dana", code)
+    for n in range(10):
+        await desk.front.on_start(_visitor(DANA), f"WRONG{n:03d}")
+
+    # Act
+    reply = await desk.front.on_start(_visitor(DANA), "WRONG999")
+
+    # Assert
+    assert reply == Reply(EN.invite_too_many, remove_keyboard=True)
+
+
+# --- failures --------------------------------------------------------------------------------
+
+
+def _admin_answering(status: int) -> AdminClient:
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(status, json={"error": "x"})
+
+    return AdminClient(
+        LOCAL,
+        "k" * 40,
+        make_http=lambda headers: httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
+    )
+
+
+def _admin_unreachable() -> AdminClient:
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("refused", request=request)
+
+    return AdminClient(
+        LOCAL,
+        "k" * 40,
+        make_http=lambda headers: httpx2.AsyncClient(transport=httpx2.MockTransport(refuse)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("admin_kind", "expected"),
+    [
+        ("unreachable", EN.planner_trouble),
+        ("503", EN.planner_trouble),  # struggling server: try again later
+        ("429", EN.planner_trouble),
+        ("401", EN.our_bug),  # a wrong admin key: our setup, not the guest's fault
+    ],
+)
+async def test_an_admin_failure_keeps_the_sign_up_open(
+    agent_db: Engine, gateway: McpGateway, admin_kind: str, expected: str
+) -> None:
+    # Arrange
+    admin = (
+        _admin_unreachable() if admin_kind == "unreachable" else _admin_answering(int(admin_kind))
+    )
+    desk = _desk(agent_db, admin, gateway)
+
+    # Act
+    reply = await _sign_up(desk, OWNER, "George")
+
+    # Assert - sending the name again later still works
+    with check:
+        assert reply == Reply(expected)
+    with check:
+        assert await desk.accounts.signup_of(OWNER) is not None
+    with check:
+        assert await desk.accounts.account_for(OWNER) is None
+
+
+async def test_a_name_the_server_refuses_is_asked_again(
+    agent_db: Engine, gateway: McpGateway
+) -> None:
+    # Arrange - eventer-mcp answers 400 (it didn't accept the name)
+    desk = _desk(agent_db, _admin_answering(400), gateway)
+
+    # Act
+    reply = await _sign_up(desk, OWNER, "George")
+
+    # Assert
+    assert (reply.text, await desk.accounts.signup_of(OWNER) is not None) == (
+        EN.name_again.format(max=DISPLAY_NAME_MAX),
+        True,
+    )
+
+
+async def test_a_wrong_encryption_key_still_gets_an_answer(
+    desk: Desk, agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """E.g. production started with a new key: the stored tokens can't be read."""
+    # Arrange
+    await _sign_up(desk, OWNER, "George")
+    broken = _desk(agent_db, admin, gateway, key=base64.urlsafe_b64encode(b"o" * 32).decode())
+
+    # Act
+    reply = await broken.front.on_text(_visitor(OWNER, "George"), "hi")
+
+    # Assert
+    assert reply == Reply(EN.our_bug)
+
+
+@pytest.mark.parametrize("step", ["start", "text", "yes", "change", "forget"])
+async def test_a_broken_database_still_gets_an_answer(
+    tmp_path: Path, admin: AdminClient, gateway: McpGateway, step: str
+) -> None:
+    # Arrange - the tables were never created
+    desk = _desk(make_engine(f"sqlite:///{tmp_path / 'empty.db'}"), admin, gateway)
+    george = _visitor(OWNER, "George")
+
+    # Act
+    if step == "start":
+        reply = await desk.front.on_start(george, None)
+    elif step == "text":
+        reply = await desk.front.on_text(george, "hi")
+    elif step == "yes":
+        reply = await desk.front.on_name_confirmed(george, 1)
+    elif step == "change":
+        reply = await desk.front.on_name_change(george)
+    else:
+        reply = await desk.front.on_forget_confirmed(george, int(time.time()))
+
+    # Assert
+    assert reply == Reply(EN.our_bug)
+
+
+def test_an_admin_error_knows_server_trouble_from_our_mistakes() -> None:
+    assert [AdminError(status).server_trouble for status in (400, 401, 404, 429, 500, 503)] == [
+        False,
+        False,
+        False,
+        True,
+        True,
+        True,
+    ]
+
+
+# --- /forget and /reset ----------------------------------------------------------------------
+
+
+async def test_forget_deletes_the_account_and_the_messages(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+    await _sign_up(desk, DANA, "Dana", code)
+    asked = desk.front.on_forget(_visitor(DANA))
+
+    # Act
+    reply = await desk.front.on_forget_confirmed(_visitor(DANA), asked.confirm_forget or 0)
+    afterwards = await desk.front.on_text(_visitor(DANA), "hi")
+
+    # Assert - gone here; to come back she needs a new link
+    with check:
+        assert (asked.text, reply) == (EN.forget_ask, Reply(EN.forgotten, remove_keyboard=True))
+    with check:
+        assert await desk.history.messages(DANA) == []
+    with check:
+        assert afterwards == Reply(EN.not_open.format(user_id=DANA))
+
+
+async def test_an_old_forget_button_does_nothing(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - asked, then the button sat there for longer than allowed
+    clock = [1_797_000_000.0]
+    desk = _desk(agent_db, admin, gateway, now=lambda: clock[0])
+    await _sign_up(desk, OWNER, "George")
+    asked = desk.front.on_forget(_visitor(OWNER, "George"))
+    clock[0] += FORGET_BUTTON_SECONDS + 1
+
+    # Act
+    reply = await desk.front.on_forget_confirmed(
+        _visitor(OWNER, "George"), asked.confirm_forget or 0
+    )
+
+    # Assert
+    assert (reply, await desk.accounts.account_for(OWNER) is not None) == (
+        Reply(EN.forget_expired),
+        True,
+    )
+
+
+async def test_reset_forgets_the_chat_but_keeps_the_account(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - joining left a welcome turn in Dana's history
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+    await _sign_up(desk, DANA, "Dana", code)
+
+    # Act
+    await desk.front.reset(DANA)
+
+    # Assert
+    assert (await desk.history.messages(DANA), await desk.accounts.account_for(DANA) is None) == (
+        [],
+        False,
+    )
+
+
+# --- secrets ---------------------------------------------------------------------------------
+
+
+async def test_the_token_is_never_in_the_logs_the_database_or_sent_to_claude(
+    agent_db: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    new_user: NewUser,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Arrange
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([calls("list_my_events"), says("ok")]))
+
+    # Act - sign up, join, one message to Claude
+    with caplog.at_level(logging.DEBUG):
+        await _sign_up(desk, DANA, "Dana", code)
+        await desk.front.on_text(_visitor(DANA), "my events?")
+
+    # Assert
+    account = await desk.accounts.account_for(DANA)
+    assert account is not None
+    with Session(agent_db) as session:
+        stored = session.exec(select(Person)).one()
+        dump = "\n".join(
+            str(row)
+            for table in ("person", "signup", "turn")
+            for row in session.execute(text(f"SELECT * FROM {table}"))  # noqa: S608 - fixed names
+        )
+    ours = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("eventer_agent"))
+    with check:  # stored encrypted, and it decrypts to the real token
+        assert TokenBox(KEY).unlock(stored.token_encrypted) == account.token
+    with check:
+        assert account.token not in dump and code not in dump  # nor the invite code
+    with check:
+        assert account.token not in ours and "Dana" not in ours  # ids only, no names
+    with check:
+        assert account.token not in json.dumps(desk.claude.requests, default=str)
+
+
+def test_the_admin_client_never_shows_its_key() -> None:
+    assert "k" * 40 not in repr(AdminClient(LOCAL, "k" * 40))
+
+
+# --- re-review bug: a server hiccup during a join isn't a bad code ---------------------------
+
+
+class HiccupOnce(McpGateway):
+    """eventer-mcp answers the first join_event with a generic tool error (a lost database
+    connection, a race's "try again"), then works."""
+
+    def __init__(self, real: McpGateway) -> None:
+        self._real = real
+        self.hiccups_left = 1
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[Any]:
+        if self.hiccups_left:
+            self.hiccups_left -= 1
+            yield _FailingSession()
+            return
+        async with self._real.connect(token) as session:
+            yield session
+
+
+class _FailingSession:
+    async def call(self, name: str, arguments: dict[str, Any]) -> ToolOutcome:
+        return ToolOutcome("Error executing tool join_event: database is locked", True)
+
+
+async def test_a_server_hiccup_during_the_first_join_keeps_the_invite(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange
+    host = await new_user("Host")
+    event_id, code = await _party_with_invite(gateway, host)
+    desk = _desk(agent_db, admin, gateway, join_gateway=HiccupOnce(gateway))
+
+    # Act
+    hiccup = await _sign_up(desk, DANA, "Dana", code)
+    kept = await desk.accounts.signup_of(DANA)
+    retried = await desk.front.on_text(_visitor(DANA), "hello?")
+
+    # Assert - "try again" (not "ask the host"), the code kept, the next message joins
+    with check:
+        assert hiccup == Reply(EN.planner_trouble)
+    with check:
+        assert kept is not None and kept.invite_code == code
+    with check:
+        assert retried == Reply(
+            EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
+        )
+    with check:
+        assert "Dana" in await _guests(gateway, host, event_id)
+
+
+async def test_a_server_hiccup_when_joining_another_event_says_try_again(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - Dana has an account; then the server hiccups on her second link
+    host = await new_user("Host")
+    _, first = await _party_with_invite(gateway, host)
+    flaky = HiccupOnce(gateway)
+    flaky.hiccups_left = 0
+    desk = _desk(agent_db, admin, gateway, join_gateway=flaky)
+    await _sign_up(desk, DANA, "Dana", first)
+    _, second = await _party_with_invite(gateway, host)
+    flaky.hiccups_left = 1
+
+    # Act
+    reply = await desk.front.on_start(_visitor(DANA), second)
+
+    # Assert
+    assert reply == Reply(EN.planner_trouble)
+
+
+async def test_a_used_up_code_is_a_bad_invite(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    """Pins eventer-mcp's "used up" text (REFUSALS) against the real server."""
+    # Arrange - a one-use invite, used by George
+    host = await new_user("Host")
+    async with gateway.connect(host) as mcp:
+        event = json.loads((await mcp.call("create_event", NYE)).text)["event"]
+        invite = json.loads(
+            (await mcp.call("create_invite", {"event_id": event["id"], "max_uses": 1})).text
+        )
+    await _sign_up(desk, OWNER, "George", invite["code"])
+
+    # Act
+    reply = await _sign_up(desk, DANA, "Dana", invite["code"])
+
+    # Assert - a real refusal: the invite is dropped, the eventer user kept
+    signup = await desk.accounts.signup_of(DANA)
+    assert (reply, signup.invite_code if signup else "gone") == (
+        Reply(EN.bad_invite, remove_keyboard=True),
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("server_text", "outcome"),
+    [
+        (
+            "Too many wrong invite codes. Try again in 5 minute(s), and check the code "
+            "with the host first.",
+            "too_many",
+        ),
+        ("The host removed you from this event, so you can't rejoin it.", "removed"),
+        ("Invite code 'X7K2P9AB' isn't valid. Check the code with the host.", "bad"),
+        ("This invite code has expired. Ask the host for a new one.", "bad"),
+        ("This invite code has been used up. Ask the host for a new one.", "bad"),
+        ("Another request changed this at the same time. Please try again.", "trouble"),
+        (
+            "Error executing tool join_event: (psycopg.OperationalError) SSL connection closed",
+            "trouble",
+        ),
+        ("", "trouble"),
+    ],
+    ids=["too_many", "removed", "unknown", "expired", "used_up", "race", "db_lost", "empty"],
+)
+def test_only_known_refusals_count_as_refusals(server_text: str, outcome: str) -> None:
+    assert _refusal(server_text) == outcome
+
+
+async def test_someone_with_an_account_opening_a_junk_link_is_told_it_didnt_work(
+    desk: Desk,
+) -> None:
+    # Arrange
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    reply = await desk.front.on_start(_visitor(OWNER, "George"), "not-a-code!")
+
+    # Assert
+    assert reply == Reply(EN.bad_invite, remove_keyboard=True)
