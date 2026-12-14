@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from typing import Literal
+from weakref import WeakValueDictionary
 
 import anyio
 
@@ -49,6 +50,9 @@ log = logging.getLogger(__name__)
 DISPLAY_NAME_MAX = 40  # eventer-mcp allows 60; 40 reads well in guest lists and chats
 DISPLAY_NAME_MAX_WORDS = 4  # more is a sentence ("Create a party on..."), not a name
 FORGET_BUTTON_SECONDS = 10 * 60  # a "Yes, delete" button older than this does nothing
+# A tap can wait in its chat's line for one running answer (bot/updates.py) before it
+# reaches the front desk; a tap made within the 10 minutes must still count.
+FORGET_TAP_GRACE = ANSWER_TIMEOUT_SECONDS
 # eventer-mcp invite codes are 8 letters/digits; Telegram's /start payload allows
 # A-Z a-z 0-9 _ - up to 64. Anything else isn't a code of ours.
 INVITE_CODE = re.compile(r"[A-Za-z0-9]{4,32}")
@@ -116,20 +120,22 @@ class Front:
         self._timeout = timeout
         self._today = today
         self._now = now
-        # One lock per chat that ever wrote (a party's worth: tens, not thousands).
-        self._chat_locks: dict[int, anyio.Lock] = {}
+        # A lock lives while someone holds or waits for it; idle chats cost nothing.
+        self._chat_locks: WeakValueDictionary[int, anyio.Lock] = WeakValueDictionary()
 
     # --- entry points (bot/handlers.py) ---------------------------------------------------
-    # Telegram updates are handled concurrently (bot/application.py), but never two at once
-    # for the same chat: the sign-up steps read, change and write their row without row
-    # locks (a "Yes" number, the eventer user, the account), and a conversation reads the
-    # history it will add to. A private chat's id is the person's id, so one lock per chat
-    # covers both. Different chats don't wait for each other.
+    # Never two at once for the same chat: the sign-up steps read, change and write their row
+    # without row locks (a "Yes" number, the eventer user, the account), and a conversation
+    # reads the history it will add to. bot/updates.py already keeps each chat in line before
+    # any handler runs; this lock keeps the front desk correct on its own (tests, B5's
+    # webhook). Accounts change only in PRIVATE chats, whose id is the person's id, so a
+    # chat lock covers the account too - B3 (groups) needs a per-person lock as well.
 
     def _serial(self, chat_id: int) -> anyio.Lock:
         lock = self._chat_locks.get(chat_id)
         if lock is None:
-            lock = self._chat_locks[chat_id] = anyio.Lock()
+            lock = anyio.Lock()
+            self._chat_locks[chat_id] = lock
         return lock
 
     async def on_start(self, visitor: Visitor, payload: str | None) -> Reply:
@@ -149,8 +155,13 @@ class Front:
             return await self._on_name_change(visitor)
 
     async def on_forget_confirmed(self, visitor: Visitor, asked_at: int) -> Reply:
+        # The age is checked before waiting for the chat: a tap made in time counts even if
+        # an answer was still running. (bot/updates.py may hold the tap for at most one
+        # answer before this; FORGET_TAP_GRACE covers that.)
+        if self._now() - asked_at > FORGET_BUTTON_SECONDS + FORGET_TAP_GRACE:
+            return self._text(visitor, "forget_expired")
         async with self._serial(visitor.chat_id):
-            return await self._on_forget_confirmed(visitor, asked_at)
+            return await self._on_forget_confirmed(visitor)
 
     async def reset(self, chat_id: int) -> None:
         """/reset: Claude starts this chat over (the account stays)."""
@@ -246,9 +257,7 @@ class Front:
     def on_forget(self, visitor: Visitor) -> Reply:
         return Reply(TEXTS[visitor.lang].forget_ask, confirm_forget=int(self._now()))
 
-    async def _on_forget_confirmed(self, visitor: Visitor, asked_at: int) -> Reply:
-        if self._now() - asked_at > FORGET_BUTTON_SECONDS:
-            return self._text(visitor, "forget_expired")
+    async def _on_forget_confirmed(self, visitor: Visitor) -> Reply:
         try:
             with anyio.fail_after(self._timeout):
                 await self._accounts.forget(visitor.user_id)

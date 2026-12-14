@@ -9,13 +9,10 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Mess
 
 from eventer_agent.agent.texts import TEXTS, Lang
 from eventer_agent.bot import handlers
+from eventer_agent.bot.updates import ChatOrderedProcessor
 from eventer_agent.front import Front
 
 log = logging.getLogger(__name__)
-
-# Updates handled at the same time. A party is tens of people; this also bounds how many
-# Claude answers run at once.
-CONCURRENT_UPDATES = 32
 
 # A NEW plain-text message in a private chat, not a /command. Edits are ignored: Telegram
 # sends an edited message as a new update, and answering it again could repeat an action
@@ -53,10 +50,9 @@ def build_application(telegram_token: str, front: Front) -> Application:
     app = (
         Application.builder()
         .token(telegram_token)
-        # Answer several people at once: one answer can take minutes (Claude, a waking
-        # eventer-mcp), and guests signing up must not wait behind it. The front desk keeps
-        # each chat in order with a lock of its own.
-        .concurrent_updates(CONCURRENT_UPDATES)
+        # Several chats at once, each chat in order (bot/updates.py): one answer can take
+        # minutes (Claude, a waking eventer-mcp), and nobody else must wait behind it.
+        .concurrent_updates(ChatOrderedProcessor())
         .post_init(set_menu)
         .build()
     )

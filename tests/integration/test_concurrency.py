@@ -13,8 +13,9 @@ from pytest_check import check
 from sqlalchemy import Engine
 
 from eventer_agent.agent.texts import EN
-from eventer_agent.bot.application import CONCURRENT_UPDATES, build_application
-from eventer_agent.front import Reply
+from eventer_agent.bot.application import build_application
+from eventer_agent.bot.updates import ChatOrderedProcessor
+from eventer_agent.front import FORGET_BUTTON_SECONDS, Reply
 from eventer_agent.gateway.admin import AdminClient
 from eventer_agent.gateway.mcp_client import McpGateway
 from tests.fakes import ScriptedClaude, message, says, text
@@ -136,9 +137,41 @@ async def test_two_quick_yes_taps_sign_up_once(
         assert await desk.accounts.signup_of(OWNER) is None
 
 
-def test_the_bot_handles_several_updates_at_once() -> None:
+def test_the_bot_runs_updates_through_the_chat_ordered_processor() -> None:
     # Act
     app = build_application("123456:test-token", object())  # type: ignore[arg-type]
 
     # Assert
-    assert app.update_processor.max_concurrent_updates == CONCURRENT_UPDATES > 1
+    assert isinstance(app.update_processor, ChatOrderedProcessor)
+
+
+async def test_a_forget_tap_made_in_time_counts_even_after_waiting_for_an_answer(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review finding: the age used to be checked after waiting for the chat, so a tap at
+    9:59 behind a running answer got "too old"."""
+    # Arrange - George asked /forget; an answer of his is running when he taps at 9:59
+    gate = anyio.Event()
+    clock = [1_797_000_000.0]
+    claude = ScriptedClaude([_waits_for(gate, "Done.")])
+    desk = _desk(agent_db, admin, gateway, claude, now=lambda: clock[0])
+    await _sign_up(desk, OWNER, "George")
+    george = _visitor(OWNER, "George")
+    asked = desk.front.on_forget(george)
+    replies: dict[str, Reply] = {}
+
+    async def tap() -> None:
+        replies["tap"] = await desk.front.on_forget_confirmed(george, asked.confirm_forget or 0)
+
+    # Act
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(desk.front.on_text, george, "plan it")
+        await _until(lambda: len(claude.requests) == 1)
+        clock[0] += FORGET_BUTTON_SECONDS - 1  # tapped just in time
+        tasks.start_soon(tap)
+        await anyio.sleep(0.05)
+        clock[0] += 120  # the answer takes two more minutes
+        gate.set()
+
+    # Assert
+    assert replies["tap"] == Reply(EN.forgotten, remove_keyboard=True)
