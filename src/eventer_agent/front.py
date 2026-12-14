@@ -11,7 +11,7 @@ an hour loses nothing):
        made-up code gets nothing, so strangers never reach Claude or the API credit.
        Refused: the sign-up waits for a new link, keeping its eventer user (retries never
        pile up eventer users). Failed (server asleep): the next message tries again.
-    The owner (OWNER_TELEGRAM_ID) skips step 4: he signs up to create the event.
+    The owner (OWNER_TELEGRAM_ID) skips step 4: the owner signs up to create the event.
 
 Then: /start <code> with an account joins that event at once; text goes to the
 conversation (Claude); /forget asks, then deletes the account and their messages.
@@ -53,7 +53,9 @@ INVITE_CODE = re.compile(r"[A-Za-z0-9]{4,32}")
 # What the history shows for a join: neutral, so the code isn't repeated to Claude forever.
 JOIN_TURN_TEXT = "/start (opened an invite link)"
 
-JoinOutcome = Literal["joined", "already", "bad", "removed", "too_many"]
+# "trouble": eventer-mcp failed inside the tool (database hiccup, race) - the code may be
+# fine, so the invite is kept and the person told to try again.
+JoinOutcome = Literal["joined", "already", "bad", "removed", "too_many", "trouble"]
 
 
 @dataclass(frozen=True)
@@ -127,6 +129,8 @@ class Front:
                     return await self._without_invite(signing_up)
                 if payload is None and not self._is_owner(visitor):
                     return self._not_open(visitor)
+                if payload is not None and not INVITE_CODE.fullmatch(payload):
+                    return self._refused(signing_up, "bad")  # nothing created for junk
                 await self._accounts.start_signup(visitor.user_id, payload)
                 return self._ask_name(signing_up, "ask_name")
         except Exception as error:
@@ -253,6 +257,9 @@ class Front:
         if signup.token is None or signup.invite_code is None:  # pragma: no cover - callers check
             return self._not_open(visitor)
         outcome, title = await self._attempt_join(signup.token, signup.invite_code)
+        if outcome == "trouble":  # the code may be fine: keep it, the next message retries
+            log.warning("join failed on the server: telegram_user=%s", visitor.user_id)
+            return self._text(visitor, "planner_trouble")
         if outcome not in ("joined", "already"):
             await self._accounts.drop_invite(visitor.user_id)  # wait for a new link
             log.info("join refused: telegram_user=%s reason=%s", visitor.user_id, outcome)
@@ -279,6 +286,9 @@ class Front:
         outcome, title = await self._attempt_join(token, code)
         if outcome == "already":
             return self._text(visitor, "already_joined", title=title)
+        if outcome == "trouble":
+            log.warning("join failed on the server: telegram_user=%s", visitor.user_id)
+            return self._text(visitor, "planner_trouble")
         if outcome != "joined":
             log.info("join refused: telegram_user=%s reason=%s", visitor.user_id, outcome)
             return self._refused(visitor, outcome)
@@ -340,14 +350,26 @@ class Front:
         return Reply(failure_message(error, TEXTS[visitor.lang]))
 
 
+# eventer-mcp's refusal texts for join_event (services/invites.py). MCP tool errors carry
+# no error codes, so they're matched by text - each one pinned by a test against the real
+# server, and "P1 asks" has structured error kinds. Anything NOT listed is server trouble.
+REFUSALS: tuple[tuple[str, JoinOutcome], ...] = (
+    ("Too many wrong invite codes", "too_many"),
+    ("The host removed you from this event", "removed"),
+    ("isn't valid. Check the code with the host", "bad"),  # unknown code
+    ("This invite code has expired", "bad"),
+    ("This invite code has been used up", "bad"),
+)
+
+
 def _refusal(server_text: str) -> JoinOutcome:
-    """Why eventer-mcp refused a join, from its error text (no error codes in MCP tool
-    errors). A test against the real server pins each message."""
-    if "Too many wrong invite codes" in server_text:
-        return "too_many"
-    if "removed you" in server_text:
-        return "removed"
-    return "bad"  # unknown, expired or used up
+    """Why eventer-mcp refused a join. An unknown text (a lost database connection, a race's
+    "try again", the SDK's generic error) is trouble, NOT a bad code: throwing a good invite
+    away would send the guest to the host for nothing."""
+    for marker, outcome in REFUSALS:
+        if marker in server_text:
+            return outcome
+    return "trouble"
 
 
 def _usable_name(text: str) -> str | None:

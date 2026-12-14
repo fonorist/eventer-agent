@@ -38,9 +38,10 @@ from eventer_agent.front import (
     Front,
     Reply,
     Visitor,
+    _refusal,
 )
 from eventer_agent.gateway.admin import AdminClient, AdminError
-from eventer_agent.gateway.mcp_client import McpGateway, McpSession
+from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
 from eventer_agent.history_store import DbHistory
 from tests.fakes import NewUser, ScriptedClaude, calls, says
 
@@ -327,11 +328,10 @@ async def test_a_name_in_latin_letters_doesnt_switch_the_language(
 # --- review bug 1: a made-up code gives no account -----------------------------------------
 
 
-@pytest.mark.parametrize("code", ["WRONG123", "not a code!"], ids=["unknown", "malformed"])
-async def test_a_made_up_code_gives_no_account(desk: Desk, code: str) -> None:
+async def test_a_made_up_code_gives_no_account(desk: Desk) -> None:
     """Otherwise any stranger reaches Claude (and the API credit) with /start x."""
     # Act
-    refused = await _sign_up(desk, STRANGER, "Eve", code)
+    refused = await _sign_up(desk, STRANGER, "Eve", "WRONG123")
     then = await desk.front.on_text(_visitor(STRANGER, "Eve"), "create an event for me")
 
     # Assert - told so, no account, and the next message never reaches Claude
@@ -343,6 +343,20 @@ async def test_a_made_up_code_gives_no_account(desk: Desk, code: str) -> None:
         assert then == Reply(EN.not_open.format(user_id=STRANGER))
     with check:
         assert desk.claude.requests == []
+
+
+async def test_a_malformed_code_creates_nothing_at_all(desk: Desk) -> None:
+    """Not even a sign-up row, so no eventer user can be created for junk links."""
+    # Act
+    started = await desk.front.on_start(_visitor(STRANGER, "Eve"), "not-a-code!")
+    then = await desk.front.on_text(_visitor(STRANGER, "Eve"), "Eve")
+
+    # Assert
+    assert (started, await desk.accounts.signup_of(STRANGER), then) == (
+        Reply(EN.bad_invite, remove_keyboard=True),
+        None,
+        Reply(EN.not_open.format(user_id=STRANGER)),
+    )
 
 
 async def test_after_a_refused_code_a_real_link_joins_without_asking_the_name_again(
@@ -776,3 +790,137 @@ async def test_the_token_is_never_in_the_logs_the_database_or_sent_to_claude(
 
 def test_the_admin_client_never_shows_its_key() -> None:
     assert "k" * 40 not in repr(AdminClient(LOCAL, "k" * 40))
+
+
+# --- re-review bug: a server hiccup during a join isn't a bad code ---------------------------
+
+
+class HiccupOnce(McpGateway):
+    """eventer-mcp answers the first join_event with a generic tool error (a lost database
+    connection, a race's "try again"), then works."""
+
+    def __init__(self, real: McpGateway) -> None:
+        self._real = real
+        self.hiccups_left = 1
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[Any]:
+        if self.hiccups_left:
+            self.hiccups_left -= 1
+            yield _FailingSession()
+            return
+        async with self._real.connect(token) as session:
+            yield session
+
+
+class _FailingSession:
+    async def call(self, name: str, arguments: dict[str, Any]) -> ToolOutcome:
+        return ToolOutcome("Error executing tool join_event: database is locked", True)
+
+
+async def test_a_server_hiccup_during_the_first_join_keeps_the_invite(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange
+    host = await new_user("Host")
+    event_id, code = await _party_with_invite(gateway, host)
+    desk = _desk(agent_db, admin, gateway, join_gateway=HiccupOnce(gateway))
+
+    # Act
+    hiccup = await _sign_up(desk, DANA, "Dana", code)
+    kept = await desk.accounts.signup_of(DANA)
+    retried = await desk.front.on_text(_visitor(DANA), "hello?")
+
+    # Assert - "try again" (not "ask the host"), the code kept, the next message joins
+    with check:
+        assert hiccup == Reply(EN.planner_trouble)
+    with check:
+        assert kept is not None and kept.invite_code == code
+    with check:
+        assert retried == Reply(
+            EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
+        )
+    with check:
+        assert "Dana" in await _guests(gateway, host, event_id)
+
+
+async def test_a_server_hiccup_when_joining_another_event_says_try_again(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - Dana has an account; then the server hiccups on her second link
+    host = await new_user("Host")
+    _, first = await _party_with_invite(gateway, host)
+    flaky = HiccupOnce(gateway)
+    flaky.hiccups_left = 0
+    desk = _desk(agent_db, admin, gateway, join_gateway=flaky)
+    await _sign_up(desk, DANA, "Dana", first)
+    _, second = await _party_with_invite(gateway, host)
+    flaky.hiccups_left = 1
+
+    # Act
+    reply = await desk.front.on_start(_visitor(DANA), second)
+
+    # Assert
+    assert reply == Reply(EN.planner_trouble)
+
+
+async def test_a_used_up_code_is_a_bad_invite(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    """Pins eventer-mcp's "used up" text (REFUSALS) against the real server."""
+    # Arrange - a one-use invite, used by George
+    host = await new_user("Host")
+    async with gateway.connect(host) as mcp:
+        event = json.loads((await mcp.call("create_event", NYE)).text)["event"]
+        invite = json.loads(
+            (await mcp.call("create_invite", {"event_id": event["id"], "max_uses": 1})).text
+        )
+    await _sign_up(desk, OWNER, "George", invite["code"])
+
+    # Act
+    reply = await _sign_up(desk, DANA, "Dana", invite["code"])
+
+    # Assert - a real refusal: the invite is dropped, the eventer user kept
+    signup = await desk.accounts.signup_of(DANA)
+    assert (reply, signup.invite_code if signup else "gone") == (
+        Reply(EN.bad_invite, remove_keyboard=True),
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("server_text", "outcome"),
+    [
+        (
+            "Too many wrong invite codes. Try again in 5 minute(s), and check the code "
+            "with the host first.",
+            "too_many",
+        ),
+        ("The host removed you from this event, so you can't rejoin it.", "removed"),
+        ("Invite code 'X7K2P9AB' isn't valid. Check the code with the host.", "bad"),
+        ("This invite code has expired. Ask the host for a new one.", "bad"),
+        ("This invite code has been used up. Ask the host for a new one.", "bad"),
+        ("Another request changed this at the same time. Please try again.", "trouble"),
+        (
+            "Error executing tool join_event: (psycopg.OperationalError) SSL connection closed",
+            "trouble",
+        ),
+        ("", "trouble"),
+    ],
+    ids=["too_many", "removed", "unknown", "expired", "used_up", "race", "db_lost", "empty"],
+)
+def test_only_known_refusals_count_as_refusals(server_text: str, outcome: str) -> None:
+    assert _refusal(server_text) == outcome
+
+
+async def test_someone_with_an_account_opening_a_junk_link_is_told_it_didnt_work(
+    desk: Desk,
+) -> None:
+    # Arrange
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    reply = await desk.front.on_start(_visitor(OWNER, "George"), "not-a-code!")
+
+    # Assert
+    assert reply == Reply(EN.bad_invite, remove_keyboard=True)

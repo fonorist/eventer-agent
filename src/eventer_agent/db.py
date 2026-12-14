@@ -3,7 +3,9 @@
 Locally a SQLite file (~/.eventer-agent/agent.db); in production Neon Postgres. Tables
 are created at startup (`init_db`). There are no migrations: the bot runs for one party,
 and a new table (B4's usage rows) is simply created next to the old ones. A change to an
-EXISTING table needs a migration or a fresh database - decide then.
+EXISTING table needs a migration or a fresh database - decide then. Until the first deploy
+(B5) a changed table only means deleting the local file (~/.eventer-agent/agent.db); after
+it, the Neon database holds real guests: never change a table there without a plan.
 
 What's in here is private (names, messages, encrypted tokens): never log row contents.
 """

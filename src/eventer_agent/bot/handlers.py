@@ -164,13 +164,15 @@ async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await query.answer()
     visitor = _visitor(query.message, user)
     front = _front(context)
-    action, _, number = (query.data or "").rpartition(":")
-    if action == FORGET_YES:
-        reply = await front.on_forget_confirmed(visitor, int(number))
-    elif action == NAME_YES:
-        reply = await front.on_name_confirmed(visitor, int(number))
-    else:  # NAME_CHANGE (the only other pattern application.py lets through)
+    data = query.data or ""
+    if data.startswith(f"{FORGET_YES}:"):
+        reply = await front.on_forget_confirmed(visitor, int(data.removeprefix(f"{FORGET_YES}:")))
+    elif data.startswith(f"{NAME_YES}:"):
+        reply = await front.on_name_confirmed(visitor, int(data.removeprefix(f"{NAME_YES}:")))
+    elif data == NAME_CHANGE:
         reply = await front.on_name_change(visitor)
+    else:  # not one of ours (application.py filters with TAPS, so this shouldn't happen)
+        return
     with suppress(TelegramError):  # the question may be too old to edit: fine
         await query.edit_message_reply_markup(reply_markup=None)
     await _send(query.message, reply, visitor)
