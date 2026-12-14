@@ -2,9 +2,8 @@
 and the front desk the handlers share (in bot_data)."""
 
 import logging
-import re
 
-from telegram import BotCommand, Update
+from telegram import BotCommand
 from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
@@ -47,25 +46,24 @@ async def set_menu(app: Application) -> None:
         log.warning("command menu not set: error=%s", type(error).__name__)
 
 
-def acted_on(update: object) -> bool:
-    """Updates a handler acts on: a NEW message (text or command) or a tap on one of our
-    buttons. Edits and everything else are ignored, so they must never take a place in a
+def acted_on(app: Application, update: object) -> bool:
+    """Whether any registered handler takes this update - asked of the handlers
+    themselves, so it can't drift from them (a new handler counts by itself). Updates no
+    handler takes (an edited text, a group message today) must not take a place in a
     chat's line or trigger "one moment" (bot/updates.py)."""
-    if not isinstance(update, Update):
-        return False
-    if update.message is not None:
-        return update.message.text is not None
-    query = update.callback_query
-    return query is not None and re.match(handlers.TAPS, query.data or "") is not None
+    return any(handler.check_update(update) for group in app.handlers.values() for handler in group)
 
 
 def build_application(telegram_token: str, front: Front) -> Application:
+    def counts(update: object) -> bool:
+        return acted_on(app, update)  # `app` is assigned below, before any update arrives
+
     app = (
         Application.builder()
         .token(telegram_token)
         # Several chats at once, each chat in order (bot/updates.py): one answer can take
         # minutes (Claude, a waking eventer-mcp), and nobody else must wait behind it.
-        .concurrent_updates(ChatOrderedProcessor(counts=acted_on))
+        .concurrent_updates(ChatOrderedProcessor(counts=counts))
         .post_init(set_menu)
         .build()
     )

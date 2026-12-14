@@ -22,11 +22,13 @@ def EVERYTHING(update: object) -> bool:  # noqa: N802 - a constant-like predicat
 
 
 class FakeBot:
-    """What Message.reply_text / CallbackQuery.answer call, recorded."""
+    """What Message.reply_text / CallbackQuery.answer call, recorded. `answer_delay` makes
+    acknowledging a tap take as long as a real network call."""
 
-    def __init__(self) -> None:
+    def __init__(self, answer_delay: float = 0.0) -> None:
         self.sent: list[str] = []
         self.answered: list[str] = []
+        self.answer_delay = answer_delay
 
     async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> None:
         self.sent.append(text)
@@ -34,6 +36,7 @@ class FakeBot:
     async def answer_callback_query(
         self, callback_query_id: str, text: str | None = None, **kwargs: Any
     ) -> None:
+        await anyio.sleep(self.answer_delay)
         self.answered.append(text or "")
 
 
@@ -253,3 +256,59 @@ async def test_updates_no_handler_acts_on_pass_straight_through() -> None:
 
     # Assert
     assert (ran, bot.sent) == (["ran"], [])
+
+
+async def test_a_slow_tap_acknowledgement_doesnt_let_the_next_message_overtake() -> None:
+    """Review finding (probe): "Change" tapped, then a name typed quickly - with the
+    acknowledgement awaited before the tap took its place, the name ran first and the late
+    "Change" then cleared it."""
+    # Arrange - acknowledging takes 100 ms, like a real call to Telegram
+    processor = ChatOrderedProcessor(counts=EVERYTHING)
+    bot = FakeBot(answer_delay=0.1)
+    ran: list[str] = []
+
+    async def handler(name: str) -> None:
+        ran.append(name)
+
+    # Act - the tap arrives first, the typed name right after
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(processor.process_update, _tap(1, bot), handler("1: Change tap"))
+        tasks.start_soon(processor.process_update, _update(1, "Dana", bot=bot), handler("2: name"))
+    await _until(lambda: bot.answered)  # the acknowledgement runs on in the background
+
+    # Assert - in arrival order, and the tap was still acknowledged
+    assert (ran, bot.answered) == (["1: Change tap", "2: name"], [""])
+
+
+async def test_the_cap_holds_while_a_tap_is_being_acknowledged() -> None:
+    """The tap is counted before anything awaits, so a third update can't slip in."""
+    # Arrange
+    processor = ChatOrderedProcessor(counts=EVERYTHING)
+    bot = FakeBot(answer_delay=0.1)
+    ran: list[str] = []
+
+    async def handler(name: str) -> None:
+        ran.append(name)
+
+    third = handler("3")
+
+    # Act - tap, text and a third update, all at once
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(processor.process_update, _tap(1, bot), handler("1"))
+        tasks.start_soon(processor.process_update, _update(1, bot=bot), handler("2"))
+        tasks.start_soon(processor.process_update, _update(1, "again", bot=bot), third)
+
+    # Assert - the third got "one moment" and never ran
+    assert (ran, bot.sent) == (["1", "2"], [EN.busy])
+
+
+async def test_an_acknowledgement_task_doesnt_linger() -> None:
+    # Arrange
+    processor = ChatOrderedProcessor(counts=EVERYTHING)
+
+    # Act
+    await processor.process_update(_tap(1, FakeBot()), anyio.sleep(0))
+    await anyio.sleep(0.01)
+
+    # Assert - the background task finished and was let go
+    assert processor._acks == set()  # noqa: SLF001

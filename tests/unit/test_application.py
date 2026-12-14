@@ -6,7 +6,7 @@ from typing import Any, cast
 import pytest
 from telegram import CallbackQuery, Chat, Message, MessageEntity, Update, User
 from telegram.error import NetworkError
-from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler
+from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 from eventer_agent.agent.texts import HE
 from eventer_agent.bot import handlers
@@ -170,6 +170,17 @@ def test_the_menu_is_set_when_the_bot_starts() -> None:
     assert build_application("123456:test-token", FRONT).post_init is set_menu
 
 
+# Command handlers compare "/cmd@<bot>" with the bot's username, so messages need a bot.
+BOT = SimpleNamespace(username="fonorist_eventer_bot")
+
+
+def _with_bot(update: Update) -> Update:
+    message = update.message or update.edited_message
+    if message is not None:
+        message.set_bot(BOT)  # type: ignore[arg-type]
+    return update
+
+
 def _tap_update(data: str) -> Update:
     message = _text_update("hi", Chat.PRIVATE).message
     assert message is not None
@@ -183,14 +194,44 @@ def _tap_update(data: str) -> Update:
         (_text_update("hello", Chat.PRIVATE), True),
         (_text_update("/forget", Chat.PRIVATE), True),
         (_text_update("hello", Chat.PRIVATE, edited=True), False),  # ignored on purpose
+        (_text_update("hello", Chat.GROUP), False),  # no handler takes group text (yet)
+        (_text_update("/help", Chat.GROUP), True),
         (_tap_update("name:yes:3"), True),
         (_tap_update("forget:yes"), False),  # an old button format: no handler takes it
         (Update(update_id=3), False),
         ("not an update", False),
     ],
-    ids=["message", "command", "edit", "our_tap", "old_tap", "empty", "other"],
+    ids=[
+        "message",
+        "command",
+        "edit",
+        "group_text",
+        "group_help",
+        "our_tap",
+        "old_tap",
+        "empty",
+        "other",
+    ],
 )
-def test_only_updates_a_handler_acts_on_take_a_place_in_line(
-    update: object, expected: bool
-) -> None:
-    assert acted_on(update) is expected
+def test_an_update_counts_exactly_when_a_handler_takes_it(update: object, expected: bool) -> None:
+    # Arrange
+    app = build_application("123456:test-token", FRONT)
+    if isinstance(update, Update):
+        _with_bot(update)
+
+    # Act + Assert
+    assert acted_on(app, update) is expected
+
+
+def test_a_new_handler_counts_by_itself() -> None:
+    """Derived from the handlers, so B7's receipt photos (say) need no second list."""
+    # Arrange
+    app = build_application("123456:test-token", FRONT)
+    photo = _with_bot(_text_update("receipt", Chat.PRIVATE))
+    before = acted_on(app, Update(update_id=5, message=None))
+
+    # Act
+    app.add_handler(MessageHandler(filters.ALL, handlers.chat))
+
+    # Assert
+    assert (before, acted_on(app, photo)) == (False, True)

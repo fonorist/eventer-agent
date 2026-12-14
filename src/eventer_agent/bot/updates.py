@@ -12,15 +12,20 @@ processor does it the other way round:
     3. at most one message running and one waiting per chat: anything more gets an instant
        "one moment" reply and isn't answered (it also caps what one person can spend).
 
-Only updates a handler acts on (`counts`: new messages, button taps) take a place in line;
-the rest (an edited message, which is ignored on purpose) just pass through. A tap's
-button press is acknowledged BEFORE it waits: Telegram refuses an answer to a press that's
-more than a few seconds old, and the person's app would keep spinning.
+Only updates a handler acts on (`counts`, derived from the registered handlers) take a
+place in line; the rest (an edited message, which is ignored on purpose) pass through.
+
+NOTHING before an update takes its place in line may await: an await lets the next update
+of the same chat run first and overtake it (a "Change" tap overtaken by the typed name).
+So a tap's button press - which must be acknowledged early, Telegram refuses an answer to a
+press more than a few seconds old - is acknowledged by a background task, started while
+the tap already holds its place.
 
 The locks live in memory: correct for ONE bot process (Render's free plan runs one
 instance). Running more than one needs the order kept somewhere shared first.
 """
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
@@ -58,6 +63,7 @@ class ChatOrderedProcessor(BaseUpdateProcessor):
         # A lock lives while someone holds or waits for it; idle chats cost nothing.
         self._chat_locks: WeakValueDictionary[int, anyio.Lock] = WeakValueDictionary()
         self._in_chat: dict[int, int] = {}  # updates running or waiting, per chat
+        self._acks: set[asyncio.Task[None]] = set()  # kept so they aren't garbage-collected
 
     async def do_process_update(self, update: object, coroutine: Awaitable[Any]) -> None:
         chat_id = _chat_of(update)
@@ -69,8 +75,9 @@ class ChatOrderedProcessor(BaseUpdateProcessor):
             await _say_busy(update)
             log.info("busy: chat=%s update dropped", chat_id)
             return
-        await _acknowledge_tap(update)
+        # From here to taking the chat's lock: no await (see the module docstring).
         self._in_chat[chat_id] = self._in_chat.get(chat_id, 0) + 1
+        self._acknowledge_tap_soon(update)
         try:
             async with self._lock(chat_id), self._answers:
                 await coroutine
@@ -78,6 +85,13 @@ class ChatOrderedProcessor(BaseUpdateProcessor):
             self._in_chat[chat_id] -= 1
             if not self._in_chat[chat_id]:
                 del self._in_chat[chat_id]
+
+    def _acknowledge_tap_soon(self, update: object) -> None:
+        """Stop a tapped button's spinner without waiting for it here."""
+        if isinstance(update, Update) and update.callback_query is not None:
+            task = asyncio.get_running_loop().create_task(_acknowledge_tap(update))
+            self._acks.add(task)
+            task.add_done_callback(self._acks.discard)
 
     def _lock(self, chat_id: int) -> anyio.Lock:
         lock = self._chat_locks.get(chat_id)
@@ -106,10 +120,10 @@ def _drop(coroutine: Awaitable[Any]) -> None:
         close()
 
 
-async def _acknowledge_tap(update: object) -> None:
-    """Stop the button's spinner now, before waiting in line (the handler's own late
-    answer is then refused by Telegram, which it ignores)."""
-    if isinstance(update, Update) and update.callback_query is not None:
+async def _acknowledge_tap(update: Update) -> None:
+    """The early answer to a button press (the handler's own answer is then refused by
+    Telegram, which it ignores)."""
+    if update.callback_query is not None:
         with suppress(TelegramError):
             await update.callback_query.answer()
 
