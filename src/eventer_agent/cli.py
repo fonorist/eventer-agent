@@ -52,7 +52,7 @@ def build_front(settings: Settings) -> Front:
     return Front(
         accounts=accounts,
         history=history,
-        conversation=Conversation(_agent(settings, gateway), accounts, history=history),
+        conversation=Conversation(_agent(settings, gateway), history=history),
         admin=AdminClient(settings.eventer_mcp_url, settings.eventer_admin_key),
         gateway=gateway,
         owner_id=settings.owner_telegram_id,

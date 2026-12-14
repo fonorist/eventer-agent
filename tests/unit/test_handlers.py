@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -43,14 +44,14 @@ class FakeFront:
 
     def on_forget(self, visitor: Visitor) -> Reply:
         self.calls.append(("forget", visitor))
-        return Reply(EN.forget_ask, confirm_forget=True)
+        return Reply(EN.forget_ask, confirm_forget=1797000000)
 
-    async def on_forget_confirmed(self, visitor: Visitor) -> Reply:
-        self.calls.append(("forget_confirmed", visitor))
+    async def on_forget_confirmed(self, visitor: Visitor, asked_at: int) -> Reply:
+        self.calls.append(("forget_confirmed", (visitor, asked_at)))
         return Reply(EN.forgotten, remove_keyboard=True)
 
-    async def on_name_confirmed(self, visitor: Visitor) -> Reply:
-        self.calls.append(("name_confirmed", visitor))
+    async def on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
+        self.calls.append(("name_confirmed", (visitor, proposal)))
         return Reply("Welcome!", remove_keyboard=True)
 
     async def on_name_change(self, visitor: Visitor) -> Reply:
@@ -251,7 +252,7 @@ async def test_forget_asks_first_with_a_button() -> None:
 
     # Assert
     assert _sent(message) == [
-        (EN.forget_ask, ("inline", [[(EN.forget_button, handlers.FORGET_YES)]]))
+        (EN.forget_ask, ("inline", [[(EN.forget_button, f"{handlers.FORGET_YES}:1797000000")]]))
     ]
 
 
@@ -274,14 +275,14 @@ def _tap(data: str, *, edit_fails: bool = False) -> tuple[Any, Any, Any]:
 async def test_the_yes_tap_forgets_whoever_tapped(edit_fails: bool) -> None:
     # Arrange
     front = FakeFront()
-    update, query, message = _tap(handlers.FORGET_YES, edit_fails=edit_fails)
+    update, query, message = _tap(f"{handlers.FORGET_YES}:1797000000", edit_fails=edit_fails)
 
     # Act
     await handlers.tapped(update, _context(front)[0])
 
     # Assert - the button is taken away, the deletion confirmed
     with check:
-        assert front.calls == [("forget_confirmed", DANA)]
+        assert front.calls == [("forget_confirmed", (DANA, 1797000000))]
     with check:
         query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
     with check:
@@ -291,17 +292,21 @@ async def test_the_yes_tap_forgets_whoever_tapped(edit_fails: bool) -> None:
 @pytest.mark.parametrize(
     ("data", "call", "expected"),
     [
-        (handlers.NAME_YES, "name_confirmed", [("Welcome!", "remove keyboard")]),
+        (
+            f"{handlers.NAME_YES}:3",
+            ("name_confirmed", (DANA, 3)),
+            [("Welcome!", "remove keyboard")],
+        ),
         (
             handlers.NAME_CHANGE,
-            "name_change",
+            ("name_change", DANA),
             [(EN.ask_name_short, ("keyboard", [["Dana"]], (True, True)))],
         ),
     ],
     ids=["yes", "change"],
 )
 async def test_the_name_taps_go_to_the_front_desk(
-    data: str, call: str, expected: list[Any]
+    data: str, call: Any, expected: list[Any]
 ) -> None:
     # Arrange
     front = FakeFront()
@@ -311,19 +316,19 @@ async def test_the_name_taps_go_to_the_front_desk(
     await handlers.tapped(update, _context(front)[0])
 
     # Assert
-    assert (front.calls, _sent(message)) == ([(call, DANA)], expected)
+    assert (front.calls, _sent(message)) == ([call], expected)
 
 
 async def test_a_typed_name_gets_yes_and_change_buttons() -> None:
     # Arrange
     update, message = _update("Dana K")
-    front = FakeFront(Reply(EN.confirm_name.format(name="Dana K"), confirm_name=True))
+    front = FakeFront(Reply(EN.confirm_name.format(name="Dana K"), confirm_name=3))
 
     # Act
     await handlers.chat(update, _context(front)[0])
 
     # Assert
-    buttons = [[(EN.name_yes, handlers.NAME_YES), (EN.name_change, handlers.NAME_CHANGE)]]
+    buttons = [[(EN.name_yes, f"{handlers.NAME_YES}:3"), (EN.name_change, handlers.NAME_CHANGE)]]
     assert _sent(message) == [(EN.confirm_name.format(name="Dana K"), ("inline", buttons))]
 
 
@@ -381,3 +386,18 @@ async def test_unhandled_errors_are_logged_by_type_only(caplog: pytest.LogCaptur
         "error=ValueError update_id=77" in caplog.text,
         "secret message text" in caplog.text,
     ) == (True, False)
+
+
+@pytest.mark.parametrize(
+    ("data", "matches"),
+    [
+        ("forget:yes:1797000000", True),
+        ("name:yes:3", True),
+        ("name:change", True),
+        ("forget:yes", False),  # an old button from before the numbers: ignored
+        ("name:yes:", False),
+        ("name:yes:3:4", False),
+    ],
+)
+def test_only_known_buttons_reach_the_tap_handler(data: str, matches: bool) -> None:
+    assert bool(re.match(handlers.TAPS, data)) is matches

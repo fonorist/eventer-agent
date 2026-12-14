@@ -60,14 +60,19 @@ class Texts:
     confirm_name: str  # {name}: a typed name, before it's saved for good
     name_yes: str
     name_change: str
+    old_button: str  # a "Yes" / "Change" under an older question
     ask_name_short: str  # after "Change"
     joined: str  # {name}, {title}
     bad_invite: str
+    invite_removed: str  # the host removed them from that event
+    invite_too_many: str  # too many wrong codes: wait
+    already_joined: str  # {title}
     welcome_owner: str  # {name}: signed up without an invite, to create an event
     hello: str  # {name}: /start again, already has an account
     help: str
     forget_ask: str
     forget_button: str
+    forget_expired: str  # an old "Yes, delete" button
     forgotten: str
 
 
@@ -108,6 +113,7 @@ EN = Texts(
     confirm_name='The others will see you as "{name}". Is that right?',
     name_yes="Yes",
     name_change="Change",
+    old_button="That button is from an older question - please use the newest one.",
     ask_name_short="OK - what name should the others see?",
     joined=(
         "Welcome to {title}, {name}! 🎉 Is there anything you don't eat or drink? Tell me, and "
@@ -115,9 +121,15 @@ EN = Texts(
         "Secret Santa."
     ),
     bad_invite=(
-        "That invite link didn't work (it may have expired, or the code is wrong). "
+        "That invite link didn't work (the code is wrong, expired or used up). "
         "Ask the host for a new one."
     ),
+    invite_removed="The host removed you from this event, so you can't join it again.",
+    invite_too_many=(
+        "Too many invite codes that didn't work. Please wait a while (up to an hour), "
+        "then open the link from the host again."
+    ),
+    already_joined="You're already in {title}. Just write to me!",
     welcome_owner=(
         "Welcome, {name}! To create an event, tell me its title, date and place, e.g. "
         '"New Year party on Dec 31 at my place".'
@@ -134,11 +146,13 @@ EN = Texts(
         "Jan 31."
     ),
     forget_ask=(
-        "This deletes your messages here and your account in this bot. What you did in "
-        "events stays (the books must stay right), but nobody can act as you any more. To use "
-        "the bot again you'd need a new invite link.\n\nDelete everything?"
+        "This deletes your messages here and your account in this bot, and the bot can't act "
+        "as you any more. Your name stays on the event's guest list and in its books (they "
+        "must stay right) - ask the host if you want to be removed. To use the bot again "
+        "you'd need a new invite link.\n\nDelete everything?"
     ),
     forget_button="Yes, delete",
+    forget_expired="That question is too old. Send /forget again if you still want it.",
     forgotten="Done - I've deleted your messages and your account here.",
 )
 
@@ -172,12 +186,18 @@ HE = Texts(
     confirm_name='האחרים יראו אותך בשם "{name}". נכון?',
     name_yes="כן",
     name_change="לשנות",
+    old_button="הכפתור הזה שייך לשאלה ישנה - השתמשו בבקשה בחדשה.",
     ask_name_short="בסדר - איזה שם האחרים יראו?",
     joined=(
         'ברוכים הבאים ל"{title}", {name}! 🎉 יש משהו שלא מתאים לך לאכול או לשתות? ספרו לי, '
         "ושאלו אותי כל דבר על המסיבה: מי מביא מה, רשימת הקניות, ההוצאות או הסנטה הסודי."
     ),
-    bad_invite="קישור ההזמנה הזה לא עבד (אולי פג תוקפו, או שהקוד שגוי). בקשו מהמארח קישור חדש.",
+    bad_invite="קישור ההזמנה הזה לא עבד (הקוד שגוי, פג תוקפו או נוצל). בקשו מהמארח קישור חדש.",
+    invite_removed="המארח הסיר אותך מהאירוע הזה, לכן אי אפשר להצטרף אליו שוב.",
+    invite_too_many=(
+        "יותר מדי קודי הזמנה שלא עבדו. חכו קצת (עד שעה), ואז פתחו שוב את הקישור מהמארח."
+    ),
+    already_joined='כבר הצטרפת ל"{title}". פשוט כתבו לי!',
     welcome_owner=(
         "ברוכים הבאים, {name}! כדי ליצור אירוע, כתבו לי שם, תאריך ומקום, למשל: "
         '"מסיבת סילבסטר ב-31 בדצמבר אצלי".'
@@ -194,11 +214,13 @@ HE = Texts(
         "ושומר אותן עד 31 בינואר."
     ),
     forget_ask=(
-        "זה מוחק את ההודעות שלך כאן ואת החשבון שלך בבוט. מה שעשית באירועים נשאר (החשבונות "
-        "צריכים להישאר נכונים), אבל אף אחד לא יוכל לפעול בשמך יותר. כדי להשתמש בבוט שוב יהיה "
-        "צורך בקישור הזמנה חדש.\n\nלמחוק הכול?"
+        "זה מוחק את ההודעות שלך כאן ואת החשבון שלך בבוט, והבוט לא יוכל לפעול בשמך יותר. "
+        "השם שלך נשאר ברשימת האורחים ובחשבונות של האירוע (הם צריכים להישאר נכונים) - אפשר "
+        "לבקש מהמארח להסיר אותך. כדי להשתמש בבוט שוב יהיה צורך בקישור הזמנה חדש.\n\n"
+        "למחוק הכול?"
     ),
     forget_button="כן, למחוק",
+    forget_expired="השאלה הזו ישנה מדי. שלחו ‎/forget שוב אם עדיין רוצים.",
     forgotten="בוצע - מחקתי את ההודעות שלך ואת החשבון שלך כאן.",
 )
 
@@ -242,6 +264,7 @@ RU = Texts(
     confirm_name="Остальные увидят тебя как «{name}». Всё верно?",
     name_yes="Да",
     name_change="Изменить",
+    old_button="Эта кнопка от старого вопроса - пожалуйста, используй последний.",
     ask_name_short="Хорошо - какое имя будут видеть остальные?",
     joined=(
         "Добро пожаловать на «{title}», {name}! 🎉 Есть что-то, что ты не ешь или не пьёшь? "
@@ -249,9 +272,15 @@ RU = Texts(
         "расходы или Тайный Санта."
     ),
     bad_invite=(
-        "Эта ссылка-приглашение не сработала (возможно, она устарела или код неверный). "
+        "Эта ссылка-приглашение не сработала (код неверный, устарел или уже использован). "
         "Попроси у организатора новую."
     ),
+    invite_removed="Организатор удалил тебя из этого события, поэтому снова присоединиться нельзя.",
+    invite_too_many=(
+        "Слишком много неработающих кодов. Подожди немного (до часа) и снова открой ссылку "
+        "от организатора."
+    ),
+    already_joined="Ты уже в «{title}». Просто пиши мне!",
     welcome_owner=(
         "Добро пожаловать, {name}! Чтобы создать событие, напиши его название, дату и место, "
         "например: «Новогодняя вечеринка 31 декабря у меня»."
@@ -268,12 +297,13 @@ RU = Texts(
         "их до 31 января."
     ),
     forget_ask=(
-        "Это удалит твои сообщения здесь и твой аккаунт в боте. Твои действия в событиях "
-        "останутся (расчёты должны сходиться), но никто больше не сможет действовать от твоего "
-        "имени. Чтобы снова пользоваться ботом, понадобится новая ссылка-приглашение.\n\n"
-        "Удалить всё?"
+        "Это удалит твои сообщения здесь и твой аккаунт в боте, и бот больше не сможет "
+        "действовать от твоего имени. Твоё имя останется в списке гостей и в расчётах события "
+        "(они должны сходиться) - попроси организатора, если хочешь, чтобы тебя удалили. "
+        "Чтобы снова пользоваться ботом, понадобится новая ссылка-приглашение.\n\nУдалить всё?"
     ),
     forget_button="Да, удалить",
+    forget_expired="Этот вопрос уже устарел. Отправь /forget ещё раз, если всё ещё хочешь.",
     forgotten="Готово - я удалил твои сообщения и аккаунт здесь.",
 )
 

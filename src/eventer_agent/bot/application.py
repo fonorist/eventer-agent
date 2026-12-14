@@ -22,10 +22,10 @@ def build_application(telegram_token: str, front: Front) -> Application:
     app.bot_data[handlers.FRONT] = front
     app.add_handler(CommandHandler("start", handlers.start, filters=PRIVATE))
     app.add_handler(CommandHandler("help", handlers.help_command))
-    app.add_handler(CommandHandler("reset", handlers.reset))
+    # /reset in a group (who may restart the group's memory?) is B3's decision.
+    app.add_handler(CommandHandler("reset", handlers.reset, filters=PRIVATE))
     app.add_handler(CommandHandler("forget", handlers.forget, filters=PRIVATE))
-    taps = "|".join((handlers.FORGET_YES, handlers.NAME_YES, handlers.NAME_CHANGE))
-    app.add_handler(CallbackQueryHandler(handlers.tapped, pattern=f"^({taps})$"))
+    app.add_handler(CallbackQueryHandler(handlers.tapped, pattern=handlers.TAPS))
     app.add_handler(MessageHandler(PRIVATE_TEXT, handlers.chat))
     app.add_error_handler(handlers.on_error)
     return app

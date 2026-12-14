@@ -16,7 +16,6 @@ from eventer_agent.agent.conversation import Account, Conversation, Incoming
 from eventer_agent.agent.loop import Agent, AgentReply, Progress
 from eventer_agent.agent.prompts import user_turn
 from eventer_agent.agent.texts import EN, HE, RU, Lang
-from tests.fakes import OneAccount
 
 pytestmark = pytest.mark.anyio
 
@@ -68,17 +67,20 @@ class FakeAgent:
         )
 
 
+GEORGE = Account(token="etk_george", display_name="George")
+
+
 def _conversation(agent: FakeAgent, **kwargs: Any) -> Conversation:
-    accounts = OneAccount(token="etk_george", owner_id=OWNER)
-    return Conversation(cast(Agent, agent), accounts, today=lambda: TODAY, **kwargs)
+    return Conversation(cast(Agent, agent), today=lambda: TODAY, **kwargs)
 
 
 def _turn(text: str, name: str = "George") -> Any:
     return user_turn(name=name, today=TODAY, chat="private", text=text)
 
 
-def _from(user_id: int, text: str = "hi", lang: Lang = "en") -> Incoming:
-    return Incoming(chat_id=10, user_id=user_id, name="George", text=text, lang=lang)
+def _from(user_id: int, text: str = "hi", lang: Lang = "en") -> tuple[Incoming, Account]:
+    """The message, and the account the front desk found for it (George's)."""
+    return Incoming(chat_id=10, user_id=user_id, text=text, lang=lang), GEORGE
 
 
 async def test_the_owner_gets_the_agents_answer_as_his_eventer_user() -> None:
@@ -86,7 +88,7 @@ async def test_the_owner_gets_the_agents_answer_as_his_eventer_user() -> None:
     agent = FakeAgent("Sure!")
 
     # Act
-    reply = await _conversation(agent).reply_to(_from(OWNER, "my events?"))
+    reply = await _conversation(agent).reply_to(*_from(OWNER, "my events?"))
 
     # Assert
     assert (reply, agent.calls) == (
@@ -95,28 +97,14 @@ async def test_the_owner_gets_the_agents_answer_as_his_eventer_user() -> None:
     )
 
 
-@pytest.mark.parametrize("owner", [OWNER, None], ids=["someone_else", "no_owner_set"])
-async def test_nobody_else_can_use_the_bot_yet(owner: int | None) -> None:
-    """B1 acts as George's eventer user: a stranger must not reach it (or his API credit)."""
-    # Arrange
-    agent = FakeAgent()
-    conversation = Conversation(cast(Agent, agent), OneAccount(token="etk_george", owner_id=owner))
-
-    # Act
-    reply = await conversation.reply_to(_from(99))
-
-    # Assert - told their id (so the owner can find his), agent never called
-    assert (reply, agent.calls) == (EN.not_open.format(user_id=99), [])
-
-
 async def test_the_next_message_carries_the_previous_turn() -> None:
     # Arrange
     agent = FakeAgent("Party created.")
     conversation = _conversation(agent)
-    await conversation.reply_to(_from(OWNER, "create a party"))
+    await conversation.reply_to(*_from(OWNER, "create a party"))
 
     # Act
-    await conversation.reply_to(_from(OWNER, "make it Dec 31"))
+    await conversation.reply_to(*_from(OWNER, "make it Dec 31"))
 
     # Assert
     assert agent.calls[1]["history"] == [
@@ -129,11 +117,11 @@ async def test_reset_forgets_the_chat() -> None:
     # Arrange
     agent = FakeAgent()
     conversation = _conversation(agent)
-    await conversation.reply_to(_from(OWNER, "first"))
+    await conversation.reply_to(*_from(OWNER, "first"))
 
     # Act
     await conversation.reset(10)
-    await conversation.reply_to(_from(OWNER, "second"))
+    await conversation.reply_to(*_from(OWNER, "second"))
 
     # Assert
     assert agent.calls[1]["history"] == []
@@ -164,7 +152,7 @@ async def test_each_failure_gets_its_own_message_and_is_not_remembered(
     conversation = _conversation(FakeAgent(error=error))
 
     # Act
-    reply = await conversation.reply_to(_from(OWNER))
+    reply = await conversation.reply_to(*_from(OWNER))
 
     # Assert - nothing was changed, so "try again" is safe and there's nothing to remember
     assert (reply, await conversation.history.messages(10)) == (expected, [])
@@ -178,7 +166,7 @@ async def test_a_failure_after_changes_says_what_was_done_and_remembers_it() -> 
     conversation = _conversation(agent)
 
     # Act
-    reply = await conversation.reply_to(_from(OWNER, "party + 2 items"))
+    reply = await conversation.reply_to(*_from(OWNER, "party + 2 items"))
 
     # Assert
     done = EN.already_done.format(done="create the event, add an item (×2)")
@@ -199,7 +187,7 @@ async def test_an_answer_that_takes_too_long_is_stopped() -> None:
     )
 
     # Act
-    reply = await conversation.reply_to(_from(OWNER))
+    reply = await conversation.reply_to(*_from(OWNER))
 
     # Assert - stopped by the time limit, and still says what was done
     assert reply == f"{EN.too_slow}\n\n{EN.already_done.format(done='create the event')}"
@@ -214,7 +202,7 @@ async def test_a_failure_is_logged_by_type_and_place_never_by_its_text(
 
     # Act
     with caplog.at_level(logging.INFO):
-        await conversation.reply_to(_from(OWNER, SECRET_TEXT))
+        await conversation.reply_to(*_from(OWNER, SECRET_TEXT))
 
     # Assert
     with check:
@@ -235,7 +223,7 @@ async def test_an_answer_is_logged_with_what_was_done_but_never_the_message(
 
     # Act
     with caplog.at_level(logging.INFO):
-        await _conversation(agent).reply_to(_from(OWNER, SECRET_TEXT))
+        await _conversation(agent).reply_to(*_from(OWNER, SECRET_TEXT))
 
     # Assert
     with check:
@@ -254,7 +242,7 @@ async def test_a_call_broken_off_midway_says_it_may_have_happened() -> None:
     conversation = _conversation(agent)
 
     # Act
-    reply = await conversation.reply_to(_from(OWNER))
+    reply = await conversation.reply_to(*_from(OWNER))
 
     # Assert
     done = EN.already_done.format(done="create the event")
@@ -270,7 +258,7 @@ async def test_only_a_call_in_flight_is_still_reported() -> None:
     conversation = _conversation(FakeAgent(error=TimeoutError(), in_flight="create_event"))
 
     # Act
-    reply = await conversation.reply_to(_from(OWNER))
+    reply = await conversation.reply_to(*_from(OWNER))
 
     # Assert
     assert reply == f"{EN.too_slow}\n\n{EN.maybe_done.format(doing='create the event')}"
@@ -278,7 +266,7 @@ async def test_only_a_call_in_flight_is_still_reported() -> None:
 
 async def test_an_empty_answer_gets_a_fixed_message() -> None:
     # Act
-    reply = await _conversation(FakeAgent("")).reply_to(_from(OWNER))
+    reply = await _conversation(FakeAgent("")).reply_to(*_from(OWNER))
 
     # Assert
     assert reply == EN.empty
@@ -290,9 +278,8 @@ async def test_the_bots_own_messages_are_in_the_persons_language() -> None:
     agent = FakeAgent(error=httpx2.ConnectError("refused"), changes=("create_event",))
 
     # Act
-    hebrew = await _conversation(agent).reply_to(_from(OWNER, lang="he"))
-    russian = await _conversation(agent).reply_to(_from(OWNER, lang="ru"))
-    stranger = await _conversation(agent).reply_to(_from(99, lang="ru"))
+    hebrew = await _conversation(agent).reply_to(*_from(OWNER, lang="he"))
+    russian = await _conversation(agent).reply_to(*_from(OWNER, lang="ru"))
 
     # Assert
     with check:
@@ -301,54 +288,16 @@ async def test_the_bots_own_messages_are_in_the_persons_language() -> None:
         assert russian == (
             f"{RU.planner_trouble}\n\n{RU.already_done.format(done='создать событие')}"
         )
-    with check:
-        assert stranger == RU.not_open.format(user_id=99)
 
 
-class BrokenAccounts:
-    """The account store fails (database down, wrong encryption key) or hangs."""
-
-    def __init__(self, *, hang: bool = False) -> None:
-        self.hang = hang
-
-    async def account_for(self, user_id: int) -> Account | None:
-        if self.hang:
-            await anyio.sleep(60)
-        raise RuntimeError("database is locked")
-
-
-@pytest.mark.parametrize(
-    ("accounts", "expected"),
-    [(BrokenAccounts(), EN.our_bug), (BrokenAccounts(hang=True), EN.too_slow)],
-    ids=["fails", "hangs"],
-)
-async def test_a_failing_account_lookup_still_gets_an_answer(
-    accounts: BrokenAccounts, expected: str
-) -> None:
-    """Otherwise the error would go to the Telegram error handler: logged, no reply."""
-    # Arrange
-    agent = FakeAgent()
-    conversation = Conversation(cast(Agent, agent), accounts, answer_timeout=0.05)
-
-    # Act
-    reply = await conversation.reply_to(_from(OWNER))
-
-    # Assert
-    assert (reply, agent.calls) == (expected, [])
-
-
-async def test_the_stored_display_name_wins_over_the_telegram_name() -> None:
+async def test_claude_gets_the_accounts_display_name_and_acts_with_its_token() -> None:
     """The name the others see in the event is the one Claude should use."""
-
     # Arrange
-    class Stored:
-        async def account_for(self, user_id: int) -> Account | None:
-            return Account(token="etk_dana", display_name="Dana K")
-
     agent = FakeAgent()
+    dana = Account(token="etk_dana", display_name="Dana K")
 
     # Act
-    await Conversation(cast(Agent, agent), Stored(), today=lambda: TODAY).reply_to(_from(7))
+    await _conversation(agent).reply_to(Incoming(chat_id=7, user_id=7, text="hi"), dana)
 
     # Assert
     assert (agent.calls[0]["token"], agent.calls[0]["turn"]) == (

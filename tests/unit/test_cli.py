@@ -59,7 +59,7 @@ def test_build_front_creates_the_tables_and_connects_nothing_else(tmp_path: Path
     tables = inspect(create_engine(url)).get_table_names()
     assert (isinstance(front, Front), sorted(tables)) == (
         True,
-        ["message", "person", "signup"],
+        ["person", "signup", "turn"],
     )
 
 

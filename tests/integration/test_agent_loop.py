@@ -14,14 +14,13 @@ import pytest
 from pytest_check import check
 from starlette.applications import Starlette
 
-from eventer_agent.agent.conversation import Conversation, Incoming
+from eventer_agent.agent.conversation import Account, Conversation, Incoming
 from eventer_agent.agent.loop import Agent, Progress, read_only_names
 from eventer_agent.agent.prompts import SYSTEM_PROMPT, user_turn
 from eventer_agent.agent.texts import EN, TOOL_WORDS
 from eventer_agent.gateway.mcp_client import McpGateway
 from tests.fakes import (
     NewUser,
-    OneAccount,
     RaisingClaude,
     ScriptedClaude,
     calls,
@@ -297,13 +296,26 @@ async def test_the_tool_list_is_fetched_once_per_gateway(
 # --- Conversation over the real gateway: failures become friendly messages -------------
 
 
-def _conversation(claude: Any, gateway: McpGateway, token: str, **kwargs: Any) -> Conversation:
-    accounts = OneAccount(token=token, owner_id=1)
-    return Conversation(_agent(claude, gateway), accounts, today=lambda: TODAY, **kwargs)
+class _GeorgesChat:
+    """A Conversation where every message comes from George's account (the front desk's
+    lookup is tested in test_join.py)."""
+
+    def __init__(self, conversation: Conversation, token: str) -> None:
+        self._conversation = conversation
+        self._account = Account(token=token, display_name="George")
+        self.history = conversation.history
+
+    async def reply_to(self, incoming: Incoming) -> str:
+        return await self._conversation.reply_to(incoming, self._account)
+
+
+def _conversation(claude: Any, gateway: McpGateway, token: str, **kwargs: Any) -> _GeorgesChat:
+    conversation = Conversation(_agent(claude, gateway), today=lambda: TODAY, **kwargs)
+    return _GeorgesChat(conversation, token)
 
 
 def _hi() -> Incoming:
-    return Incoming(chat_id=1, user_id=1, name="George", text="create the party")
+    return Incoming(chat_id=1, user_id=1, text="create the party")
 
 
 async def test_a_claude_api_error_before_any_change_says_try_again(
@@ -516,10 +528,10 @@ async def test_the_next_message_repeats_the_earlier_ones_byte_for_byte(
     george = await new_user("George")
     claude = ScriptedClaude([says("Hi George!"), says("Sure.")])
     conversation = _conversation(claude, gateway, george)
-    await conversation.reply_to(Incoming(chat_id=1, user_id=1, name="George", text="hi"))
+    await conversation.reply_to(Incoming(chat_id=1, user_id=1, text="hi"))
 
     # Act
-    await conversation.reply_to(Incoming(chat_id=1, user_id=1, name="George", text="and now?"))
+    await conversation.reply_to(Incoming(chat_id=1, user_id=1, text="and now?"))
 
     # Assert - the first request's messages start the second request, note included
     first, second = (request["messages"] for request in claude.requests)

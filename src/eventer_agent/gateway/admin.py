@@ -20,6 +20,12 @@ class AdminError(Exception):
         super().__init__(f"POST /admin/users answered {status}")
         self.status = status
 
+    @property
+    def server_trouble(self) -> bool:
+        """Overloaded (429) or failing (5xx): worth trying again later - unlike a refused
+        key (401), a switched-off endpoint (404) or a refused name (400)."""
+        return self.status == 429 or self.status >= 500
+
 
 @dataclass(frozen=True)
 class NewEventerUser:

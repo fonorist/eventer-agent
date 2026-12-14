@@ -29,10 +29,13 @@ from eventer_agent.front import Front, Reply, Visitor
 log = logging.getLogger(__name__)
 
 FRONT = "front"  # key in application.bot_data
-# Callback data of the inline buttons (bot/application.py routes all of them to `tapped`)
-FORGET_YES = "forget:yes"
-NAME_YES = "name:yes"
+# Callback data of the inline buttons (bot/application.py routes all of them to `tapped`).
+# "Yes" buttons carry a number: the name proposal they answer, or when /forget was asked -
+# so an old button can't confirm something newer, and a /forget button expires.
+FORGET_YES = "forget:yes"  # + ":<unix time asked>"
+NAME_YES = "name:yes"  # + ":<proposal number>"
 NAME_CHANGE = "name:change"
+TAPS = rf"^({FORGET_YES}:\d+|{NAME_YES}:\d+|{NAME_CHANGE})$"
 TYPING_EVERY_SECONDS = 4.0  # Telegram shows "typing…" for about 5 seconds
 
 Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
@@ -53,15 +56,17 @@ def _visitor(message: Message, user: User, text: str | None = None) -> Visitor:
 
 
 def _markup(reply: Reply, texts: Texts) -> Markup | None:
-    if reply.confirm_forget:
+    if reply.confirm_forget is not None:
+        data = f"{FORGET_YES}:{reply.confirm_forget}"
         return InlineKeyboardMarkup(
-            [[InlineKeyboardButton(texts.forget_button, callback_data=FORGET_YES)]]
+            [[InlineKeyboardButton(texts.forget_button, callback_data=data)]]
         )
-    if reply.confirm_name:
+    if reply.confirm_name is not None:
+        yes = f"{NAME_YES}:{reply.confirm_name}"
         return InlineKeyboardMarkup(
             [
                 [
-                    InlineKeyboardButton(texts.name_yes, callback_data=NAME_YES),
+                    InlineKeyboardButton(texts.name_yes, callback_data=yes),
                     InlineKeyboardButton(texts.name_change, callback_data=NAME_CHANGE),
                 ]
             ]
@@ -159,11 +164,12 @@ async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await query.answer()
     visitor = _visitor(query.message, user)
     front = _front(context)
-    if query.data == FORGET_YES:
-        reply = await front.on_forget_confirmed(visitor)
-    elif query.data == NAME_YES:
-        reply = await front.on_name_confirmed(visitor)
-    else:
+    action, _, number = (query.data or "").rpartition(":")
+    if action == FORGET_YES:
+        reply = await front.on_forget_confirmed(visitor, int(number))
+    elif action == NAME_YES:
+        reply = await front.on_name_confirmed(visitor, int(number))
+    else:  # NAME_CHANGE (the only other pattern application.py lets through)
         reply = await front.on_name_change(visitor)
     with suppress(TelegramError):  # the question may be too old to edit: fine
         await query.edit_message_reply_markup(reply_markup=None)

@@ -1,47 +1,44 @@
 """The front desk: what each message from a person means, before Claude sees anything.
 
-    /start <code>   (invite link t.me/<bot>?start=<code>)
-      no account -> ask once for the name the others will see -> sign up -> join
-      has account -> join that event
-    /start          the owner may sign up without an invite (to create an event); others
-                    are told to open their invite link
-    any text        signing up? -> it's their name.  has account? -> the conversation
-                    (Claude).  neither -> "open your invite link" (the owner: sign up)
-    a name          the name is set once, so a TYPED name is confirmed first ("Yes" /
-                    "Change" buttons): "hi" must not become someone's name by accident.
-                    Tapping the Telegram-name button needs no confirmation.
-    /forget         asks, then deletes their account here + their messages
+Signing up, step by step (the steps live in the Signup row, so a restart or a pause of
+an hour loses nothing):
 
-Signing up = an eventer user created through the admin endpoint, its token stored
-encrypted (accounts.py). Joining = `join_event` called directly with their token -
-deterministic, no Claude call - then a fixed welcome that asks about food. The welcome is
-saved in the history, so Claude understands an answer like "I'm vegetarian".
+    1. /start <code> (invite link t.me/<bot>?start=<code>), or /start for the owner
+    2. the name the others see - the Telegram-name button, or a typed name confirmed with
+       "Yes" (it's set once: "hi" must not become a name by accident)
+    3. an eventer user is created (admin endpoint) and kept with the sign-up
+    4. join_event with its token. Only a JOINED person gets an account (Person) - a
+       made-up code gets nothing, so strangers never reach Claude or the API credit.
+       Refused: the sign-up waits for a new link, keeping its eventer user (retries never
+       pile up eventer users). Failed (server asleep): the next message tries again.
+    The owner (OWNER_TELEGRAM_ID) skips step 4: he signs up to create the event.
 
-Like the conversation: every failure becomes a short message in the person's language;
-logs get ids and error types only, never names, codes, tokens or message text.
+Then: /start <code> with an account joins that event at once; text goes to the
+conversation (Claude); /forget asks, then deletes the account and their messages.
+
+Joining calls join_event directly - deterministic, no Claude call - and the welcome (which
+asks about food) is saved in the history, so Claude understands "I'm vegetarian" next.
+Every failure becomes a short message in the person's language; logs get ids and error
+types only, never names, codes, tokens or message text.
 """
 
 import json
 import logging
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
+from typing import Literal
 
 import anyio
 
-from eventer_agent.accounts import DbAccounts
-from eventer_agent.agent.conversation import (
-    ANSWER_TIMEOUT_SECONDS,
-    Account,
-    Conversation,
-    Incoming,
-    failure_message,
-    where,
-)
+from eventer_agent.accounts import DbAccounts, PendingSignup
+from eventer_agent.agent.conversation import ANSWER_TIMEOUT_SECONDS, Conversation, Incoming
+from eventer_agent.agent.errors import failure_message, where
 from eventer_agent.agent.history import History
 from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, user_turn
-from eventer_agent.agent.texts import TEXTS, Lang, Texts
+from eventer_agent.agent.texts import TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway
 
@@ -49,9 +46,14 @@ log = logging.getLogger(__name__)
 
 DISPLAY_NAME_MAX = 40  # eventer-mcp allows 60; 40 reads well in guest lists and chats
 DISPLAY_NAME_MAX_WORDS = 4  # more is a sentence ("Create a party on..."), not a name
+FORGET_BUTTON_SECONDS = 10 * 60  # a "Yes, delete" button older than this does nothing
 # eventer-mcp invite codes are 8 letters/digits; Telegram's /start payload allows
 # A-Z a-z 0-9 _ - up to 64. Anything else isn't a code of ours.
 INVITE_CODE = re.compile(r"[A-Za-z0-9]{4,32}")
+# What the history shows for a join: neutral, so the code isn't repeated to Claude forever.
+JOIN_TURN_TEXT = "/start (opened an invite link)"
+
+JoinOutcome = Literal["joined", "already", "bad", "removed", "too_many"]
 
 
 @dataclass(frozen=True)
@@ -61,8 +63,8 @@ class Reply:
     text: str
     suggest_name: str | None = None  # a one-tap keyboard button that sends this name
     remove_keyboard: bool = False  # the name keyboard is no longer needed
-    confirm_forget: bool = False  # an inline "Yes, delete" button
-    confirm_name: bool = False  # inline "Yes" / "Change" buttons
+    confirm_name: int | None = None  # "Yes" / "Change" buttons for proposal number N
+    confirm_forget: int | None = None  # a "Yes, delete" button, asked at this unix time
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,7 @@ class Front:
         owner_id: int | None,
         timeout: float = ANSWER_TIMEOUT_SECONDS,
         today: Callable[[], date] = today_in_israel,
+        now: Callable[[], float] = time.time,
     ) -> None:
         self._accounts = accounts
         self._history = history
@@ -99,80 +102,104 @@ class Front:
         self._owner_id = owner_id
         self._timeout = timeout
         self._today = today
+        self._now = now
 
     # --- entry points (bot/handlers.py) ---------------------------------------------------
 
     async def on_start(self, visitor: Visitor, payload: str | None) -> Reply:
-        texts = TEXTS[visitor.lang]
+        signing_up = replace(visitor, lang=visitor.app_lang)
         try:
             with anyio.fail_after(self._timeout):
                 account = await self._accounts.account_for(visitor.user_id)
                 if account is not None:
                     if payload is None:
-                        return Reply(texts.hello.format(name=account.display_name))
-                    return await self._join(visitor, account, payload)
-                if payload is None and visitor.user_id != self._owner_id:
-                    return Reply(texts.not_open.format(user_id=visitor.user_id))
-                return await self._ask_name(visitor, payload)
+                        return self._text(visitor, "hello", name=account.display_name)
+                    return await self._join_more(
+                        visitor, account.token, account.display_name, payload
+                    )
+                signup = await self._accounts.signup_of(visitor.user_id)
+                if signup is not None and signup.has_eventer_user:  # named, not joined yet
+                    if payload is not None:
+                        await self._accounts.start_signup(visitor.user_id, payload)
+                        return await self._join_first(
+                            signing_up, replace(signup, invite_code=payload)
+                        )
+                    return await self._without_invite(signing_up)
+                if payload is None and not self._is_owner(visitor):
+                    return self._not_open(visitor)
+                await self._accounts.start_signup(visitor.user_id, payload)
+                return self._ask_name(signing_up, "ask_name")
         except Exception as error:
             return self._failed("start", visitor, error)
 
     async def on_text(self, visitor: Visitor, text: str) -> Reply:
-        texts = TEXTS[visitor.lang]
+        signing_up = replace(visitor, lang=visitor.app_lang)
         try:
             with anyio.fail_after(self._timeout):
-                if await self._accounts.account_for(visitor.user_id) is None:
+                account = await self._accounts.account_for(visitor.user_id)
+                if account is None:
                     signup = await self._accounts.signup_of(visitor.user_id)
-                    if signup is not None:
-                        return await self._take_name(replace(visitor, lang=visitor.app_lang), text)
-                    if visitor.user_id == self._owner_id:
-                        return await self._ask_name(visitor, None)
-                    return Reply(texts.not_open.format(user_id=visitor.user_id))
+                    if signup is None:
+                        if not self._is_owner(visitor):
+                            return self._not_open(visitor)
+                        await self._accounts.start_signup(visitor.user_id, None)
+                        return self._ask_name(signing_up, "ask_name")
+                    if signup.has_eventer_user:
+                        if signup.invite_code is not None:  # the last join failed: try again
+                            return await self._join_first(signing_up, signup)
+                        return await self._without_invite(signing_up)
+                    return await self._take_name(signing_up, text, signup)
         except Exception as error:
             return self._failed("text", visitor, error)
         # Has an account: the conversation (it has its own time limit and error handling).
         incoming = Incoming(
-            chat_id=visitor.chat_id,
-            user_id=visitor.user_id,
-            name=visitor.telegram_name,
-            text=text,
-            lang=visitor.lang,
+            chat_id=visitor.chat_id, user_id=visitor.user_id, text=text, lang=visitor.lang
         )
-        return Reply(await self._conversation.reply_to(incoming))
+        return Reply(await self._conversation.reply_to(incoming, account))
 
-    async def on_name_confirmed(self, visitor: Visitor) -> Reply:
-        """The "Yes" tap under "The others will see you as ..."."""
+    async def on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
+        """The "Yes" tap under "The others will see you as ..." number `proposal`."""
+        signing_up = replace(visitor, lang=visitor.app_lang)
         try:
             with anyio.fail_after(self._timeout):
                 account = await self._accounts.account_for(visitor.user_id)
-                if account is not None:  # tapped twice, or an old button
-                    return Reply(TEXTS[visitor.lang].hello.format(name=account.display_name))
+                if account is not None:  # tapped twice
+                    return self._text(visitor, "hello", name=account.display_name)
                 signup = await self._accounts.signup_of(visitor.user_id)
-                if signup is None or signup.proposed_name is None:  # old button
-                    return Reply(TEXTS[visitor.lang].not_open.format(user_id=visitor.user_id))
-                return await self._create(visitor, signup.proposed_name, signup.invite_code)
+                if (
+                    signup is None
+                    or signup.has_eventer_user
+                    or signup.proposed_name is None
+                    or signup.proposal != proposal  # under an older question
+                ):
+                    return self._text(signing_up, "old_button")
+                return await self._create(signing_up, signup.proposed_name, signup)
         except Exception as error:
             return self._failed("name", visitor, error)
 
     async def on_name_change(self, visitor: Visitor) -> Reply:
-        """The "Change" tap: ask for the name again."""
+        """The "Change" tap: ask for the name again (any older "Yes" stops working)."""
+        signing_up = replace(visitor, lang=visitor.app_lang)
         try:
             with anyio.fail_after(self._timeout):
+                signup = await self._accounts.signup_of(visitor.user_id)
+                if signup is None or signup.has_eventer_user:
+                    return self._text(signing_up, "old_button")
                 await self._accounts.propose_name(visitor.user_id, None)
         except Exception as error:
             return self._failed("name", visitor, error)
-        return Reply(
-            TEXTS[visitor.lang].ask_name_short, suggest_name=_usable_name(visitor.telegram_name)
-        )
+        return self._ask_name(signing_up, "ask_name_short")
 
     async def reset(self, chat_id: int) -> None:
         """/reset: Claude starts this chat over (the account stays)."""
         await self._history.forget_chat(chat_id)
 
     def on_forget(self, visitor: Visitor) -> Reply:
-        return Reply(TEXTS[visitor.lang].forget_ask, confirm_forget=True)
+        return Reply(TEXTS[visitor.lang].forget_ask, confirm_forget=int(self._now()))
 
-    async def on_forget_confirmed(self, visitor: Visitor) -> Reply:
+    async def on_forget_confirmed(self, visitor: Visitor, asked_at: int) -> Reply:
+        if self._now() - asked_at > FORGET_BUTTON_SECONDS:
+            return self._text(visitor, "forget_expired")
         try:
             with anyio.fail_after(self._timeout):
                 await self._accounts.forget(visitor.user_id)
@@ -182,69 +209,123 @@ class Front:
         log.info("forgotten: telegram_user=%s", visitor.user_id)
         return Reply(TEXTS[visitor.lang].forgotten, remove_keyboard=True)
 
-    # --- steps --------------------------------------------------------------------------
+    # --- sign-up steps ----------------------------------------------------------------------
 
-    async def _ask_name(self, visitor: Visitor, payload: str | None) -> Reply:
-        await self._accounts.start_signup(visitor.user_id, payload)
-        suggestion = _usable_name(visitor.telegram_name)
-        return Reply(TEXTS[visitor.lang].ask_name, suggest_name=suggestion)
-
-    async def _take_name(self, visitor: Visitor, text: str) -> Reply:
-        texts = TEXTS[visitor.lang]
+    async def _take_name(self, visitor: Visitor, text: str, signup: PendingSignup) -> Reply:
         suggestion = _usable_name(visitor.telegram_name)
         name = _usable_name(text)
         if name is None:
+            texts = TEXTS[visitor.lang]
             return Reply(texts.name_again.format(max=DISPLAY_NAME_MAX), suggest_name=suggestion)
         if name == suggestion:  # the button (or their own Telegram name typed): no question
-            signup = await self._accounts.signup_of(visitor.user_id)
-            return await self._create(visitor, name, signup.invite_code if signup else None)
-        await self._accounts.propose_name(visitor.user_id, name)
-        return Reply(texts.confirm_name.format(name=name), confirm_name=True)
+            return await self._create(visitor, name, signup)
+        proposal = await self._accounts.propose_name(visitor.user_id, name)
+        return Reply(TEXTS[visitor.lang].confirm_name.format(name=name), confirm_name=proposal)
 
-    async def _create(self, visitor: Visitor, name: str, invite_code: str | None) -> Reply:
-        """Sign up for good: an eventer user, the encrypted token, then join (if invited)."""
-        texts = TEXTS[visitor.lang]
+    async def _create(self, visitor: Visitor, name: str, signup: PendingSignup) -> Reply:
+        """Step 3: the eventer user, kept with the sign-up; then step 4 (or the owner's end)."""
+        if signup.invite_code is None and not self._is_owner(visitor):
+            return self._not_open(visitor)  # only the owner signs up without an invite
         try:
             created = await self._admin.create_user(name)
         except AdminError as error:
             if error.status == 400:  # the server didn't accept the name
+                texts = TEXTS[visitor.lang]
                 return Reply(texts.name_again.format(max=DISPLAY_NAME_MAX))
             raise
-        # If saving fails now, the new eventer user stays unused (harmless): the sign-up is
-        # still open, so sending the name again creates a fresh one.
-        account = await self._accounts.add(
-            visitor.user_id,
-            eventer_user_id=created.user_id,
-            display_name=name,
-            token=created.token,
+        await self._accounts.set_eventer_user(
+            visitor.user_id, display_name=name, eventer_user_id=created.user_id, token=created.token
         )
         log.info(
-            "signed up: telegram_user=%s eventer_user=%s invited=%s",
+            "eventer user created: telegram_user=%s eventer_user=%s",
             visitor.user_id,
             created.user_id,
-            invite_code is not None,
         )
-        if invite_code is None:  # the owner, here to create an event
-            return Reply(texts.welcome_owner.format(name=name), remove_keyboard=True)
-        return await self._join(visitor, account, invite_code)
+        named = replace(
+            signup, display_name=name, eventer_user_id=created.user_id, token=created.token
+        )
+        if signup.invite_code is None:
+            return await self._without_invite(visitor)
+        return await self._join_first(visitor, named)
 
-    async def _join(self, visitor: Visitor, account: Account, code: str) -> Reply:
-        texts = TEXTS[visitor.lang]
-        if not INVITE_CODE.fullmatch(code):
-            return Reply(texts.bad_invite, remove_keyboard=True)
-        async with self._gateway.connect(account.token) as mcp:
-            outcome = await mcp.call("join_event", {"invite_code": code})
-        if outcome.is_error:  # unknown, expired, or too many wrong codes
-            log.info("join refused: telegram_user=%s", visitor.user_id)
-            return Reply(texts.bad_invite, remove_keyboard=True)
-        title = json.loads(outcome.text)["event"]["title"]
-        name = account.display_name or visitor.telegram_name
-        welcome = texts.joined.format(name=name, title=title)
-        # Saved as a normal turn, so Claude's next answer knows what just happened.
-        turn = user_turn(name=name, today=self._today(), chat="private", text=f"/start {code}")
-        await self._history.add(visitor.chat_id, visitor.user_id, turn, welcome)
+    async def _join_first(self, visitor: Visitor, signup: PendingSignup) -> Reply:
+        """Step 4: join with the sign-up's eventer user; only then is there an account."""
+        if signup.token is None or signup.invite_code is None:  # pragma: no cover - callers check
+            return self._not_open(visitor)
+        outcome, title = await self._attempt_join(signup.token, signup.invite_code)
+        if outcome not in ("joined", "already"):
+            await self._accounts.drop_invite(visitor.user_id)  # wait for a new link
+            log.info("join refused: telegram_user=%s reason=%s", visitor.user_id, outcome)
+            return self._refused(visitor, outcome)
+        account = await self._accounts.finish_signup(visitor.user_id)
+        log.info("signed up and joined: telegram_user=%s", visitor.user_id)
+        return await self._welcome(visitor, account.display_name, title)
+
+    async def _without_invite(self, visitor: Visitor) -> Reply:
+        """Named, no (working) invite: the owner is done; anyone else needs a link."""
+        if not self._is_owner(visitor):
+            return self._not_open(visitor)
+        account = await self._accounts.finish_signup(visitor.user_id)
+        log.info("owner signed up: telegram_user=%s", visitor.user_id)
+        return Reply(
+            TEXTS[visitor.lang].welcome_owner.format(name=account.display_name),
+            remove_keyboard=True,
+        )
+
+    # --- joining ----------------------------------------------------------------------------
+
+    async def _join_more(self, visitor: Visitor, token: str, name: str, code: str) -> Reply:
+        """Someone with an account opened another invite link."""
+        outcome, title = await self._attempt_join(token, code)
+        if outcome == "already":
+            return self._text(visitor, "already_joined", title=title)
+        if outcome != "joined":
+            log.info("join refused: telegram_user=%s reason=%s", visitor.user_id, outcome)
+            return self._refused(visitor, outcome)
         log.info("joined: telegram_user=%s", visitor.user_id)
+        return await self._welcome(visitor, name, title)
+
+    async def _attempt_join(self, token: str, code: str) -> tuple[JoinOutcome, str]:
+        """(what happened, the event's title). Network errors are raised: nothing is lost,
+        the caller can try again."""
+        if not INVITE_CODE.fullmatch(code):
+            return "bad", ""
+        async with self._gateway.connect(token) as mcp:
+            outcome = await mcp.call("join_event", {"invite_code": code})
+        if outcome.is_error:
+            return _refusal(outcome.text), ""
+        result = json.loads(outcome.text)
+        return ("already" if result["already_member"] else "joined"), result["event"]["title"]
+
+    async def _welcome(self, visitor: Visitor, name: str, title: str) -> Reply:
+        welcome = TEXTS[visitor.lang].joined.format(name=name, title=title)
+        # Saved as a normal turn, so Claude's next answer knows what just happened.
+        turn = user_turn(name=name, today=self._today(), chat="private", text=JOIN_TURN_TEXT)
+        await self._history.add(visitor.chat_id, visitor.user_id, turn, welcome)
         return Reply(welcome, remove_keyboard=True)
+
+    # --- small helpers ----------------------------------------------------------------------
+
+    def _is_owner(self, visitor: Visitor) -> bool:
+        return self._owner_id is not None and visitor.user_id == self._owner_id
+
+    def _ask_name(self, visitor: Visitor, key: Literal["ask_name", "ask_name_short"]) -> Reply:
+        text = getattr(TEXTS[visitor.lang], key)
+        return Reply(text, suggest_name=_usable_name(visitor.telegram_name))
+
+    def _not_open(self, visitor: Visitor) -> Reply:
+        return Reply(TEXTS[visitor.lang].not_open.format(user_id=visitor.user_id))
+
+    def _refused(self, visitor: Visitor, outcome: JoinOutcome) -> Reply:
+        texts = TEXTS[visitor.lang]
+        text = {"removed": texts.invite_removed, "too_many": texts.invite_too_many}.get(
+            outcome, texts.bad_invite
+        )
+        return Reply(text, remove_keyboard=True)
+
+    @staticmethod
+    def _text(visitor: Visitor, key: str, **values: str) -> Reply:
+        return Reply(getattr(TEXTS[visitor.lang], key).format(**values))
 
     def _failed(self, step: str, visitor: Visitor, error: Exception) -> Reply:
         log.error(
@@ -254,9 +335,19 @@ class Front:
             where(error),
             visitor.user_id,
         )
-        texts: Texts = TEXTS[visitor.lang]
-        # A failed join can simply be retried: joining twice is harmless ("already in").
-        return Reply(failure_message(error, texts))
+        # Nothing half-done is lost: a sign-up keeps its step, and joining twice is
+        # harmless ("already"), so "try again" is always safe here.
+        return Reply(failure_message(error, TEXTS[visitor.lang]))
+
+
+def _refusal(server_text: str) -> JoinOutcome:
+    """Why eventer-mcp refused a join, from its error text (no error codes in MCP tool
+    errors). A test against the real server pins each message."""
+    if "Too many wrong invite codes" in server_text:
+        return "too_many"
+    if "removed you" in server_text:
+        return "removed"
+    return "bad"  # unknown, expired or used up
 
 
 def _usable_name(text: str) -> str | None:

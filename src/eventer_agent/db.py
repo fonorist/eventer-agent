@@ -8,13 +8,15 @@ EXISTING table needs a migration or a fresh database - decide then.
 What's in here is private (names, messages, encrypted tokens): never log row contents.
 """
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import anyio
 from sqlalchemy import JSON, BigInteger, Column, Engine
 from sqlalchemy.orm import registry
-from sqlmodel import Field, SQLModel, create_engine
+from sqlmodel import Field, Session, SQLModel, create_engine
 
 
 def utcnow() -> datetime:
@@ -40,36 +42,53 @@ class Person(AgentTable, table=True):
 
 
 class Signup(AgentTable, table=True):
-    """Someone who opened the bot (with or without an invite) and still has to give the
-    name the others will see. Kept in the database, not in memory: a free Render service
-    sleeps and restarts, and the person may answer an hour later."""
+    """Someone signing up: opened the bot, hasn't got an account yet. Kept in the
+    database, not in memory: a free Render service sleeps and restarts, and the person may
+    answer an hour later. Steps (front.py): name -> eventer user -> join -> Person."""
 
     telegram_user_id: int = Field(
         sa_column=Column(BigInteger, primary_key=True, autoincrement=False)
     )
-    invite_code: str | None = None  # None: the owner, signing up to create an event
-    # A typed name waiting for "Yes" (the name is set once, so a typed one is confirmed
-    # first: "hi" must not become someone's name by accident).
+    invite_code: str | None = None  # None: the owner, or a refused code (needs a new link)
+    # A typed name waiting for "Yes", and its number: the "Yes" button carries the number,
+    # so a "Yes" under an OLDER question can't confirm a newer name.
     proposed_name: str | None = None
+    proposal: int = 0
+    # Set once the eventer user exists. Kept for the next try if the join is refused or
+    # fails, so retries never pile up eventer users (each with its own wrong-code limit).
+    display_name: str | None = None
+    eventer_user_id: str | None = None
+    token_encrypted: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
 
 
-class Message(AgentTable, table=True):
-    """One side of a chat turn, exactly as Claude got it (history.py). Kept until Jan 31
-    for history and eval material; /forget deletes a person's rows."""
+class Turn(AgentTable, table=True):
+    """One chat turn: the person's message exactly as Claude got it (agent/history.py) and
+    the bot's final text. One row per turn, so turns of two people answered at the same
+    time can't interleave. Kept until Jan 31 for history and eval material; /reset only
+    hides a chat's turns from Claude, /forget deletes a person's rows."""
 
     id: int | None = Field(default=None, primary_key=True)
     chat_id: int = Field(sa_column=Column(BigInteger, index=True, nullable=False))
-    # The person whose turn this is (for the bot's answer: the person it answered), so
-    # /forget can find every row about them.
     telegram_user_id: int = Field(sa_column=Column(BigInteger, index=True, nullable=False))
-    role: str  # "user" | "assistant"
-    content: Any = Field(sa_column=Column(JSON, nullable=False))
+    user_content: Any = Field(sa_column=Column(JSON, nullable=False))  # JSON keeps key order
+    bot_text: str
+    in_history: bool = True  # False after /reset: kept for evals, not shown to Claude
     created_at: datetime = Field(default_factory=utcnow)
+
+
+def database_url(url: str) -> str:
+    """Neon gives `postgresql://...`, which SQLAlchemy would open with psycopg2 (not
+    installed); the bot uses psycopg 3."""
+    for prefix in ("postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url.removeprefix(prefix)
+    return url
 
 
 def make_engine(url: str) -> Engine:
     """An engine for `url`. A local SQLite file gets its folder created."""
+    url = database_url(url)
     if url.startswith("sqlite:///") and url != "sqlite:///:memory:":
         Path(url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
     # pool_pre_ping: Neon closes idle connections; check before use instead of failing.
@@ -79,3 +98,16 @@ def make_engine(url: str) -> Engine:
 def init_db(engine: Engine) -> None:
     """Create missing tables (never changes existing ones)."""
     AgentTable.metadata.create_all(engine)
+
+
+async def run_in_session[T](engine: Engine, work: Callable[[Session], T]) -> T:
+    """`work(session)` in one transaction, in a worker thread: database calls block, and a
+    slow Neon round trip must not stop the bot from answering others."""
+
+    def in_thread() -> T:
+        with Session(engine, expire_on_commit=False) as session:
+            result = work(session)
+            session.commit()
+            return result
+
+    return await anyio.to_thread.run_sync(in_thread)

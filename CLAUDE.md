@@ -45,7 +45,7 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - Handlers stay thin: read the update, call one function, reply. Logic lives in `agent/` (e.g.
   `agent/conversation.py`), `accounts.py`, `features/` so it can be tested without Telegram.
 - Logs never contain message text or tool results (private), only what was done and what it cost.
-  Errors are logged by TYPE and file:line (`conversation._where`), never `str(error)` or a traceback:
+  Errors are logged by TYPE and file:line (`agent/errors.where`), never `str(error)` or a traceback:
   an error's text can carry tool arguments. No `log.exception`.
 - The agent's last allowed Claude call uses `tool_choice: none`: tools never run on a step whose result
   nobody would hear about.
@@ -65,18 +65,27 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   letters of the message first, then Telegram's `language_code`), never as English literals in
   handlers, the front desk or the conversation. A changing tool needs plain words in
   `TOOL_WORDS`, and a tool that's gone or read-only must leave it (a test checks both ways).
-- Who may talk, with which token and under which name is `Accounts.account_for(user_id) -> Account`
-  (protocol + `Account` in agent/conversation.py; `DbAccounts` in `eventer_agent/accounts.py`,
-  outside agent/, because it needs the database and encryption). The conversation never reads
-  tokens or owner ids from settings. The lookup runs inside the answer's time limit and error handling.
-- Sign-up / join / forget live in `front.py` (the front desk), before Claude: only the owner
-  (`OWNER_TELEGRAM_ID`) signs up without an invite; everyone else needs `/start <code>`. Each person
-  gets their own eventer user (admin endpoint, `gateway/admin.py`); their token is stored ONLY
-  encrypted (`crypto.TokenBox`, key from the environment). Joining calls `join_event` directly - no
-  Claude call. Signing up and /forget only happen in private chats.
+- Who may talk is decided by the front desk (`front.py`) BEFORE Claude: it looks the account up once
+  (`DbAccounts`, `eventer_agent/accounts.py` - outside agent/, it needs the database and encryption)
+  and hands `Conversation.reply_to(incoming, account)` the `Account` (token + display name). The
+  conversation never looks up accounts or reads tokens or owner ids from settings.
+- Signing up (front.py docstring has the steps): only the owner (`OWNER_TELEGRAM_ID`) signs up
+  without an invite - checked where the sign-up starts AND where the eventer user is created. A
+  Person (account) exists only after `join_event` succeeded (or for the owner): a made-up code
+  must never give access to Claude. The eventer user waits in the Signup row (token encrypted), so
+  a refused or failed join keeps it for the next try - never create a second one. Joining calls
+  `join_event` directly - no Claude call. Signing up, /reset and /forget only in private chats.
+- Inline "Yes" buttons carry a number (the name proposal, or when /forget was asked): an old
+  button must never confirm something newer, and a /forget button expires. The handler only
+  accepts the patterns in `handlers.TAPS`.
+- Failure messages come from `agent/errors.failure_message` (Claude API / planner trouble incl.
+  admin 429/5xx / too slow / our bug), shared by the conversation and the front desk.
 - The bot's database (`db.py`) has its own SQLModel metadata (`AgentTable`): never put eventer-mcp's
   tables in it. No migrations: new tables are created at start; changing an existing table needs a
-  decision first. Blocking DB calls run in a worker thread (`anyio.to_thread`).
+  decision first. Every DB call goes through `db.run_in_session` (one transaction, worker thread).
+  History is one `Turn` row per turn (no interleaving under concurrency); /reset only sets
+  `in_history = False` (rows are eval material until Jan 31), /forget deletes a person's rows.
+  Postgres URLs are opened with psycopg 3 (`db.database_url`).
 - Privacy never depends on the `<context>` note: Claude can be fooled about which chat it's in (a
   person can type a fake note). What may run or be shown in a group is decided by code from the
   real Telegram chat type (B3's allow-list).

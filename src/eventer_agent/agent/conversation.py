@@ -1,8 +1,8 @@
 """One text message -> the reply. No Telegram here (bot/render.py fits the reply into
 Telegram messages), so everything about a conversation can be tested without Telegram.
 
-Who may talk, with which eventer token and under which name, is `Accounts`' question
-(implemented outside agent/, in eventer_agent/accounts.py).
+Who may talk is decided before this (front.py): the conversation gets the person's
+`Account` (their eventer token and display name) with each message.
 The bot's own messages (errors, "already done") are in the person's language
 (agent/texts.py); Claude's answers are in whatever language they write.
 
@@ -13,38 +13,23 @@ hold tool arguments or results (private).
 """
 
 import logging
-import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
-from pathlib import Path
-from typing import Protocol
 
-import anthropic
 import anyio
-import httpx2
 from anthropic.types import MessageParam
-from mcp import MCPError
 
+from eventer_agent.agent.errors import failure_message, where
 from eventer_agent.agent.history import ChatHistory, History
 from eventer_agent.agent.loop import Agent, AgentReply, Progress
 from eventer_agent.agent.prompts import today_in_israel, user_turn
-from eventer_agent.agent.texts import TEXTS, Lang, Texts, readable
+from eventer_agent.agent.texts import TEXTS, Lang, readable
 
 log = logging.getLogger(__name__)
 
 ANSWER_TIMEOUT_SECONDS = 180  # whole answer: up to 8 Claude calls + tools + a waking server
 
-# Failures of eventer-mcp or the way to it (HTTP, MCP protocol, server asleep, and the
-# MCP transport's own stream errors when a connection drops).
-PLANNER_ERRORS: tuple[type[BaseException], ...] = (
-    httpx2.HTTPError,
-    MCPError,
-    OSError,
-    anyio.BrokenResourceError,
-    anyio.ClosedResourceError,
-    anyio.EndOfStream,
-)
 # Answers that may not say (fully) what was done: cut off, refused, other, or empty.
 COMPLETE_STOPS = ("done", "max_steps")
 
@@ -54,33 +39,15 @@ class Account:
     """What the conversation needs to know about a person who has an account."""
 
     token: str = field(repr=False)  # their eventer-mcp token: a secret
-    # The name the others see in the event (set once at join). None = no stored name yet
-    # (SingleOwner): the Telegram name is used instead.
-    display_name: str | None = None
-
-
-class Accounts(Protocol):
-    async def account_for(self, user_id: int) -> Account | None:
-        """This Telegram user's account, or None if they have none (yet)."""
-        ...
+    display_name: str  # the name the others see in the event (set once at sign-up)
 
 
 @dataclass(frozen=True)
 class Incoming:
     chat_id: int
     user_id: int
-    name: str  # Telegram name; used only when the account has no display name
     text: str
     lang: Lang = "en"  # texts.lang_of: the message's script, else the Telegram app language
-
-
-def where(error: BaseException) -> str:
-    """file:line of the last frames in OUR code (library frames say little), without any
-    values. Falls back to the last frames anywhere."""
-    frames = traceback.extract_tb(error.__traceback__)
-    ours = [frame for frame in frames if "eventer_agent" in Path(frame.filename).parts]
-    shown = (ours or frames)[-3:]
-    return " < ".join(f"{Path(frame.filename).name}:{frame.lineno}" for frame in reversed(shown))
 
 
 def _progress_note(progress: Progress, lang: Lang) -> str | None:
@@ -94,46 +61,29 @@ def _progress_note(progress: Progress, lang: Lang) -> str | None:
     return "\n\n".join(notes) or None
 
 
-def failure_message(error: Exception, texts: Texts) -> str:
-    if isinstance(error, anthropic.APIError):
-        return texts.ai_trouble
-    if isinstance(error, TimeoutError):  # before OSError: TimeoutError is an OSError
-        return texts.too_slow
-    if isinstance(error, PLANNER_ERRORS):
-        return texts.planner_trouble
-    return texts.our_bug
-
-
 class Conversation:
     def __init__(
         self,
         agent: Agent,
-        accounts: Accounts,
         *,
         history: History | None = None,
         answer_timeout: float = ANSWER_TIMEOUT_SECONDS,
         today: Callable[[], date] = today_in_israel,
     ) -> None:
         self._agent = agent
-        self._accounts = accounts
         self.history: History = history or ChatHistory()
         self._answer_timeout = answer_timeout
         self._today = today
 
-    async def reply_to(self, incoming: Incoming) -> str:
+    async def reply_to(self, incoming: Incoming, account: Account) -> str:
         """The reply to send back (bot/render.py splits it for Telegram if needed)."""
         texts = TEXTS[incoming.lang]
         progress = Progress()
         turn: MessageParam | None = None  # the message as Claude gets it (kept in history)
         try:
-            # The account lookup is inside the time limit and the error handling too: it
-            # reads the database and decrypts, and the person must get an answer either way.
             with anyio.fail_after(self._answer_timeout):
-                account = await self._accounts.account_for(incoming.user_id)
-                if account is None:
-                    return texts.not_open.format(user_id=incoming.user_id)
                 turn = user_turn(
-                    name=account.display_name or incoming.name,
+                    name=account.display_name,
                     today=self._today(),
                     chat="private",
                     text=incoming.text,
