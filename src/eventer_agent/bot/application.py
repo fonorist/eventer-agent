@@ -13,6 +13,10 @@ from eventer_agent.front import Front
 
 log = logging.getLogger(__name__)
 
+# Updates handled at the same time. A party is tens of people; this also bounds how many
+# Claude answers run at once.
+CONCURRENT_UPDATES = 32
+
 # A NEW plain-text message in a private chat, not a /command. Edits are ignored: Telegram
 # sends an edited message as a new update, and answering it again could repeat an action
 # ("add 3 wines" twice). Groups are left alone until B3 (with privacy mode ON the bot only
@@ -46,7 +50,16 @@ async def set_menu(app: Application) -> None:
 
 
 def build_application(telegram_token: str, front: Front) -> Application:
-    app = Application.builder().token(telegram_token).post_init(set_menu).build()
+    app = (
+        Application.builder()
+        .token(telegram_token)
+        # Answer several people at once: one answer can take minutes (Claude, a waking
+        # eventer-mcp), and guests signing up must not wait behind it. The front desk keeps
+        # each chat in order with a lock of its own.
+        .concurrent_updates(CONCURRENT_UPDATES)
+        .post_init(set_menu)
+        .build()
+    )
     app.bot_data[handlers.FRONT] = front
     app.add_handler(CommandHandler("start", handlers.start, filters=PRIVATE))
     app.add_handler(CommandHandler("help", handlers.help_command))

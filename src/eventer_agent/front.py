@@ -116,10 +116,50 @@ class Front:
         self._timeout = timeout
         self._today = today
         self._now = now
+        # One lock per chat that ever wrote (a party's worth: tens, not thousands).
+        self._chat_locks: dict[int, anyio.Lock] = {}
 
     # --- entry points (bot/handlers.py) ---------------------------------------------------
+    # Telegram updates are handled concurrently (bot/application.py), but never two at once
+    # for the same chat: the sign-up steps read, change and write their row without row
+    # locks (a "Yes" number, the eventer user, the account), and a conversation reads the
+    # history it will add to. A private chat's id is the person's id, so one lock per chat
+    # covers both. Different chats don't wait for each other.
+
+    def _serial(self, chat_id: int) -> anyio.Lock:
+        lock = self._chat_locks.get(chat_id)
+        if lock is None:
+            lock = self._chat_locks[chat_id] = anyio.Lock()
+        return lock
 
     async def on_start(self, visitor: Visitor, payload: str | None) -> Reply:
+        async with self._serial(visitor.chat_id):
+            return await self._on_start(visitor, payload)
+
+    async def on_text(self, visitor: Visitor, text: str) -> Reply:
+        async with self._serial(visitor.chat_id):
+            return await self._on_text(visitor, text)
+
+    async def on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
+        async with self._serial(visitor.chat_id):
+            return await self._on_name_confirmed(visitor, proposal)
+
+    async def on_name_change(self, visitor: Visitor) -> Reply:
+        async with self._serial(visitor.chat_id):
+            return await self._on_name_change(visitor)
+
+    async def on_forget_confirmed(self, visitor: Visitor, asked_at: int) -> Reply:
+        async with self._serial(visitor.chat_id):
+            return await self._on_forget_confirmed(visitor, asked_at)
+
+    async def reset(self, chat_id: int) -> None:
+        """/reset: Claude starts this chat over (the account stays)."""
+        async with self._serial(chat_id):
+            await self._reset(chat_id)
+
+    # --- what each entry point does (always under its chat's lock) --------------------------
+
+    async def _on_start(self, visitor: Visitor, payload: str | None) -> Reply:
         signing_up = replace(visitor, lang=visitor.app_lang)
         try:
             with anyio.fail_after(self._timeout):
@@ -135,7 +175,7 @@ class Front:
         except Exception as error:
             return self._failed("start", visitor, error)
 
-    async def on_text(self, visitor: Visitor, text: str) -> Reply:
+    async def _on_text(self, visitor: Visitor, text: str) -> Reply:
         signing_up = replace(visitor, lang=visitor.app_lang)
         try:
             with anyio.fail_after(self._timeout):
@@ -167,7 +207,7 @@ class Front:
         )
         return Reply(await self._conversation.reply_to(incoming, account))
 
-    async def on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
+    async def _on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
         """The "Yes" tap under "The others will see you as ..." number `proposal`."""
         signing_up = replace(visitor, lang=visitor.app_lang)
         try:
@@ -187,7 +227,7 @@ class Front:
         except Exception as error:
             return self._failed("name", visitor, error)
 
-    async def on_name_change(self, visitor: Visitor) -> Reply:
+    async def _on_name_change(self, visitor: Visitor) -> Reply:
         """The "Change" tap: ask for the name again (any older "Yes" stops working)."""
         signing_up = replace(visitor, lang=visitor.app_lang)
         try:
@@ -200,14 +240,13 @@ class Front:
             return self._failed("name", visitor, error)
         return self._ask_name(signing_up, "ask_name_short")
 
-    async def reset(self, chat_id: int) -> None:
-        """/reset: Claude starts this chat over (the account stays)."""
+    async def _reset(self, chat_id: int) -> None:
         await self._history.forget_chat(chat_id)
 
     def on_forget(self, visitor: Visitor) -> Reply:
         return Reply(TEXTS[visitor.lang].forget_ask, confirm_forget=int(self._now()))
 
-    async def on_forget_confirmed(self, visitor: Visitor, asked_at: int) -> Reply:
+    async def _on_forget_confirmed(self, visitor: Visitor, asked_at: int) -> Reply:
         if self._now() - asked_at > FORGET_BUTTON_SECONDS:
             return self._text(visitor, "forget_expired")
         try:

@@ -75,6 +75,9 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   must never give access to Claude. The eventer user waits in the Signup row (token encrypted), so
   a refused or failed join keeps it for the next try - never create a second one. Joining calls
   `join_event` directly - no Claude call. Signing up, /reset and /forget only in private chats.
+- Updates run concurrently (`concurrent_updates`), so every `Front` entry point runs under its
+  chat's lock (`Front._serial`): one chat's messages and taps never overlap, different chats do. A
+  new entry point must take the lock too; never take it inside another one (it isn't re-entrant).
 - Inline "Yes" buttons carry a number (the name proposal, or when /forget was asked): an old
   button must never confirm something newer, and a /forget button expires. The handler only
   accepts the patterns in `handlers.TAPS`.
