@@ -312,18 +312,18 @@ async def test_the_messages_are_in_the_persons_language(
 async def test_a_name_in_latin_letters_doesnt_switch_the_language(
     desk: Desk, gateway: McpGateway, new_user: NewUser
 ) -> None:
-    """Found in the Telegram check: Liza (app in Russian) typed "Liza" and got the welcome
+    """Found in the Telegram check: Nina (app in Russian) typed "Nina" and got the welcome
     in English. A name is no sign of the language its owner reads."""
     # Arrange
     _, code = await _party_with_invite(gateway, await new_user("George"))
-    await desk.front.on_start(_visitor(DANA, "Liza", lang="ru"), code)
-    liza = Visitor(chat_id=DANA, user_id=DANA, telegram_name="Liza", lang="en", app_lang="ru")
+    await desk.front.on_start(_visitor(DANA, "Nina", lang="ru"), code)
+    liza = Visitor(chat_id=DANA, user_id=DANA, telegram_name="Nina", lang="en", app_lang="ru")
 
     # Act
-    reply = await desk.front.on_text(liza, "Liza")
+    reply = await desk.front.on_text(liza, "Nina")
 
     # Assert
-    assert reply.text == RU.joined.format(name="Liza", title="New Year party")
+    assert reply.text == RU.joined.format(name="Nina", title="New Year party")
 
 
 # --- review bug 1: a made-up code gives no account -----------------------------------------
@@ -938,7 +938,7 @@ async def test_someone_with_an_account_opening_a_junk_link_is_told_it_didnt_work
 async def test_a_typed_invite_code_works_like_the_link(
     desk: Desk, gateway: McpGateway, new_user: NewUser, message: str
 ) -> None:
-    """Found in the Telegram check: Slava typed the code Claude gave and was refused."""
+    """Found in the Telegram check: a guest typed the code Claude gave and was refused."""
     # Arrange
     host = await new_user("Host")
     event_id, code = await _party_with_invite(gateway, host)
@@ -1013,7 +1013,10 @@ async def test_a_typed_code_after_a_refused_one_joins_with_the_kept_eventer_user
     [
         ("Y2SX25KC", "Y2SX25KC"),
         ("Y2SX-25KC", "Y2SX25KC"),  # eventer-mcp accepts these forms too
-        ("code: Y2SX 25KC", "Y2SX25KC"),
+        (" Y2SX 25KC ", "Y2SX25KC"),  # the spaced form only as the whole message
+        ("code: Y2SX 25KC", None),
+        ("BEST DAYS ahead", None),  # two capital words aren't a code
+        ("code: Y2SX-25KC", "Y2SX25KC"),
         ("Y2SX--25KC", None),
         ("Код приглашения: 5555VC2P!", "5555VC2P"),
         ("BIRTHDAY", None),  # a capitalised word: has an I (not in the code alphabet)

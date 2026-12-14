@@ -54,11 +54,13 @@ FORGET_BUTTON_SECONDS = 10 * 60  # a "Yes, delete" button older than this does n
 INVITE_CODE = re.compile(r"[A-Za-z0-9]{4,32}")
 # An invite code inside a message: 8 characters from eventer-mcp's alphabet (capitals and
 # digits without I, O, 0, 1 - so most capitalised words don't match), as printed by the
-# bot; "Y2SX-25KC" and "Y2SX 25KC" too. Lowercase isn't accepted: too many ordinary words
-# would count ("whatever"), and the prompt tells people to type it exactly as shown.
-TYPED_CODE = re.compile(
-    r"(?<![A-Za-z0-9-])([A-HJ-NP-Z2-9]{4})[- ]?([A-HJ-NP-Z2-9]{4})(?![A-Za-z0-9-])"
-)
+# bot; "Y2SX-25KC" too, anywhere in a message. "Y2SX 25KC" (with a space) only as the whole
+# message: inside a sentence two capital words would count ("BEST DAYS ahead"). Lowercase
+# isn't accepted: too many ordinary words would count ("whatever"), and the prompt tells
+# people to type it exactly as shown.
+_HALF = "[A-HJ-NP-Z2-9]{4}"
+TYPED_CODE = re.compile(rf"(?<![A-Za-z0-9-])({_HALF})-?({_HALF})(?![A-Za-z0-9-])")
+SPACED_CODE = re.compile(rf"({_HALF}) ({_HALF})")
 # What the history shows for a join: neutral, so the code isn't repeated to Claude forever.
 JOIN_TURN_TEXT = "/start (opened an invite link)"
 
@@ -87,7 +89,7 @@ class Visitor:
     telegram_name: str
     lang: Lang  # texts.lang_of: the message's letters first, then the Telegram app language
     # The Telegram app language alone. Used while signing up: the message then is a NAME,
-    # and "Liza" in Latin letters says nothing about the language Liza reads.
+    # and "Nina" in Latin letters says nothing about the language Nina reads.
     app_lang: Lang = "en"
 
 
@@ -399,7 +401,7 @@ def _needs_an_invite(signup: PendingSignup | None) -> bool:
 
 def invite_code_in(text: str) -> str | None:
     """The invite code in a message ("Y2SX25KC", "Код приглашения: Y2SX25KC"), if any."""
-    match = TYPED_CODE.search(text)
+    match = SPACED_CODE.fullmatch(text.strip()) or TYPED_CODE.search(text)
     return match.group(1) + match.group(2) if match else None
 
 
