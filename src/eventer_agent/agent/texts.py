@@ -74,6 +74,10 @@ class Texts:
     forget_button: str
     forget_expired: str  # an old "Yes, delete" button
     forgotten: str
+    # The command menu (Telegram's "Menu" button), set at startup
+    cmd_help: str
+    cmd_reset: str
+    cmd_forget: str
 
 
 EN = Texts(
@@ -154,6 +158,9 @@ EN = Texts(
     forget_button="Yes, delete",
     forget_expired="That question is too old. Send /forget again if you still want it.",
     forgotten="Done - I've deleted your messages and your account here.",
+    cmd_help="What I can do",
+    cmd_reset="Forget our recent conversation",
+    cmd_forget="Delete your messages and account here",
 )
 
 HE = Texts(
@@ -222,6 +229,9 @@ HE = Texts(
     forget_button="כן, למחוק",
     forget_expired="השאלה הזו ישנה מדי. שלחו ‎/forget שוב אם עדיין רוצים.",
     forgotten="בוצע - מחקתי את ההודעות שלך ואת החשבון שלך כאן.",
+    cmd_help="מה אני יודע לעשות",
+    cmd_reset="לשכוח את השיחה האחרונה שלנו",
+    cmd_forget="למחוק את ההודעות והחשבון שלך כאן",
 )
 
 RU = Texts(
@@ -305,6 +315,9 @@ RU = Texts(
     forget_button="Да, удалить",
     forget_expired="Этот вопрос уже устарел. Отправь /forget ещё раз, если всё ещё хочешь.",
     forgotten="Готово - я удалил твои сообщения и аккаунт здесь.",
+    cmd_help="Что я умею",
+    cmd_reset="Забыть наш недавний разговор",
+    cmd_forget="Удалить твои сообщения и аккаунт здесь",
 )
 
 TEXTS: dict[Lang, Texts] = {"en": EN, "he": HE, "ru": RU}

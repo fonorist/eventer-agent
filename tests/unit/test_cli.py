@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, inspect
+from telegram.error import InvalidToken, NetworkError
 
 from eventer_agent import cli
 from eventer_agent.config import Settings, load_settings
@@ -75,8 +76,17 @@ def test_run_sets_logging_then_polls(
             calls.append("run_polling")
 
     monkeypatch.setattr(cli, "setup_logging", lambda settings: calls.append("logging"))
+
+    async def username(token: str) -> str:
+        calls.append("get_me")
+        return "fonorist_eventer_bot"
+
+    built: list[str | None] = []
+    monkeypatch.setattr(cli, "bot_username", username)
     monkeypatch.setattr(cli, "build_application", lambda token, front: FakeApp())
-    monkeypatch.setattr(cli, "build_front", lambda settings: "front")
+    monkeypatch.setattr(
+        cli, "build_front", lambda settings, bot_username: built.append(bot_username)
+    )
     settings = load_settings({**ENV, "OWNER_TELEGRAM_ID": owner})
 
     # Act
@@ -84,7 +94,7 @@ def test_run_sets_logging_then_polls(
         cli.run(settings)
 
     # Assert - without an owner, a warning says how to find your id
-    assert calls == ["logging", "run_polling"]
+    assert (calls, built) == (["logging", "get_me", "run_polling"], ["fonorist_eventer_bot"])
     assert ("OWNER_TELEGRAM_ID is not set" in caplog.text) is (owner == "")
 
 
@@ -104,3 +114,85 @@ def test_request_logs_that_could_contain_the_token_are_silenced() -> None:
         "httpx2": logging.WARNING,
         "httpcore2": logging.WARNING,
     }
+
+
+@pytest.mark.anyio
+async def test_the_bot_username_comes_from_telegram(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange - a Bot that answers getMe without the network
+    class FakeBot:
+        username = "fonorist_eventer_bot"
+
+        def __init__(self, token: str) -> None:
+            self.token = token
+
+        async def __aenter__(self) -> "FakeBot":
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(cli, "Bot", FakeBot)
+
+    # Act
+    name = await cli.bot_username("123456:secret-token-value")
+
+    # Assert
+    assert name == "fonorist_eventer_bot"
+
+
+def _fake_bot(error: Exception) -> type:
+    class FailingBot:
+        def __init__(self, token: str) -> None:
+            pass
+
+        async def __aenter__(self) -> "FailingBot":
+            raise error
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+    return FailingBot
+
+
+@pytest.mark.anyio
+async def test_a_network_failure_on_get_me_still_starts_without_links(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Arrange
+    monkeypatch.setattr(cli, "Bot", _fake_bot(NetworkError("down")))
+
+    # Act
+    name = await cli.bot_username("123456:secret-token-value")
+
+    # Assert
+    assert (name, "bot username unknown" in caplog.text) == (None, True)
+
+
+def test_a_rejected_token_exits_2_without_printing_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """python-telegram-bot puts the token in InvalidToken's text: never print it."""
+    # Arrange
+    token = ENV["TELEGRAM_BOT_TOKEN"]
+
+    def rejected(settings: Settings) -> None:
+        raise InvalidToken(f"The token `{token}` was rejected by the server.")
+
+    monkeypatch.setattr(cli, "run", rejected)
+
+    # Act
+    code = cli.main(["run"], env=ENV)
+
+    # Assert
+    err = capsys.readouterr().err
+    assert (code, "TELEGRAM_BOT_TOKEN was rejected" in err, token in err) == (2, True, False)
+
+
+@pytest.mark.anyio
+async def test_a_rejected_token_on_get_me_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    monkeypatch.setattr(cli, "Bot", _fake_bot(InvalidToken("rejected")))
+
+    # Act + Assert - main turns it into the fixed message
+    with pytest.raises(InvalidToken):
+        await cli.bot_username("123456:secret-token-value")

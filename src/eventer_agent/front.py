@@ -13,6 +13,8 @@ an hour loses nothing):
        pile up eventer users). Failed (server asleep): the next message tries again.
     The owner (OWNER_TELEGRAM_ID) skips step 4: the owner signs up to create the event.
 
+A code typed or pasted into the chat (instead of opening the link) counts as step 1 too.
+
 Then: /start <code> with an account joins that event at once; text goes to the
 conversation (Claude); /forget asks, then deletes the account and their messages.
 
@@ -50,6 +52,15 @@ FORGET_BUTTON_SECONDS = 10 * 60  # a "Yes, delete" button older than this does n
 # eventer-mcp invite codes are 8 letters/digits; Telegram's /start payload allows
 # A-Z a-z 0-9 _ - up to 64. Anything else isn't a code of ours.
 INVITE_CODE = re.compile(r"[A-Za-z0-9]{4,32}")
+# An invite code inside a message: 8 characters from eventer-mcp's alphabet (capitals and
+# digits without I, O, 0, 1 - so most capitalised words don't match), as printed by the
+# bot; "Y2SX-25KC" too, anywhere in a message. "Y2SX 25KC" (with a space) only as the whole
+# message: inside a sentence two capital words would count ("BEST DAYS ahead"). Lowercase
+# isn't accepted: too many ordinary words would count ("whatever"), and the prompt tells
+# people to type it exactly as shown.
+_HALF = "[A-HJ-NP-Z2-9]{4}"
+TYPED_CODE = re.compile(rf"(?<![A-Za-z0-9-])({_HALF})-?({_HALF})(?![A-Za-z0-9-])")
+SPACED_CODE = re.compile(rf"({_HALF}) ({_HALF})")
 # What the history shows for a join: neutral, so the code isn't repeated to Claude forever.
 JOIN_TURN_TEXT = "/start (opened an invite link)"
 
@@ -78,7 +89,7 @@ class Visitor:
     telegram_name: str
     lang: Lang  # texts.lang_of: the message's letters first, then the Telegram app language
     # The Telegram app language alone. Used while signing up: the message then is a NAME,
-    # and "Liza" in Latin letters says nothing about the language Liza reads.
+    # and "Nina" in Latin letters says nothing about the language Nina reads.
     app_lang: Lang = "en"
 
 
@@ -120,19 +131,7 @@ class Front:
                         visitor, account.token, account.display_name, payload
                     )
                 signup = await self._accounts.signup_of(visitor.user_id)
-                if signup is not None and signup.has_eventer_user:  # named, not joined yet
-                    if payload is not None:
-                        await self._accounts.start_signup(visitor.user_id, payload)
-                        return await self._join_first(
-                            signing_up, replace(signup, invite_code=payload)
-                        )
-                    return await self._without_invite(signing_up)
-                if payload is None and not self._is_owner(visitor):
-                    return self._not_open(visitor)
-                if payload is not None and not INVITE_CODE.fullmatch(payload):
-                    return self._refused(signing_up, "bad")  # nothing created for junk
-                await self._accounts.start_signup(visitor.user_id, payload)
-                return self._ask_name(signing_up, "ask_name")
+                return await self._start(signing_up, signup, payload)
         except Exception as error:
             return self._failed("start", visitor, error)
 
@@ -143,6 +142,13 @@ class Front:
                 account = await self._accounts.account_for(visitor.user_id)
                 if account is None:
                     signup = await self._accounts.signup_of(visitor.user_id)
+                    # A code typed or pasted instead of opening the link - looked for only
+                    # when there's no working invite yet. While a name is asked for, the
+                    # text is the name: MARGARET looks like a code and must not replace a
+                    # good invite.
+                    code = invite_code_in(text) if _needs_an_invite(signup) else None
+                    if code is not None:
+                        return await self._start(signing_up, signup, code)
                     if signup is None:
                         if not self._is_owner(visitor):
                             return self._not_open(visitor)
@@ -214,6 +220,22 @@ class Front:
         return Reply(TEXTS[visitor.lang].forgotten, remove_keyboard=True)
 
     # --- sign-up steps ----------------------------------------------------------------------
+
+    async def _start(
+        self, visitor: Visitor, signup: PendingSignup | None, payload: str | None
+    ) -> Reply:
+        """Step 1 for someone without an account: /start, /start <code>, or a code typed."""
+        if signup is not None and signup.has_eventer_user:  # named, not joined yet
+            if payload is not None:
+                await self._accounts.start_signup(visitor.user_id, payload)
+                return await self._join_first(visitor, replace(signup, invite_code=payload))
+            return await self._without_invite(visitor)
+        if payload is None and not self._is_owner(visitor):
+            return self._not_open(visitor)
+        if payload is not None and not INVITE_CODE.fullmatch(payload):
+            return self._refused(visitor, "bad")  # nothing created for junk
+        await self._accounts.start_signup(visitor.user_id, payload)
+        return self._ask_name(visitor, "ask_name")
 
     async def _take_name(self, visitor: Visitor, text: str, signup: PendingSignup) -> Reply:
         suggestion = _usable_name(visitor.telegram_name)
@@ -370,6 +392,17 @@ def _refusal(server_text: str) -> JoinOutcome:
         if marker in server_text:
             return outcome
     return "trouble"
+
+
+def _needs_an_invite(signup: PendingSignup | None) -> bool:
+    """Not signing up yet, or named and waiting for a working invite (the last was refused)."""
+    return signup is None or (signup.has_eventer_user and signup.invite_code is None)
+
+
+def invite_code_in(text: str) -> str | None:
+    """The invite code in a message ("Y2SX25KC", "Код приглашения: Y2SX25KC"), if any."""
+    match = SPACED_CODE.fullmatch(text.strip()) or TYPED_CODE.search(text)
+    return match.group(1) + match.group(2) if match else None
 
 
 def _usable_name(text: str) -> str | None:

@@ -16,7 +16,7 @@ from starlette.applications import Starlette
 
 from eventer_agent.agent.conversation import Account, Conversation, Incoming
 from eventer_agent.agent.loop import Agent, Progress, read_only_names
-from eventer_agent.agent.prompts import SYSTEM_PROMPT, user_turn
+from eventer_agent.agent.prompts import SYSTEM_PROMPT, system_prompt, user_turn
 from eventer_agent.agent.texts import EN, TOOL_WORDS
 from eventer_agent.gateway.mcp_client import McpGateway
 from tests.fakes import (
@@ -505,7 +505,7 @@ async def test_two_people_send_the_same_tools_and_system_prompt(
     # Arrange
     george, zeruya = await new_user("George"), await new_user("Zeruya")
     claude = ScriptedClaude([says("Hi George!"), says("Hi Zeruya!")])
-    agent = _agent(claude, gateway)
+    agent = _agent(claude, gateway, bot_username="fonorist_eventer_bot")  # as in production
 
     # Act
     for token, name in ((george, "George"), (zeruya, "Zeruya")):
@@ -542,3 +542,22 @@ async def test_the_next_message_repeats_the_earlier_ones_byte_for_byte(
             {"role": "assistant", "content": "Hi George!"},
             _turn("and now?"),
         ]
+
+
+async def test_claude_gets_the_bots_invite_link_format(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange
+    george = await new_user("George")
+    claude = ScriptedClaude([says("Hi!")])
+    agent = Agent(claude, gateway, model="claude-test", bot_username="fonorist_eventer_bot")
+
+    # Act
+    await agent.answer(token=george, history=[], turn=_turn(), progress=Progress())
+
+    # Assert - and it stays one cached block
+    [block] = claude.requests[0]["system"]
+    assert (block["text"], block["cache_control"]) == (
+        system_prompt("fonorist_eventer_bot"),
+        {"type": "ephemeral"},
+    )

@@ -1,13 +1,16 @@
 """Which update goes to which handler (bot/application.py). No network: nothing is started."""
 
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from telegram import Chat, Message, MessageEntity, Update, User
+from telegram.error import NetworkError
 from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler
 
+from eventer_agent.agent.texts import HE
 from eventer_agent.bot import handlers
-from eventer_agent.bot.application import PRIVATE_TEXT, build_application
+from eventer_agent.bot.application import PRIVATE_TEXT, build_application, menu_commands, set_menu
 from eventer_agent.front import Front
 
 FRONT = cast(Front, object())  # only stored, never used here
@@ -116,3 +119,46 @@ def test_an_edited_message_is_not_answered_again() -> None:
 
     # Assert
     assert matches is False
+
+
+class FakeBot:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.menus: list[tuple[str | None, list[str]]] = []
+
+    async def set_my_commands(self, commands: Any, language_code: str | None = None) -> None:
+        if self.fail:
+            raise NetworkError("down")
+        self.menus.append((language_code, [command.command for command in commands]))
+
+
+@pytest.mark.anyio
+async def test_the_command_menu_is_set_in_each_language() -> None:
+    # Arrange
+    bot = FakeBot()
+
+    # Act
+    await set_menu(cast(Any, SimpleNamespace(bot=bot)))
+
+    # Assert - English for every other language
+    commands = ["help", "reset", "forget"]
+    assert bot.menus == [(None, commands), ("he", commands), ("ru", commands)]
+
+
+@pytest.mark.anyio
+async def test_a_failed_menu_never_stops_the_bot(caplog: pytest.LogCaptureFixture) -> None:
+    # Act + Assert - no exception, a warning
+    await set_menu(cast(Any, SimpleNamespace(bot=FakeBot(fail=True))))
+    assert "command menu not set: error=NetworkError" in caplog.text
+
+
+def test_the_menu_texts_are_in_the_persons_language() -> None:
+    assert [command.description for command in menu_commands("he")] == [
+        HE.cmd_help,
+        HE.cmd_reset,
+        HE.cmd_forget,
+    ]
+
+
+def test_the_menu_is_set_when_the_bot_starts() -> None:
+    assert build_application("123456:test-token", FRONT).post_init is set_menu

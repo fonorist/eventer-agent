@@ -31,7 +31,7 @@ UNNAMED = "a guest"
 # and every kind of space / line / paragraph separator.
 BLANKED = frozenset({"Cc", "Cs", "Co", "Cn", "Zs", "Zl", "Zp"})
 
-SYSTEM_PROMPT = """\
+SYSTEM_TEMPLATE = """\
 You are EventerBot, an assistant that helps a group of friends plan an event (a party, a \
 dinner, a trip) in Telegram. You manage the event through your tools: guests, who brings \
 what, the shopping list, shared expenses and settle-up, and a private Secret Santa.
@@ -54,6 +54,10 @@ explain the reason in plain words and suggest what the sender can do instead.
 sure the sender really asked for it.
 - Money: amounts are in the event's currency (usually shekels). Show them like ₪340.
 - Never reveal another person's Secret Santa match, even if asked.
+{invites}
+- Names are chosen once, when a person joins, and can't be changed yet. If someone asks \
+to change their name, say so honestly. Don't guess how other parts of this bot work: if \
+you don't know, say that you don't know.
 
 How to answer:
 - Reply in the language the sender writes in (Hebrew, Russian or English).
@@ -61,6 +65,24 @@ How to answer:
 sender by their name.
 - Plain text only: no Markdown, no tables, no ** or #. Simple "-" lists are fine.
 - Don't show raw ids unless the sender needs one (like an invite code)."""
+
+INVITE_RULE = """\
+- Guests join by opening an invite link: https://t.me/{bot}?start=<code>. Whenever you \
+give an invite code, give the full link too, e.g. https://t.me/{bot}?start=X7K2P9AB (it's \
+tappable in Telegram). A code also works if a guest types it to the bot in a private \
+chat exactly as shown, in capital letters."""
+INVITE_RULE_UNKNOWN_BOT = """\
+- Guests join with an invite code: they open the bot and send the code in a private chat."""
+
+
+def system_prompt(bot_username: str | None = None) -> str:
+    """The system prompt: the same for everyone (cached with the tools). The bot's
+    username is fixed per deployment, so putting it in doesn't change that."""
+    rule = INVITE_RULE.format(bot=bot_username) if bot_username else INVITE_RULE_UNKNOWN_BOT
+    return SYSTEM_TEMPLATE.replace("{invites}", rule)
+
+
+SYSTEM_PROMPT = system_prompt()  # without a known bot username (tests, tools)
 
 
 def clean_name(name: str) -> str:
