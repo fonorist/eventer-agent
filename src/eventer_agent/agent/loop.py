@@ -30,7 +30,7 @@ from anthropic.types import (
 )
 from mcp.types import Tool
 
-from eventer_agent.agent.prompts import SYSTEM_PROMPT
+from eventer_agent.agent.prompts import system_prompt
 from eventer_agent.agent.tools import to_claude_tools
 from eventer_agent.gateway.mcp_client import McpGateway
 
@@ -38,15 +38,12 @@ MAX_STEPS = 8  # Claude calls per message; a normal request needs 2-4
 MAX_TOKENS = 1024  # per Claude call; answers are a few chat lines
 
 # Prompt caching. A request is cached as a prefix: tools, then system, then messages.
-# - The breakpoint at the end of the system prompt caches tools + system, which are the
-#   same for everyone: one entry serves every person and every chat. (A cache entry only
-#   exists where a breakpoint wrote one; without this one, each person's first message
-#   would pay for the whole tool list again.)
+# - The breakpoint at the end of the system prompt (`Agent._system`) caches tools + system,
+#   which are the same for everyone: one entry serves every person and every chat. (A
+#   cache entry only exists where a breakpoint wrote one; without this one, each person's
+#   first message would pay for the whole tool list again.)
 # - The top-level `cache_control` (automatic caching) puts a second breakpoint at the end
 #   of the messages, so the next step of the same answer reuses the conversation so far.
-SYSTEM: list[TextBlockParam] = [
-    {"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}
-]
 
 Stop = Literal["done", "max_steps", "max_tokens", "refusal", "other"]
 
@@ -108,6 +105,7 @@ class Agent:
         model: str,
         max_steps: int = MAX_STEPS,
         max_tokens: int = MAX_TOKENS,
+        bot_username: str | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -116,6 +114,13 @@ class Agent:
         self._model = model
         self._max_steps = max_steps
         self._max_tokens = max_tokens
+        self._system: list[TextBlockParam] = [
+            {
+                "type": "text",
+                "text": system_prompt(bot_username),
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
 
     async def answer(
         self,
@@ -142,10 +147,10 @@ class Agent:
                 response = await self._api.create(
                     model=self._model,
                     max_tokens=self._max_tokens,
-                    system=SYSTEM,
+                    system=self._system,
                     tools=tools,
                     messages=messages,
-                    # Automatic caching of the messages (see SYSTEM above).
+                    # Automatic caching of the messages (see the note at the top).
                     cache_control={"type": "ephemeral"},
                     **extra,
                 )

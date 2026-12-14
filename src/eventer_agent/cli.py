@@ -5,6 +5,7 @@ needed). Production switches to a webhook in B5.
 """
 
 import argparse
+import asyncio
 import logging
 import os
 import sys
@@ -12,6 +13,8 @@ from collections.abc import Mapping, Sequence
 from typing import cast
 
 import anthropic
+from telegram import Bot
+from telegram.error import InvalidToken, TelegramError
 
 from eventer_agent import __version__
 from eventer_agent.accounts import DbAccounts
@@ -42,7 +45,29 @@ def setup_logging(settings: Settings) -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
-def build_front(settings: Settings) -> Front:
+TOKEN_REJECTED = (
+    "TELEGRAM_BOT_TOKEN was rejected by Telegram. Check it with @BotFather "
+    "(/mybots -> API Token), put it in .env and start again."
+)
+
+
+async def bot_username(telegram_token: str) -> str | None:
+    """The bot's @username (Telegram getMe), for invite links t.me/<username>?start=<code>.
+    A rejected token is raised (the bot can't run); a network failure gives None - the bot
+    still starts, and Claude then tells guests to send the code instead of a link."""
+    try:
+        async with Bot(telegram_token) as bot:
+            return bot.username
+    except InvalidToken:
+        raise
+    except TelegramError as error:  # never str(error): it can carry the token
+        logging.getLogger(__name__).warning(
+            "bot username unknown (invite links without t.me): error=%s", type(error).__name__
+        )
+        return None
+
+
+def build_front(settings: Settings, *, bot_username: str | None = None) -> Front:
     """Everything the bot needs, wired together. Creates missing database tables."""
     engine = make_engine(settings.database_url)
     init_db(engine)
@@ -52,14 +77,14 @@ def build_front(settings: Settings) -> Front:
     return Front(
         accounts=accounts,
         history=history,
-        conversation=Conversation(_agent(settings, gateway), history=history),
+        conversation=Conversation(_agent(settings, gateway, bot_username), history=history),
         admin=AdminClient(settings.eventer_mcp_url, settings.eventer_admin_key),
         gateway=gateway,
         owner_id=settings.owner_telegram_id,
     )
 
 
-def _agent(settings: Settings, gateway: McpGateway) -> Agent:
+def _agent(settings: Settings, gateway: McpGateway, bot_username: str | None) -> Agent:
     # The SDK's default timeout is 10 minutes per request; one answer makes up to 8 calls.
     client = anthropic.AsyncAnthropic(
         api_key=settings.anthropic_api_key,
@@ -72,6 +97,7 @@ def _agent(settings: Settings, gateway: McpGateway) -> Agent:
         cast(MessagesApi, client.messages),
         gateway,
         model=settings.model,
+        bot_username=bot_username,
     )
 
 
@@ -91,7 +117,9 @@ def run(settings: Settings) -> None:
             "nobody can create an event. Write to the bot - it tells you your id - then put "
             "it in .env and restart."
         )
-    build_application(settings.telegram_bot_token, build_front(settings)).run_polling()
+    username = asyncio.run(bot_username(settings.telegram_bot_token))
+    front = build_front(settings, bot_username=username)
+    build_application(settings.telegram_bot_token, front).run_polling()
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
@@ -106,7 +134,12 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     except ConfigError as error:
         print(f"eventer-agent: {error}", file=sys.stderr)
         return 2
-    run(settings)
+    try:
+        run(settings)
+    except InvalidToken:
+        # Never print the exception: python-telegram-bot puts the token in its text.
+        print(f"eventer-agent: {TOKEN_REJECTED}", file=sys.stderr)
+        return 2
     return 0
 
 

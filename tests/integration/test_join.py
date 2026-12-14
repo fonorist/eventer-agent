@@ -39,6 +39,7 @@ from eventer_agent.front import (
     Reply,
     Visitor,
     _refusal,
+    invite_code_in,
 )
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
@@ -924,3 +925,127 @@ async def test_someone_with_an_account_opening_a_junk_link_is_told_it_didnt_work
 
     # Assert
     assert reply == Reply(EN.bad_invite, remove_keyboard=True)
+
+
+# --- B2b: an invite code typed into the chat -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["{code}", "Код приглашения: {code}", "my code is {code} thanks"],
+    ids=["alone", "russian_sentence", "english_sentence"],
+)
+async def test_a_typed_invite_code_works_like_the_link(
+    desk: Desk, gateway: McpGateway, new_user: NewUser, message: str
+) -> None:
+    """Found in the Telegram check: Slava typed the code Claude gave and was refused."""
+    # Arrange
+    host = await new_user("Host")
+    event_id, code = await _party_with_invite(gateway, host)
+
+    # Act
+    asked = await desk.front.on_text(_visitor(DANA, lang="ru"), message.format(code=code))
+    joined = await desk.front.on_text(_visitor(DANA, lang="ru"), "Dana")
+
+    # Assert
+    with check:
+        assert asked == Reply(RU.ask_name, suggest_name="Dana")
+    with check:
+        assert joined.text == RU.joined.format(name="Dana", title="New Year party")
+    with check:
+        assert "Dana" in await _guests(gateway, host, event_id)
+
+
+@pytest.mark.parametrize("name", ["MARGARET", "ALEXANDR"])
+async def test_an_all_caps_name_is_a_name_and_keeps_the_invite(
+    desk: Desk, gateway: McpGateway, new_user: NewUser, name: str
+) -> None:
+    """Review finding: while a name is asked for, an all-caps name looks like a code; it
+    once replaced the guest's working invite, so the join then failed."""
+    # Arrange - a real link opened
+    host = await new_user("Host")
+    event_id, code = await _party_with_invite(gateway, host)
+    await desk.front.on_start(_visitor(DANA), code)
+
+    # Act
+    asked = await desk.front.on_text(_visitor(DANA), name)
+    joined = await desk.front.on_name_confirmed(_visitor(DANA), asked.confirm_name or 0)
+
+    # Assert - confirmed as a name, joined with the real code
+    with check:
+        assert asked.text == EN.confirm_name.format(name=name)
+    with check:
+        assert joined.text == EN.joined.format(name=name, title="New Year party")
+    with check:
+        assert name in await _guests(gateway, host, event_id)
+
+
+async def test_the_owners_all_caps_name_is_a_name_too(desk: Desk) -> None:
+    # Arrange
+    await desk.front.on_start(_visitor(OWNER, "George"), None)
+
+    # Act
+    asked = await desk.front.on_text(_visitor(OWNER, "George"), "GEORGE22")
+
+    # Assert
+    assert asked.text == EN.confirm_name.format(name="GEORGE22")
+
+
+async def test_a_typed_code_after_a_refused_one_joins_with_the_kept_eventer_user(
+    desk: Desk, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - signed up with a wrong code: the eventer user waits for a working one
+    host = await new_user("Host")
+    event_id, code = await _party_with_invite(gateway, host)
+    await _sign_up(desk, DANA, "Dana", "WRONG123")
+
+    # Act
+    reply = await desk.front.on_text(_visitor(DANA), f"here: {code}")
+
+    # Assert - no name question, straight in
+    assert reply == Reply(
+        EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("Y2SX25KC", "Y2SX25KC"),
+        ("Y2SX-25KC", "Y2SX25KC"),  # eventer-mcp accepts these forms too
+        ("code: Y2SX 25KC", "Y2SX25KC"),
+        ("Y2SX--25KC", None),
+        ("Код приглашения: 5555VC2P!", "5555VC2P"),
+        ("BIRTHDAY", None),  # a capitalised word: has an I (not in the code alphabet)
+        ("TOMORROW", None),  # O isn't either
+        ("y2sx25kc", None),  # the bot prints codes in capitals
+        ("Y2SX25KCX", None),  # 9 characters
+        ("call 05012345", None),  # 0 and 1 aren't in the alphabet
+        ("hi", None),
+    ],
+)
+def test_an_invite_code_is_found_in_a_message(text: str, found: str | None) -> None:
+    assert invite_code_in(text) == found
+
+
+async def test_someone_with_an_account_typing_a_code_talks_to_claude(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """With an account, the message is for Claude (it has join_event as a tool)."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("Let me join that for you.")]))
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "join Y2SX25KC")
+
+    # Assert
+    assert (reply, len(desk.claude.requests)) == (Reply("Let me join that for you."), 1)
+
+
+def test_every_code_eventer_mcp_makes_is_found() -> None:
+    """The code alphabet is copied from eventer-mcp: catch a change on its side."""
+    from eventer_mcp.ids import new_invite_code
+
+    codes = [new_invite_code() for _ in range(200)]
+    assert [code for code in codes if invite_code_in(f"here: {code}") != code] == []

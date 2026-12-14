@@ -25,6 +25,7 @@ from eventer_agent.agent.prompts import (
     UNNAMED,
     clean_name,
     context_note,
+    system_prompt,
     today_in_israel,
     user_turn,
 )
@@ -358,3 +359,19 @@ def test_every_language_has_the_same_placeholders() -> None:
 
 def test_a_tool_the_bot_doesnt_know_yet_is_shown_by_its_name() -> None:
     assert readable(["create_event", "brand_new_tool"], "he") == "יצירת האירוע, brand new tool"
+
+
+def test_the_system_prompt_gives_the_invite_link_format_when_the_bot_is_known() -> None:
+    """Found in the Telegram check: Claude only had the code ("I can't make a clickable
+    link") and told guests to send it as a message."""
+    # Act
+    known = " ".join(system_prompt("fonorist_eventer_bot").split())
+    unknown = " ".join(system_prompt(None).split())
+
+    # Assert
+    with check:
+        assert "https://t.me/fonorist_eventer_bot?start=X7K2P9AB" in known
+    with check:
+        assert "t.me" not in unknown and "send the code in a private chat" in unknown
+    with check:  # no placeholder left, and the made-up "name comes from Telegram" is ruled out
+        assert "{" not in known and "can't be changed yet" in known
