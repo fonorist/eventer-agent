@@ -12,12 +12,17 @@ processor does it the other way round:
     3. at most one message running and one waiting per chat: anything more gets an instant
        "one moment" reply and isn't answered (it also caps what one person can spend).
 
+Only updates a handler acts on (`counts`: new messages, button taps) take a place in line;
+the rest (an edited message, which is ignored on purpose) just pass through. A tap's
+button press is acknowledged BEFORE it waits: Telegram refuses an answer to a press that's
+more than a few seconds old, and the person's app would keep spinning.
+
 The locks live in memory: correct for ONE bot process (Render's free plan runs one
 instance). Running more than one needs the order kept somewhere shared first.
 """
 
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Any
 from weakref import WeakValueDictionary
@@ -39,8 +44,15 @@ MAX_UPDATES_IN_FLIGHT = 256
 
 
 class ChatOrderedProcessor(BaseUpdateProcessor):
-    def __init__(self, max_answers: int = MAX_ANSWERS, max_per_chat: int = MAX_PER_CHAT) -> None:
+    def __init__(
+        self,
+        counts: Callable[[object], bool],
+        *,
+        max_answers: int = MAX_ANSWERS,
+        max_per_chat: int = MAX_PER_CHAT,
+    ) -> None:
         super().__init__(max_concurrent_updates=MAX_UPDATES_IN_FLIGHT)
+        self._counts = counts
         self._answers = anyio.Semaphore(max_answers)
         self._max_per_chat = max_per_chat
         # A lock lives while someone holds or waits for it; idle chats cost nothing.
@@ -49,15 +61,15 @@ class ChatOrderedProcessor(BaseUpdateProcessor):
 
     async def do_process_update(self, update: object, coroutine: Awaitable[Any]) -> None:
         chat_id = _chat_of(update)
-        if chat_id is None:  # no chat (nothing we handle today): just the global limit
-            async with self._answers:
-                await coroutine
+        if chat_id is None or not self._counts(update):  # nothing a handler acts on
+            await coroutine
             return
         if self._in_chat.get(chat_id, 0) >= self._max_per_chat:
             _drop(coroutine)
             await _say_busy(update)
             log.info("busy: chat=%s update dropped", chat_id)
             return
+        await _acknowledge_tap(update)
         self._in_chat[chat_id] = self._in_chat.get(chat_id, 0) + 1
         try:
             async with self._lock(chat_id), self._answers:
@@ -92,6 +104,14 @@ def _drop(coroutine: Awaitable[Any]) -> None:
     close = getattr(coroutine, "close", None)
     if close is not None:
         close()
+
+
+async def _acknowledge_tap(update: object) -> None:
+    """Stop the button's spinner now, before waiting in line (the handler's own late
+    answer is then refused by Telegram, which it ignores)."""
+    if isinstance(update, Update) and update.callback_query is not None:
+        with suppress(TelegramError):
+            await update.callback_query.answer()
 
 
 async def _say_busy(update: object) -> None:

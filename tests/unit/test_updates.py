@@ -17,6 +17,10 @@ pytestmark = pytest.mark.anyio
 DANA = User(id=7, first_name="Dana", is_bot=False)
 
 
+def EVERYTHING(update: object) -> bool:  # noqa: N802 - a constant-like predicate
+    return True
+
+
 class FakeBot:
     """What Message.reply_text / CallbackQuery.answer call, recorded."""
 
@@ -27,8 +31,10 @@ class FakeBot:
     async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> None:
         self.sent.append(text)
 
-    async def answer_callback_query(self, callback_query_id: str, text: str, **kwargs: Any) -> None:
-        self.answered.append(text)
+    async def answer_callback_query(
+        self, callback_query_id: str, text: str | None = None, **kwargs: Any
+    ) -> None:
+        self.answered.append(text or "")
 
 
 _ids = iter(range(1, 10_000))
@@ -56,7 +62,7 @@ async def test_a_chat_keeps_its_order_even_if_the_first_handler_starts_slowly() 
     """Review finding: the handler awaits "typing…" before the front desk; if the first
     message's typing call is slower, the second used to overtake it."""
     # Arrange
-    processor = ChatOrderedProcessor()
+    processor = ChatOrderedProcessor(counts=EVERYTHING)
     started: list[str] = []
 
     async def handler(name: str, slow_start: float) -> None:
@@ -76,7 +82,7 @@ async def test_a_message_waiting_for_its_chat_holds_no_slot_for_others() -> None
     """Review finding: python-telegram-bot's limit was held while waiting for the chat, so
     one person's queued messages blocked everybody."""
     # Arrange - room for 2 answers; chat 1 has one slow answer and one waiting
-    processor = ChatOrderedProcessor(max_answers=2)
+    processor = ChatOrderedProcessor(counts=EVERYTHING, max_answers=2)
     gate = anyio.Event()
     done: list[str] = []
 
@@ -105,7 +111,7 @@ async def test_a_message_waiting_for_its_chat_holds_no_slot_for_others() -> None
 
 async def test_a_third_message_while_two_are_in_line_gets_one_moment() -> None:
     # Arrange
-    processor = ChatOrderedProcessor()
+    processor = ChatOrderedProcessor(counts=EVERYTHING)
     gate = anyio.Event()
     ran: list[str] = []
     bot = FakeBot()
@@ -137,7 +143,7 @@ async def test_a_third_message_while_two_are_in_line_gets_one_moment() -> None:
 
 async def test_one_moment_is_in_the_persons_language() -> None:
     # Arrange
-    processor = ChatOrderedProcessor(max_per_chat=0)
+    processor = ChatOrderedProcessor(counts=EVERYTHING, max_per_chat=0)
     bot = FakeBot()
 
     # Act
@@ -149,7 +155,7 @@ async def test_one_moment_is_in_the_persons_language() -> None:
 
 async def test_a_tap_over_the_limit_gets_one_moment_as_a_popup() -> None:
     # Arrange
-    processor = ChatOrderedProcessor(max_per_chat=0)
+    processor = ChatOrderedProcessor(counts=EVERYTHING, max_per_chat=0)
     bot = FakeBot()
     message = _update(1).message
     assert message is not None
@@ -167,7 +173,7 @@ async def test_a_tap_over_the_limit_gets_one_moment_as_a_popup() -> None:
 
 async def test_the_counts_go_back_down_and_idle_chats_cost_nothing() -> None:
     # Arrange
-    processor = ChatOrderedProcessor()
+    processor = ChatOrderedProcessor(counts=EVERYTHING)
 
     # Act
     for _ in range(3):
@@ -179,7 +185,7 @@ async def test_the_counts_go_back_down_and_idle_chats_cost_nothing() -> None:
 
 async def test_an_update_without_a_chat_just_runs() -> None:
     # Arrange
-    processor = ChatOrderedProcessor()
+    processor = ChatOrderedProcessor(counts=EVERYTHING)
     ran: list[str] = []
 
     async def handler() -> None:
@@ -193,5 +199,57 @@ async def test_an_update_without_a_chat_just_runs() -> None:
 
 
 async def test_initialize_and_shutdown_do_nothing() -> None:
-    async with ChatOrderedProcessor():
+    async with ChatOrderedProcessor(counts=EVERYTHING):
         pass
+
+
+def _tap(chat_id: int, bot: FakeBot) -> Update:
+    message = _update(chat_id, bot=bot).message
+    assert message is not None
+    query = CallbackQuery(
+        id=f"q{next(_ids)}", from_user=DANA, chat_instance="c", message=message, data="name:yes:1"
+    )
+    query.set_bot(bot)  # type: ignore[arg-type]
+    return Update(update_id=next(_ids), callback_query=query)
+
+
+async def test_a_tap_is_acknowledged_before_it_waits_in_line() -> None:
+    """Review finding: Telegram refuses answers to a press more than a few seconds old;
+    a tap waiting behind a long answer used to die on its late answer()."""
+    # Arrange - an answer is running in the chat
+    processor = ChatOrderedProcessor(counts=EVERYTHING)
+    gate = anyio.Event()
+    bot = FakeBot()
+
+    async def slow() -> None:
+        await gate.wait()
+
+    # Act
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(processor.process_update, _update(1, bot=bot), slow())
+        await anyio.sleep(0.02)
+        tasks.start_soon(processor.process_update, _tap(1, bot), anyio.sleep(0))
+        await anyio.sleep(0.05)
+        answered_while_waiting = list(bot.answered)
+        gate.set()
+
+    # Assert - acknowledged at once (empty answer = just stop the spinner)
+    assert answered_while_waiting == [""]
+
+
+async def test_updates_no_handler_acts_on_pass_straight_through() -> None:
+    """An edited message is ignored on purpose: it must not take a place in line or get
+    "one moment" - even when the chat's line is full."""
+    # Arrange - a full line; nothing counts
+    processor = ChatOrderedProcessor(counts=lambda update: False, max_per_chat=0)
+    bot = FakeBot()
+    ran: list[str] = []
+
+    async def handler() -> None:
+        ran.append("ran")
+
+    # Act
+    await processor.process_update(_update(1, bot=bot), handler())
+
+    # Assert
+    assert (ran, bot.sent) == (["ran"], [])

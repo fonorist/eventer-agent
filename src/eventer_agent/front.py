@@ -50,8 +50,8 @@ log = logging.getLogger(__name__)
 DISPLAY_NAME_MAX = 40  # eventer-mcp allows 60; 40 reads well in guest lists and chats
 DISPLAY_NAME_MAX_WORDS = 4  # more is a sentence ("Create a party on..."), not a name
 FORGET_BUTTON_SECONDS = 10 * 60  # a "Yes, delete" button older than this does nothing
-# A tap can wait in its chat's line for one running answer (bot/updates.py) before it
-# reaches the front desk; a tap made within the 10 minutes must still count.
+# So a tap made within the 10 minutes still counts after waiting in its chat's line behind
+# one running answer (bot/updates.py): the button really expires after 10 min + this.
 FORGET_TAP_GRACE = ANSWER_TIMEOUT_SECONDS
 # eventer-mcp invite codes are 8 letters/digits; Telegram's /start payload allows
 # A-Z a-z 0-9 _ - up to 64. Anything else isn't a code of ours.
@@ -126,9 +126,11 @@ class Front:
     # --- entry points (bot/handlers.py) ---------------------------------------------------
     # Never two at once for the same chat: the sign-up steps read, change and write their row
     # without row locks (a "Yes" number, the eventer user, the account), and a conversation
-    # reads the history it will add to. bot/updates.py already keeps each chat in line before
-    # any handler runs; this lock keeps the front desk correct on its own (tests, B5's
-    # webhook). Accounts change only in PRIVATE chats, whose id is the person's id, so a
+    # reads the history it will add to. In production this lock is never contended -
+    # bot/updates.py already keeps each chat in line - but it keeps the front desk correct
+    # on its own (tests, B5's webhook). It does NOT keep the ORDER of a chat's updates
+    # (handler code runs before it); only bot/updates.py does. Don't remove that one.
+    # Accounts change only in PRIVATE chats, whose id is the person's id, so a
     # chat lock covers the account too - B3 (groups) needs a per-person lock as well.
 
     def _serial(self, chat_id: int) -> anyio.Lock:
@@ -155,9 +157,11 @@ class Front:
             return await self._on_name_change(visitor)
 
     async def on_forget_confirmed(self, visitor: Visitor, asked_at: int) -> Reply:
-        # The age is checked before waiting for the chat: a tap made in time counts even if
-        # an answer was still running. (bot/updates.py may hold the tap for at most one
-        # answer before this; FORGET_TAP_GRACE covers that.)
+        # In production the tap has already waited in its chat's line (bot/updates.py) when
+        # it gets here, so its age includes that wait: the button counts for 10 minutes plus
+        # FORGET_TAP_GRACE (one answer's time limit) - roughly 13 minutes, a bit more if the
+        # answer ahead also waited for a free slot. Fine for a party; exact would mean
+        # stamping each update when it joins the line.
         if self._now() - asked_at > FORGET_BUTTON_SECONDS + FORGET_TAP_GRACE:
             return self._text(visitor, "forget_expired")
         async with self._serial(visitor.chat_id):

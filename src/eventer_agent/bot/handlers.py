@@ -161,7 +161,10 @@ async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query, user = update.callback_query, update.effective_user
     if query is None or user is None or not isinstance(query.message, Message):
         return
-    await query.answer()
+    # Usually already answered by bot/updates.py (before the tap waited in its chat's line);
+    # Telegram refuses a late or second answer - that must never stop the tap itself.
+    with suppress(TelegramError):
+        await query.answer()
     visitor = _visitor(query.message, user)
     front = _front(context)
     data = query.data or ""

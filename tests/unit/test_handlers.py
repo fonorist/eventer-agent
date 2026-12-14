@@ -401,3 +401,23 @@ async def test_unhandled_errors_are_logged_by_type_only(caplog: pytest.LogCaptur
 )
 def test_only_known_buttons_reach_the_tap_handler(data: str, matches: bool) -> None:
     assert bool(re.match(handlers.TAPS, data)) is matches
+
+
+async def test_a_tap_still_works_when_telegram_refuses_its_late_answer() -> None:
+    """Review finding: the press was already acknowledged (bot/updates.py), or it waited
+    too long - Telegram's BadRequest must not stop the tap."""
+    # Arrange
+    front = FakeFront()
+    update, query, message = _tap(f"{handlers.NAME_YES}:3")
+    query.answer = AsyncMock(
+        side_effect=BadRequest("Query is too old and response timeout expired")
+    )
+
+    # Act
+    await handlers.tapped(update, _context(front)[0])
+
+    # Assert - the front desk ran and the reply went out
+    assert (front.calls, _sent(message)) == (
+        [("name_confirmed", (DANA, 3))],
+        [("Welcome!", "remove keyboard")],
+    )

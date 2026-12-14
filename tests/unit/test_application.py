@@ -4,13 +4,19 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from telegram import Chat, Message, MessageEntity, Update, User
+from telegram import CallbackQuery, Chat, Message, MessageEntity, Update, User
 from telegram.error import NetworkError
 from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler
 
 from eventer_agent.agent.texts import HE
 from eventer_agent.bot import handlers
-from eventer_agent.bot.application import PRIVATE_TEXT, build_application, menu_commands, set_menu
+from eventer_agent.bot.application import (
+    PRIVATE_TEXT,
+    acted_on,
+    build_application,
+    menu_commands,
+    set_menu,
+)
 from eventer_agent.front import Front
 
 FRONT = cast(Front, object())  # only stored, never used here
@@ -162,3 +168,29 @@ def test_the_menu_texts_are_in_the_persons_language() -> None:
 
 def test_the_menu_is_set_when_the_bot_starts() -> None:
     assert build_application("123456:test-token", FRONT).post_init is set_menu
+
+
+def _tap_update(data: str) -> Update:
+    message = _text_update("hi", Chat.PRIVATE).message
+    assert message is not None
+    query = CallbackQuery(id="q", from_user=DANA, chat_instance="c", message=message, data=data)
+    return Update(update_id=2, callback_query=query)
+
+
+@pytest.mark.parametrize(
+    ("update", "expected"),
+    [
+        (_text_update("hello", Chat.PRIVATE), True),
+        (_text_update("/forget", Chat.PRIVATE), True),
+        (_text_update("hello", Chat.PRIVATE, edited=True), False),  # ignored on purpose
+        (_tap_update("name:yes:3"), True),
+        (_tap_update("forget:yes"), False),  # an old button format: no handler takes it
+        (Update(update_id=3), False),
+        ("not an update", False),
+    ],
+    ids=["message", "command", "edit", "our_tap", "old_tap", "empty", "other"],
+)
+def test_only_updates_a_handler_acts_on_take_a_place_in_line(
+    update: object, expected: bool
+) -> None:
+    assert acted_on(update) is expected
