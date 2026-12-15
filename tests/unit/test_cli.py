@@ -3,6 +3,7 @@
 import base64
 import logging
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import create_engine, inspect
@@ -196,3 +197,34 @@ async def test_a_rejected_token_on_get_me_is_raised(monkeypatch: pytest.MonkeyPa
     # Act + Assert - main turns it into the fixed message
     with pytest.raises(InvalidToken):
         await cli.bot_username("123456:secret-token-value")
+
+
+def test_serve_without_webhook_settings_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli.main(["serve"], env=ENV)
+
+    # Assert
+    assert (code, "needs WEBHOOK_URL" in capsys.readouterr().err) == (2, True)
+
+
+def test_serve_wires_the_web_app_and_listens_on_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    served: list[tuple[Any, str, int]] = []
+
+    async def username(token: str) -> str:
+        return "fonorist_eventer_bot"
+
+    monkeypatch.setattr(cli, "bot_username", username)
+    monkeypatch.setattr(cli, "build_front", lambda settings, bot_username: "front")
+    monkeypatch.setattr(cli, "build_application", lambda token, front: "application")
+    monkeypatch.setattr(
+        cli.uvicorn, "run", lambda app, host, port, log_level: served.append((app, host, port))
+    )
+    env = {**ENV, "WEBHOOK_URL": "https://bot.example", "WEBHOOK_SECRET": "w" * 40, "PORT": "10000"}
+
+    # Act
+    code = cli.main(["serve"], env=env)
+
+    # Assert - all interfaces (Render forwards to the container), Render's PORT
+    [(app, host, port)] = served
+    assert (code, type(app).__name__, host, port) == (0, "Starlette", "0.0.0.0", 10000)

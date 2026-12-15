@@ -1,4 +1,5 @@
-"""Command line: `eventer-agent run` starts the bot.
+"""Command line: `eventer-agent run` (local, polling) or `eventer-agent serve` (hosted,
+webhook) starts the bot.
 
 Locally it uses polling (asks Telegram for new messages in a loop: no public URL
 needed). Production switches to a webhook in B5.
@@ -13,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import cast
 
 import anthropic
+import uvicorn
 from telegram import Bot
 from telegram.error import InvalidToken, TelegramError
 
@@ -26,8 +28,10 @@ from eventer_agent.crypto import TokenBox
 from eventer_agent.db import init_db, make_engine
 from eventer_agent.front import Front
 from eventer_agent.gateway.admin import AdminClient
+from eventer_agent.gateway.keep_warm import KeepWarm
 from eventer_agent.gateway.mcp_client import McpGateway
 from eventer_agent.history_store import DbHistory
+from eventer_agent.web import build_web_app
 
 # HTTP libraries log every request URL at INFO, and Telegram's URLs contain the bot
 # token (https://api.telegram.org/bot<TOKEN>/...). Keep them at WARNING so no token
@@ -122,12 +126,37 @@ def run(settings: Settings) -> None:
     build_application(settings.telegram_bot_token, front).run_polling()
 
 
+def serve(settings: Settings) -> None:
+    """The hosted bot (Render): a webhook web app on PORT, until stopped."""
+    public_url, secret = settings.require_webhook()
+    setup_logging(settings)
+    log = logging.getLogger(__name__)
+    log.info(
+        "eventer-agent %s serving (webhook; model %s; eventer-mcp at %s)",
+        __version__,
+        settings.model,
+        settings.eventer_mcp_url,
+    )
+    username = asyncio.run(bot_username(settings.telegram_bot_token))
+    front = build_front(settings, bot_username=username)
+    application = build_application(settings.telegram_bot_token, front)
+    web = build_web_app(
+        application,
+        public_url=public_url,
+        secret=secret,
+        keep_warm=KeepWarm(settings.eventer_mcp_url),
+    )
+    # log_level warning: no access log line per update (nothing private in it, but noise).
+    uvicorn.run(web, host="0.0.0.0", port=settings.port, log_level="warning")  # noqa: S104
+
+
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="eventer-agent", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("run", help="start the bot (polling)")
-    parser.parse_args(argv)
+    commands.add_parser("run", help="start the bot (polling; local)")
+    commands.add_parser("serve", help="start the hosted bot (webhook; needs WEBHOOK_URL)")
+    command = parser.parse_args(argv).command
 
     try:
         settings = load_settings(os.environ if env is None else env)
@@ -135,7 +164,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         print(f"eventer-agent: {error}", file=sys.stderr)
         return 2
     try:
-        run(settings)
+        (serve if command == "serve" else run)(settings)
+    except ConfigError as error:
+        print(f"eventer-agent: {error}", file=sys.stderr)
+        return 2
     except InvalidToken:
         # Never print the exception: python-telegram-bot puts the token in its text.
         print(f"eventer-agent: {TOKEN_REJECTED}", file=sys.stderr)

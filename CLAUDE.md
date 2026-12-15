@@ -113,4 +113,12 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - Don't deploy, create accounts or send messages to real users without George's explicit OK.
 - Work one task from `docs/PLAN.md` at a time; tick it only when its ✅ check really passed
   (incl. manual Telegram checks).
+- **Claude never runs git commands that change the repo** (checkout, switch, pull, reset, commit,
+  stash) from the bridge VM: it can't delete files, so git stops halfway and leaves lock files
+  (2026-12-16: a `git checkout main && git pull` left the branch on an old commit with new files).
+  Reading uses `git --no-optional-locks ...` (a plain `git status` writes .git/index.lock). George
+  runs every branch / pull / commit command.
+- Hosted = `eventer-agent serve` (web.py): webhook with a secret header, 200 at once, updates on
+  python-telegram-bot's queue; ONE instance only (each chat's order is in memory). Locally =
+  `eventer-agent run` (polling) with a separate DEV bot token: one bot can't have both.
 - On Windows the working tree is CRLF; when inspecting from Linux use `git -c core.autocrlf=true status`.

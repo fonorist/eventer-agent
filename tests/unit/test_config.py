@@ -3,6 +3,7 @@
 import base64
 
 import pytest
+from pytest_check import check
 
 from eventer_agent.config import (
     DEFAULT_DATABASE_FILE,
@@ -123,3 +124,46 @@ def test_a_broken_encryption_key_is_refused_without_showing_it(value: str) -> No
     # Assert
     message = str(caught.value)
     assert ("not a valid key" in message, value in message) == (True, False)
+
+
+def test_webhook_settings_are_read_and_the_secret_never_shown() -> None:
+    # Arrange
+    env = {
+        **REQUIRED,
+        "WEBHOOK_URL": "https://eventer-agent.onrender.com",
+        "WEBHOOK_SECRET": "w" * 40,
+        "PORT": "10000",
+    }
+
+    # Act
+    settings = load_settings(env)
+
+    # Assert
+    with check:
+        assert (settings.require_webhook(), settings.port) == (
+            ("https://eventer-agent.onrender.com", "w" * 40),
+            10000,
+        )
+    with check:
+        assert "w" * 40 not in repr(settings)
+
+
+def test_serve_without_webhook_settings_says_what_is_missing() -> None:
+    with pytest.raises(ConfigError, match="WEBHOOK_URL .* and WEBHOOK_SECRET"):
+        load_settings(REQUIRED).require_webhook()
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("WEBHOOK_URL", "http://eventer-agent.onrender.com", "must start with https://"),
+        ("WEBHOOK_SECRET", "short", "32-256 characters"),
+        ("WEBHOOK_SECRET", "x" * 31 + "!", "32-256 characters"),
+        ("PORT", "eighty", "PORT must be a number"),
+        ("PORT", "70000", "PORT must be a number"),
+    ],
+    ids=["http", "short_secret", "bad_char", "port_word", "port_range"],
+)
+def test_bad_webhook_settings_are_refused(name: str, value: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_settings({**REQUIRED, name: value})

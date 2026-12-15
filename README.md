@@ -44,6 +44,16 @@ without an invite and creates the event; guests join with the host's invite link
 `https://t.me/<bot>?start=<invite code>`. Each person gets their own eventer user, created
 through eventer-mcp's admin endpoint; their token is stored encrypted in the bot's database.
 
+## Hosted (Render)
+
+The real bot runs on Render as a Docker web service (`Dockerfile`, command `eventer-agent
+serve`): Telegram pushes updates to `<WEBHOOK_URL>/telegram/webhook` (checked with
+`WEBHOOK_SECRET`), the bot answers in the background, and `/health` is for the keep-alive
+pings. Its database is a Neon Postgres (`BOT_DATABASE_URL`), and it talks to the hosted
+eventer-mcp. One instance only: each chat's order lives in memory.
+
+Locally, use a second (dev) bot from @BotFather: the real one's messages go to Render.
+
 ## Checks
 
 ```

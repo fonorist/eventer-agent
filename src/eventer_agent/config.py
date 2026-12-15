@@ -5,6 +5,7 @@ missing variable but never print a secret's value.
 """
 
 import binascii
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +17,9 @@ DEFAULT_MODEL = "claude-sonnet-5-5"
 DEFAULT_MCP_URL = "http://127.0.0.1:8000/mcp"  # eventer-mcp run --transport http (local)
 DEFAULT_DATABASE_FILE = Path.home() / ".eventer-agent" / "agent.db"  # local SQLite
 MIN_ADMIN_KEY_LENGTH = 32  # eventer-mcp refuses shorter keys
+# Telegram's rule for setWebhook's secret_token: 1-256 of A-Z a-z 0-9 _ -. We ask 32+.
+WEBHOOK_SECRET = re.compile(r"[A-Za-z0-9_-]{32,256}")
+DEFAULT_PORT = 8000
 
 
 class ConfigError(ValueError):
@@ -40,6 +44,22 @@ class Settings:
     eventer_mcp_url: str = DEFAULT_MCP_URL
     model: str = DEFAULT_MODEL
     log_level: str = "INFO"
+    # Hosted (`eventer-agent serve`) only: the bot's public https address (Telegram pushes
+    # updates to <it>/telegram/webhook), the secret Telegram sends back with each update,
+    # and the port to listen on (Render sets PORT).
+    webhook_url: str | None = None
+    webhook_secret: str | None = field(default=None, repr=False)
+    port: int = DEFAULT_PORT
+
+    def require_webhook(self) -> tuple[str, str]:
+        """(public URL, secret) for `serve`, or a ConfigError saying what's missing."""
+        if self.webhook_url is None or self.webhook_secret is None:
+            raise ConfigError(
+                "`serve` needs WEBHOOK_URL (the bot's public https address, e.g. "
+                "https://eventer-agent.onrender.com) and WEBHOOK_SECRET. "
+                f"{HOW_TO_MAKE_WEBHOOK_SECRET}"
+            )
+        return self.webhook_url, self.webhook_secret
 
 
 def _get(env: Mapping[str, str], name: str) -> str | None:
@@ -63,6 +83,32 @@ def _owner_id(env: Mapping[str, str]) -> int | None:
         return None  # nobody may sign up without an invite; the bot tells each person their id
     if not raw.isdecimal():  # not isdigit(): "²" is a digit, but int("²") fails
         raise ConfigError("OWNER_TELEGRAM_ID must be your numeric Telegram user id.")
+    return int(raw)
+
+
+HOW_TO_MAKE_WEBHOOK_SECRET = (
+    'Make the secret with: python -c "import secrets; print(secrets.token_urlsafe(32))".'
+)
+
+
+def _webhook(env: Mapping[str, str]) -> tuple[str | None, str | None]:
+    url, secret = _get(env, "WEBHOOK_URL"), _get(env, "WEBHOOK_SECRET")
+    if url is not None and not url.startswith("https://"):
+        raise ConfigError("WEBHOOK_URL must start with https:// (Telegram only pushes to https).")
+    if secret is not None and not WEBHOOK_SECRET.fullmatch(secret):
+        raise ConfigError(
+            "WEBHOOK_SECRET must be 32-256 characters of A-Z a-z 0-9 _ - (Telegram's rule). "
+            + HOW_TO_MAKE_WEBHOOK_SECRET
+        )
+    return url, secret
+
+
+def _port(env: Mapping[str, str]) -> int:
+    raw = _get(env, "PORT")
+    if raw is None:
+        return DEFAULT_PORT
+    if not raw.isdecimal() or not 0 < int(raw) < 65536:
+        raise ConfigError("PORT must be a number from 1 to 65535.")
     return int(raw)
 
 
@@ -95,6 +141,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         raise ConfigError(f"EVENTER_ADMIN_KEY must be at least {MIN_ADMIN_KEY_LENGTH} characters.")
     encryption_key = _require(env, "TOKEN_ENCRYPTION_KEY", HOW_TO_MAKE_ENCRYPTION_KEY)
     _check_encryption_key(encryption_key)
+    webhook_url, webhook_secret = _webhook(env)
     log_level = (_get(env, "LOG_LEVEL") or "INFO").upper()
     if log_level not in LOG_LEVELS:
         raise ConfigError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}.")
@@ -108,4 +155,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         eventer_mcp_url=_get(env, "EVENTER_MCP_URL") or DEFAULT_MCP_URL,
         model=_get(env, "MODEL") or DEFAULT_MODEL,
         log_level=log_level,
+        webhook_url=webhook_url,
+        webhook_secret=webhook_secret,
+        port=_port(env),
     )
