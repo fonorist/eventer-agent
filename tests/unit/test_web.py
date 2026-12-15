@@ -12,9 +12,16 @@ import httpx2
 import pytest
 from pytest_check import check
 from starlette.applications import Starlette
+from telegram.error import NetworkError
 
+from eventer_agent.bot.application import ALLOWED_UPDATES
 from eventer_agent.gateway.keep_warm import KeepWarm
-from eventer_agent.web import ALLOWED_UPDATES, SECRET_HEADER, RecentUpdates, build_web_app
+from eventer_agent.web import (
+    SECRET_HEADER,
+    RecentUpdates,
+    StartupFailed,
+    build_web_app,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -32,12 +39,18 @@ UPDATE = {
 }
 
 
+TOKEN_IN_TEXT = "https://api.telegram.org/bot123456:secret-token-value/setWebhook"
+
+
 class FakeBot:
-    def __init__(self) -> None:
+    def __init__(self, refuse_webhook: bool = False) -> None:
         self.webhook: dict[str, Any] = {}
         self.menus = 0
+        self.refuse_webhook = refuse_webhook
 
     async def set_webhook(self, **kwargs: Any) -> None:
+        if self.refuse_webhook:
+            raise NetworkError(f"failed: {TOKEN_IN_TEXT}")  # Telegram's URL holds the token
         self.webhook = kwargs
 
     async def set_my_commands(self, commands: Any, language_code: str | None = None) -> None:
@@ -47,9 +60,9 @@ class FakeBot:
 class FakeApplication:
     """What web.py uses of python-telegram-bot's Application."""
 
-    def __init__(self) -> None:
-        self.bot = FakeBot()
-        self.update_queue: asyncio.Queue[Any] = asyncio.Queue()
+    def __init__(self, refuse_webhook: bool = False) -> None:
+        self.bot = FakeBot(refuse_webhook)
+        self.update_queue: Any = asyncio.Queue()
         self.calls: list[str] = []
 
     async def initialize(self) -> None:
@@ -86,8 +99,8 @@ async def _running(app: Starlette) -> AsyncIterator[httpx2.AsyncClient]:
             yield http
 
 
-def _app() -> tuple[Starlette, FakeApplication, FakeKeepWarm]:
-    application, warm = FakeApplication(), FakeKeepWarm()
+def _app(refuse_webhook: bool = False) -> tuple[Starlette, FakeApplication, FakeKeepWarm]:
+    application, warm = FakeApplication(refuse_webhook), FakeKeepWarm()
     web = build_web_app(application, public_url=PUBLIC, secret=SECRET, keep_warm=warm)  # type: ignore[arg-type]
     return web, application, warm
 
@@ -120,6 +133,56 @@ async def test_startup_sets_the_webhook_menu_and_keep_warm_and_shutdown_undoes_i
         assert running == (["initialize", "start"], True)
     with check:
         assert (application.calls[-2:], warm.cancelled) == (["stop", "shutdown"], True)
+
+
+async def test_a_failed_startup_is_logged_by_type_and_never_with_its_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """uvicorn prints whatever error leaves the lifespan: it must not be Telegram's."""
+    # Arrange
+    web, application, warm = _app(refuse_webhook=True)
+
+    # Act
+    with caplog.at_level(logging.ERROR), pytest.raises(StartupFailed) as failed:
+        async with _running(web):
+            pass
+
+    # Assert - our line says what and where; nothing carries the token; nothing started
+    with check:
+        assert "startup failed: error=NetworkError at web.py:" in caplog.text
+    with check:
+        assert "secret-token-value" not in caplog.text + str(failed.value)
+    with check:
+        assert failed.value.__cause__ is None and failed.value.__suppress_context__
+    with check:
+        assert ("start" in application.calls, warm.running) == (False, False)
+
+
+async def test_an_update_that_cant_be_queued_is_logged_and_still_acknowledged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Acknowledged anyway: Telegram would resend it again and again."""
+    # Arrange
+    web, application, _ = _app()
+
+    class BrokenQueue:
+        async def put(self, update: Any) -> None:
+            raise RuntimeError("hi")  # the guest's words must not reach the log
+
+    # Act
+    with caplog.at_level(logging.ERROR):
+        async with _running(web) as http:
+            application.update_queue = BrokenQueue()
+            response = await _post(
+                http, {**UPDATE, "message": {**UPDATE["message"], "text": "secret words"}}
+            )
+
+    # Assert
+    assert (
+        response.status_code,
+        "webhook update not queued: error=RuntimeError at web.py:" in caplog.text,
+        "secret words" in caplog.text,
+    ) == (200, True, False)
 
 
 async def test_an_update_with_the_secret_is_queued_and_answered_at_once() -> None:

@@ -6,11 +6,19 @@ from typing import Any, cast
 import pytest
 from telegram import CallbackQuery, Chat, Message, MessageEntity, PhotoSize, Update, User
 from telegram.error import NetworkError
-from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, filters
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    ChatMemberHandler,
+    CommandHandler,
+    MessageHandler,
+    filters,
+)
 
 from eventer_agent.agent.texts import HE
 from eventer_agent.bot import handlers
 from eventer_agent.bot.application import (
+    ALLOWED_UPDATES,
     PRIVATE_TEXT,
     acted_on,
     build_application,
@@ -243,3 +251,33 @@ def test_a_new_handler_counts_by_itself() -> None:
 
     # Assert - the same update, before and after
     assert (before, acted_on(app, photo)) == (False, True)
+
+
+# What Telegram must be asked for so each handler class ever fires. A handler class missing
+# here fails the test below: add its kind here AND to ALLOWED_UPDATES.
+UPDATE_KIND = {
+    CommandHandler: "message",
+    MessageHandler: "message",
+    CallbackQueryHandler: "callback_query",
+    ChatMemberHandler: "my_chat_member",  # B3: the bot added to / removed from a group
+}
+
+
+def _not_asked_for(app: Application) -> list[str]:
+    handlers_ = [h for group in app.handlers.values() for h in group]
+    return [type(h).__name__ for h in handlers_ if UPDATE_KIND.get(type(h)) not in ALLOWED_UPDATES]
+
+
+def test_telegram_is_asked_for_every_update_a_handler_takes() -> None:
+    """ALLOWED_UPDATES goes to setWebhook and to polling: an update kind not in it never
+    arrives - no error, the handler just never runs."""
+    assert _not_asked_for(build_application("123456:test-token", FRONT)) == []
+
+
+def test_a_handler_for_an_update_kind_not_asked_for_is_caught() -> None:
+    # Arrange - what B3 would add for "the bot was added to a group"
+    app = build_application("123456:test-token", FRONT)
+    app.add_handler(ChatMemberHandler(handlers.chat))
+
+    # Act + Assert
+    assert _not_asked_for(app) == ["ChatMemberHandler"]

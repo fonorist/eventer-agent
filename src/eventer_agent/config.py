@@ -9,6 +9,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 
@@ -51,15 +52,44 @@ class Settings:
     webhook_secret: str | None = field(default=None, repr=False)
     port: int = DEFAULT_PORT
 
-    def require_webhook(self) -> tuple[str, str]:
-        """(public URL, secret) for `serve`, or a ConfigError saying what's missing."""
+    def require_hosted(self) -> tuple[str, str]:
+        """(public URL, secret) for `serve`, or ONE ConfigError listing everything missing.
+
+        `serve` refuses the local defaults instead of starting with them: on Render a
+        missing or misspelled setting would otherwise run quietly - SQLite on Render's
+        temporary disk (every account, history and sign-up gone at the next sleep or
+        deploy; the guests' eventer users left without anyone holding their tokens), or a
+        local eventer-mcp (every answer fails)."""
+        problems = []
         if self.webhook_url is None or self.webhook_secret is None:
-            raise ConfigError(
-                "`serve` needs WEBHOOK_URL (the bot's public https address, e.g. "
+            problems.append(
+                "WEBHOOK_URL (the bot's public https address, e.g. "
                 "https://eventer-agent.onrender.com) and WEBHOOK_SECRET. "
                 f"{HOW_TO_MAKE_WEBHOOK_SECRET}"
             )
+        if not _is_postgres(self.database_url):
+            problems.append(
+                "BOT_DATABASE_URL = the Neon Postgres URL (postgresql://...). Without it the "
+                "bot keeps everything in a file on Render's temporary disk, wiped whenever "
+                "the service sleeps or is redeployed."
+            )
+        if not self.eventer_mcp_url.startswith("https://"):
+            problems.append(
+                "EVENTER_MCP_URL = the hosted eventer-mcp (https://eventer-mcp.onrender.com/mcp)."
+            )
+        if self.owner_telegram_id is None:
+            problems.append(
+                "OWNER_TELEGRAM_ID (your numeric Telegram id): without it nobody can create "
+                "an event."
+            )
+        if problems or self.webhook_url is None or self.webhook_secret is None:
+            raise ConfigError("`serve` needs " + " Also ".join(problems))
         return self.webhook_url, self.webhook_secret
+
+
+def _is_postgres(database_url: str) -> bool:
+    scheme = database_url.split(":", 1)[0].split("+", 1)[0]  # postgresql+psycopg -> postgresql
+    return scheme in ("postgres", "postgresql")
 
 
 def _get(env: Mapping[str, str], name: str) -> str | None:
@@ -95,6 +125,13 @@ def _webhook(env: Mapping[str, str]) -> tuple[str | None, str | None]:
     url, secret = _get(env, "WEBHOOK_URL"), _get(env, "WEBHOOK_SECRET")
     if url is not None and not url.startswith("https://"):
         raise ConfigError("WEBHOOK_URL must start with https:// (Telegram only pushes to https).")
+    if url is not None:
+        parts = urlsplit(url)
+        if not parts.netloc or parts.path not in ("", "/") or parts.query or parts.fragment:
+            raise ConfigError(
+                "WEBHOOK_URL must be just the address, e.g. https://eventer-agent.onrender.com "
+                "- the bot adds /telegram/webhook itself."
+            )
     if secret is not None and not WEBHOOK_SECRET.fullmatch(secret):
         raise ConfigError(
             "WEBHOOK_SECRET must be 32-256 characters of A-Z a-z 0-9 _ - (Telegram's rule). "

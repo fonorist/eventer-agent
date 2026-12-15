@@ -52,7 +52,14 @@ serve`): Telegram pushes updates to `<WEBHOOK_URL>/telegram/webhook` (checked wi
 pings. Its database is a Neon Postgres (`BOT_DATABASE_URL`), and it talks to the hosted
 eventer-mcp. One instance only: each chat's order lives in memory.
 
-Locally, use a second (dev) bot from @BotFather: the real one's messages go to Render.
+The service is defined in `render.yaml` (Render -> New -> Blueprint): free plan, health check
+`/health`, 200 s to finish running answers on shutdown, and deploys by hand only ("Manual
+Deploy") - never while guests are chatting. `serve` refuses to start without the hosted
+settings (Neon `BOT_DATABASE_URL`, an https `EVENTER_MCP_URL`, `OWNER_TELEGRAM_ID`,
+`WEBHOOK_URL`, `WEBHOOK_SECRET`) instead of quietly using the local defaults.
+
+Locally, use a second (dev) bot from @BotFather: the real one's messages go to Render, and
+`run` refuses a token that has a webhook (polling would switch the hosted bot off).
 
 ## Checks
 

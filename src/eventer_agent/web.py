@@ -30,16 +30,24 @@ from telegram import Update
 from telegram.ext import Application
 
 from eventer_agent import __version__
-from eventer_agent.bot.application import set_menu
+from eventer_agent.agent.errors import where
+from eventer_agent.bot.application import ALLOWED_UPDATES, set_menu
 from eventer_agent.gateway.keep_warm import KeepWarm
 
 log = logging.getLogger(__name__)
 
 WEBHOOK_PATH = "/telegram/webhook"
 SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
-# Only what a handler takes: new messages and button taps (edits are ignored anyway).
-ALLOWED_UPDATES = ["message", "callback_query"]
 RECENT_UPDATES = 1000  # remembered update ids: Telegram resends an update it thinks got lost
+
+
+class StartupFailed(RuntimeError):
+    """Startup didn't finish; the reason is logged just before (by type and place). Raised
+    from None and without the original's text: uvicorn prints what reaches it, and an
+    error's text can hold the bot token (Telegram's URLs contain it)."""
+
+    def __init__(self) -> None:
+        super().__init__("startup failed - see the line logged before this one")
 
 
 class RecentUpdates:
@@ -75,9 +83,14 @@ def build_web_app(
             update = Update.de_json(await request.json(), application.bot)
         except (json.JSONDecodeError, ValueError, TypeError, KeyError):
             return Response(status_code=400)
-        if update is None or recent.seen(update.update_id):
-            return Response(status_code=200)
-        await application.update_queue.put(update)
+        try:
+            if update is not None and not recent.seen(update.update_id):
+                await application.update_queue.put(update)
+        except Exception as error:  # noqa: BLE001 - logged here by type and place, not by uvicorn
+            # 200 anyway: Telegram would resend the same update again and again.
+            log.error(
+                "webhook update not queued: error=%s at %s", type(error).__name__, where(error)
+            )
         return Response(status_code=200)
 
     async def health(request: Request) -> Response:
@@ -85,15 +98,20 @@ def build_web_app(
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
-        await application.initialize()  # getMe: the bot's username, a checked token
-        await set_menu(application)  # post_init only runs under run_polling / run_webhook
-        await application.bot.set_webhook(
-            url=public_url.rstrip("/") + WEBHOOK_PATH,
-            secret_token=secret,
-            max_connections=1,
-            allowed_updates=ALLOWED_UPDATES,
-        )
-        await application.start()  # takes updates off the queue (bot/updates.py)
+        try:
+            await application.initialize()  # getMe: a checked token
+            await set_menu(application)  # post_init only runs under run_polling / run_webhook
+            await application.bot.set_webhook(
+                url=public_url.rstrip("/") + WEBHOOK_PATH,
+                secret_token=secret,
+                max_connections=1,
+                allowed_updates=ALLOWED_UPDATES,
+            )
+            await application.start()  # takes updates off the queue (bot/updates.py)
+        except Exception as error:
+            # Logged here by type and place; uvicorn then exits (Render restarts the service).
+            log.error("startup failed: error=%s at %s", type(error).__name__, where(error))
+            raise StartupFailed from None
         log.info("webhook set; answering at %s%s", public_url.rstrip("/"), WEBHOOK_PATH)
         # A plain background task, not a task group: yielding inside a task group from an
         # async generator is fragile (the lifespan is one).

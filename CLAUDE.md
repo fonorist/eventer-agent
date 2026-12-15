@@ -120,5 +120,14 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   runs every branch / pull / commit command.
 - Hosted = `eventer-agent serve` (web.py): webhook with a secret header, 200 at once, updates on
   python-telegram-bot's queue; ONE instance only (each chat's order is in memory). Locally =
-  `eventer-agent run` (polling) with a separate DEV bot token: one bot can't have both.
+  `eventer-agent run` (polling) with a separate DEV bot token: one bot can't have both (`run`
+  refuses a token with a webhook). `ALLOWED_UPDATES` (bot/application.py) is the one list of
+  update kinds for both; a new handler kind goes there (a test checks).
+- **Never deploy while guests are chatting** (from Dec 20 especially): during a Render deploy the
+  old and new instance overlap, and per-chat order only holds inside one process. Deploys are
+  manual (`render.yaml`: autoDeployTrigger off); the old instance gets 200 s to finish answers.
+- `serve` refuses local defaults (SQLite, local eventer-mcp, no owner): a new hosted setting
+  that has a local default must be added to `Settings.require_hosted`.
+- Logs: `cli.NoErrorText` is on the root handler - any record with an exception keeps type and
+  place only. Still log errors by type and `where()` ourselves; the filter is the backstop.
 - On Windows the working tree is CRLF; when inspecting from Linux use `git -c core.autocrlf=true status`.
