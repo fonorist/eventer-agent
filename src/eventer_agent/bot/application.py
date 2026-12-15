@@ -9,6 +9,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Mess
 
 from eventer_agent.agent.texts import TEXTS, Lang
 from eventer_agent.bot import handlers
+from eventer_agent.bot.updates import ChatOrderedProcessor
 from eventer_agent.front import Front
 
 log = logging.getLogger(__name__)
@@ -45,8 +46,27 @@ async def set_menu(app: Application) -> None:
         log.warning("command menu not set: error=%s", type(error).__name__)
 
 
+def acted_on(app: Application, update: object) -> bool:
+    """Whether any registered handler takes this update - asked of the handlers
+    themselves, so it can't drift from them (a new handler counts by itself). Updates no
+    handler takes (an edited text, a group message today) must not take a place in a
+    chat's line or trigger "one moment" (bot/updates.py)."""
+    return any(handler.check_update(update) for group in app.handlers.values() for handler in group)
+
+
 def build_application(telegram_token: str, front: Front) -> Application:
-    app = Application.builder().token(telegram_token).post_init(set_menu).build()
+    def counts(update: object) -> bool:
+        return acted_on(app, update)  # `app` is assigned below, before any update arrives
+
+    app = (
+        Application.builder()
+        .token(telegram_token)
+        # Several chats at once, each chat in order (bot/updates.py): one answer can take
+        # minutes (Claude, a waking eventer-mcp), and nobody else must wait behind it.
+        .concurrent_updates(ChatOrderedProcessor(counts=counts))
+        .post_init(set_menu)
+        .build()
+    )
     app.bot_data[handlers.FRONT] = front
     app.add_handler(CommandHandler("start", handlers.start, filters=PRIVATE))
     app.add_handler(CommandHandler("help", handlers.help_command))

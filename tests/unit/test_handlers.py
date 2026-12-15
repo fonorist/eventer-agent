@@ -401,3 +401,21 @@ async def test_unhandled_errors_are_logged_by_type_only(caplog: pytest.LogCaptur
 )
 def test_only_known_buttons_reach_the_tap_handler(data: str, matches: bool) -> None:
     assert bool(re.match(handlers.TAPS, data)) is matches
+
+
+async def test_a_tap_leaves_the_acknowledgement_to_the_update_processor() -> None:
+    """bot/updates.py acknowledges every tap a handler takes; answering again here would
+    only cost a round-trip (and be refused)."""
+    # Arrange
+    front = FakeFront()
+    update, query, message = _tap(f"{handlers.NAME_YES}:3")
+
+    # Act
+    await handlers.tapped(update, _context(front)[0])
+
+    # Assert - the front desk ran, the reply went out, no second answer
+    assert (front.calls, _sent(message), query.answer.await_count) == (
+        [("name_confirmed", (DANA, 3))],
+        [("Welcome!", "remove keyboard")],
+        0,
+    )

@@ -34,6 +34,7 @@ from eventer_agent.db import Person, make_engine
 from eventer_agent.front import (
     DISPLAY_NAME_MAX,
     FORGET_BUTTON_SECONDS,
+    FORGET_TAP_GRACE,
     JOIN_TURN_TEXT,
     Front,
     Reply,
@@ -718,7 +719,7 @@ async def test_an_old_forget_button_does_nothing(
     desk = _desk(agent_db, admin, gateway, now=lambda: clock[0])
     await _sign_up(desk, OWNER, "George")
     asked = desk.front.on_forget(_visitor(OWNER, "George"))
-    clock[0] += FORGET_BUTTON_SECONDS + 1
+    clock[0] += FORGET_BUTTON_SECONDS + FORGET_TAP_GRACE + 1
 
     # Act
     reply = await desk.front.on_forget_confirmed(

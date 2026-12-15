@@ -4,13 +4,19 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from telegram import Chat, Message, MessageEntity, Update, User
+from telegram import CallbackQuery, Chat, Message, MessageEntity, PhotoSize, Update, User
 from telegram.error import NetworkError
-from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler
+from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 from eventer_agent.agent.texts import HE
 from eventer_agent.bot import handlers
-from eventer_agent.bot.application import PRIVATE_TEXT, build_application, menu_commands, set_menu
+from eventer_agent.bot.application import (
+    PRIVATE_TEXT,
+    acted_on,
+    build_application,
+    menu_commands,
+    set_menu,
+)
 from eventer_agent.front import Front
 
 FRONT = cast(Front, object())  # only stored, never used here
@@ -162,3 +168,78 @@ def test_the_menu_texts_are_in_the_persons_language() -> None:
 
 def test_the_menu_is_set_when_the_bot_starts() -> None:
     assert build_application("123456:test-token", FRONT).post_init is set_menu
+
+
+# Command handlers compare "/cmd@<bot>" with the bot's username, so messages need a bot.
+BOT = SimpleNamespace(username="fonorist_eventer_bot")
+
+
+def _with_bot(update: Update) -> Update:
+    message = update.message or update.edited_message
+    if message is not None:
+        message.set_bot(BOT)  # type: ignore[arg-type]
+    return update
+
+
+def _tap_update(data: str) -> Update:
+    message = _text_update("hi", Chat.PRIVATE).message
+    assert message is not None
+    query = CallbackQuery(id="q", from_user=DANA, chat_instance="c", message=message, data=data)
+    return Update(update_id=2, callback_query=query)
+
+
+@pytest.mark.parametrize(
+    ("update", "expected"),
+    [
+        (_text_update("hello", Chat.PRIVATE), True),
+        (_text_update("/forget", Chat.PRIVATE), True),
+        (_text_update("hello", Chat.PRIVATE, edited=True), False),  # ignored on purpose
+        (_text_update("hello", Chat.GROUP), False),  # no handler takes group text (yet)
+        (_text_update("/help", Chat.GROUP), True),
+        (_tap_update("name:yes:3"), True),
+        (_tap_update("forget:yes"), False),  # an old button format: no handler takes it
+        (Update(update_id=3), False),
+        ("not an update", False),
+    ],
+    ids=[
+        "message",
+        "command",
+        "edit",
+        "group_text",
+        "group_help",
+        "our_tap",
+        "old_tap",
+        "empty",
+        "other",
+    ],
+)
+def test_an_update_counts_exactly_when_a_handler_takes_it(update: object, expected: bool) -> None:
+    # Arrange
+    app = build_application("123456:test-token", FRONT)
+    if isinstance(update, Update):
+        _with_bot(update)
+
+    # Act + Assert
+    assert acted_on(app, update) is expected
+
+
+def test_a_new_handler_counts_by_itself() -> None:
+    """Derived from the handlers, so B7's receipt photos (say) need no second list. (The
+    old hand-made list counted only messages with text: a photo never counted.)"""
+    # Arrange - a real photo message; no handler takes photos yet
+    app = build_application("123456:test-token", FRONT)
+    receipt = Message(
+        message_id=9,
+        date=None,  # type: ignore[arg-type]  # not used by the filters
+        chat=Chat(id=10, type=Chat.PRIVATE),
+        from_user=DANA,
+        photo=(PhotoSize(file_id="f", file_unique_id="u", width=800, height=600),),
+    )
+    photo = _with_bot(Update(update_id=5, message=receipt))
+    before = acted_on(app, photo)
+
+    # Act
+    app.add_handler(MessageHandler(filters.PHOTO & filters.ChatType.PRIVATE, handlers.chat))
+
+    # Assert - the same update, before and after
+    assert (before, acted_on(app, photo)) == (False, True)
