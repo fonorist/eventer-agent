@@ -25,10 +25,11 @@ class FakeBot:
     """What Message.reply_text / CallbackQuery.answer call, recorded. `answer_delay` makes
     acknowledging a tap take as long as a real network call."""
 
-    def __init__(self, answer_delay: float = 0.0) -> None:
+    def __init__(self, answer_delay: float = 0.0, answer_error: Exception | None = None) -> None:
         self.sent: list[str] = []
         self.answered: list[str] = []
         self.answer_delay = answer_delay
+        self.answer_error = answer_error
 
     async def send_message(self, chat_id: int, text: str, **kwargs: Any) -> None:
         self.sent.append(text)
@@ -37,6 +38,8 @@ class FakeBot:
         self, callback_query_id: str, text: str | None = None, **kwargs: Any
     ) -> None:
         await anyio.sleep(self.answer_delay)
+        if self.answer_error is not None:
+            raise self.answer_error
         self.answered.append(text or "")
 
 
@@ -312,3 +315,36 @@ async def test_an_acknowledgement_task_doesnt_linger() -> None:
 
     # Assert - the background task finished and was let go
     assert processor._acks == set()  # noqa: SLF001
+
+
+async def test_shutdown_lets_the_last_acknowledgements_finish() -> None:
+    # Arrange - a slow acknowledgement still running
+    processor = ChatOrderedProcessor(counts=EVERYTHING)
+    bot = FakeBot(answer_delay=0.1)
+    await processor.process_update(_tap(1, bot), anyio.sleep(0))
+
+    # Act
+    await processor.shutdown()
+
+    # Assert
+    assert (bot.answered, processor._acks) == ([""], set())  # noqa: SLF001
+
+
+async def test_an_unexpected_acknowledgement_error_is_logged_by_type_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Not a TelegramError (those are expected and ignored): logged like every other error -
+    type and place, never its text, never a traceback."""
+    # Arrange
+    processor = ChatOrderedProcessor(counts=EVERYTHING)
+    bot = FakeBot(answer_error=ValueError("secret detail"))
+
+    # Act
+    await processor.process_update(_tap(1, bot), anyio.sleep(0))
+    await processor.shutdown()
+
+    # Assert
+    with check:
+        assert "tap acknowledgement failed: error=ValueError at updates.py:" in caplog.text
+    with check:
+        assert "secret detail" not in caplog.text and "Traceback" not in caplog.text

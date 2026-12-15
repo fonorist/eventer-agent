@@ -37,6 +37,7 @@ from telegram import Update
 from telegram.error import TelegramError
 from telegram.ext import BaseUpdateProcessor
 
+from eventer_agent.agent.errors import where
 from eventer_agent.agent.texts import TEXTS, lang_of
 
 log = logging.getLogger(__name__)
@@ -91,7 +92,17 @@ class ChatOrderedProcessor(BaseUpdateProcessor):
         if isinstance(update, Update) and update.callback_query is not None:
             task = asyncio.get_running_loop().create_task(_acknowledge_tap(update))
             self._acks.add(task)
-            task.add_done_callback(self._acks.discard)
+            task.add_done_callback(self._acknowledged)
+
+    def _acknowledged(self, task: asyncio.Task[None]) -> None:
+        self._acks.discard(task)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:  # by type and place only, like every other error (CLAUDE.md)
+            log.error(
+                "tap acknowledgement failed: error=%s at %s", type(error).__name__, where(error)
+            )
 
     def _lock(self, chat_id: int) -> anyio.Lock:
         lock = self._chat_locks.get(chat_id)
@@ -104,7 +115,8 @@ class ChatOrderedProcessor(BaseUpdateProcessor):
         """Nothing to set up."""
 
     async def shutdown(self) -> None:
-        """Nothing to free."""
+        """Let the last tap acknowledgements finish (they're short and never raise)."""
+        await asyncio.gather(*self._acks, return_exceptions=True)
 
 
 def _chat_of(update: object) -> int | None:

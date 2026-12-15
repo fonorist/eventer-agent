@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from telegram import CallbackQuery, Chat, Message, MessageEntity, Update, User
+from telegram import CallbackQuery, Chat, Message, MessageEntity, PhotoSize, Update, User
 from telegram.error import NetworkError
 from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
@@ -224,14 +224,22 @@ def test_an_update_counts_exactly_when_a_handler_takes_it(update: object, expect
 
 
 def test_a_new_handler_counts_by_itself() -> None:
-    """Derived from the handlers, so B7's receipt photos (say) need no second list."""
-    # Arrange
+    """Derived from the handlers, so B7's receipt photos (say) need no second list. (The
+    old hand-made list counted only messages with text: a photo never counted.)"""
+    # Arrange - a real photo message; no handler takes photos yet
     app = build_application("123456:test-token", FRONT)
-    photo = _with_bot(_text_update("receipt", Chat.PRIVATE))
-    before = acted_on(app, Update(update_id=5, message=None))
+    receipt = Message(
+        message_id=9,
+        date=None,  # type: ignore[arg-type]  # not used by the filters
+        chat=Chat(id=10, type=Chat.PRIVATE),
+        from_user=DANA,
+        photo=(PhotoSize(file_id="f", file_unique_id="u", width=800, height=600),),
+    )
+    photo = _with_bot(Update(update_id=5, message=receipt))
+    before = acted_on(app, photo)
 
     # Act
-    app.add_handler(MessageHandler(filters.ALL, handlers.chat))
+    app.add_handler(MessageHandler(filters.PHOTO & filters.ChatType.PRIVATE, handlers.chat))
 
-    # Assert
+    # Assert - the same update, before and after
     assert (before, acted_on(app, photo)) == (False, True)
