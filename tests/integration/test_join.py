@@ -18,12 +18,14 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx2
 import pytest
 from pytest_check import check
 from sqlalchemy import Engine, text
 from sqlmodel import Session, select
 
+from eventer_agent import front as front_module
 from eventer_agent.accounts import DbAccounts
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.loop import Agent
@@ -86,7 +88,7 @@ def _desk(
         conversation=Conversation(agent, history=history, today=lambda: TODAY),
         admin=admin,
         gateway=join_gateway or gateway,
-        usage=DbUsage(engine),
+        usage=DbUsage(engine, model="claude-test"),
         owner_id=OWNER,
         daily_limit=daily_limit,
         today=lambda: TODAY,
@@ -1181,3 +1183,52 @@ async def test_a_lost_cost_row_never_costs_the_answer(
 
     # Assert
     assert (reply, "cost not recorded: error=RuntimeError" in caplog.text) == (Reply("Hi!"), True)
+
+
+async def test_a_claude_outage_doesnt_use_up_the_day(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    """The first Claude call failed: nothing was paid, so the place is given back."""
+    # Arrange - a limit of 1
+    claude = ScriptedClaude([fails(RuntimeError("overloaded")), says("Here now.")])
+    desk = _desk(agent_db, admin, gateway, claude, daily_limit=1)
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+    await _sign_up(desk, DANA, "Dana", code)
+
+    # Act
+    first = await desk.front.on_text(_visitor(DANA), "hi")
+    second = await desk.front.on_text(_visitor(DANA), "hi again")
+
+    # Assert
+    assert (first.text == EN.our_bug, second, len(_costs(agent_db))) == (
+        True,
+        Reply("Here now."),
+        1,
+    )
+
+
+async def test_a_stuck_cost_write_doesnt_hold_the_reply_back(
+    agent_db: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reply is sent after the cost write: it gets its own short limit, not the 180 s
+    of a whole answer."""
+    # Arrange - a database that never answers the write
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("Hi!")]))
+    await _sign_up(desk, OWNER, "George")
+
+    async def stuck(row_id: int, calls: object) -> None:
+        await anyio.sleep(60)
+
+    monkeypatch.setattr(desk.front._usage, "record", stuck)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(front_module, "COST_WRITE_SECONDS", 0.1)
+
+    # Act
+    with caplog.at_level(logging.ERROR), anyio.fail_after(5):
+        reply = await desk.front.on_text(_visitor(OWNER, "George"), "hi")
+
+    # Assert
+    assert (reply, "cost not recorded: error=TimeoutError" in caplog.text) == (Reply("Hi!"), True)

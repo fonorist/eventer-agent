@@ -138,11 +138,11 @@ class Conversation:
             "cache_write=%d output_tokens=%d",
             reply.stop,
             ",".join(progress.tool_calls) or "-",
-            len(reply.usage),
-            sum(u.input_tokens for u in reply.usage),
-            sum(u.cache_read_input_tokens or 0 for u in reply.usage),
-            sum(u.cache_creation_input_tokens or 0 for u in reply.usage),
-            sum(u.output_tokens for u in reply.usage),
+            len(progress.usage),
+            sum(u.input_tokens for u in progress.usage),
+            sum(u.cache_read_input_tokens or 0 for u in progress.usage),
+            sum(u.cache_creation_input_tokens or 0 for u in progress.usage),
+            sum(u.output_tokens for u in progress.usage),
         )
 
     async def reset(self, chat_id: int) -> None:

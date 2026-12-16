@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import anyio
-from sqlalchemy import JSON, BigInteger, Column, Engine
+from sqlalchemy import JSON, BigInteger, Column, Engine, Index
 from sqlalchemy.orm import registry
 from sqlmodel import Field, Session, SQLModel, create_engine
 
@@ -81,21 +81,33 @@ class Turn(AgentTable, table=True):
 
 class AnswerCost(AgentTable, table=True):
     """One message that went to Claude (B4): it counts toward the person's daily limit,
-    and holds what the answer cost in tokens. Written BEFORE Claude is called, so an answer
-    that fails or is cut off still counts (it may have cost tokens); filled in after. No
-    text here - only who, when and how many tokens. /forget blanks who (the totals stay
-    for the party's cost)."""
+    and holds what the answer cost in tokens. Written BEFORE Claude is called (an "answer
+    started" mark) and finished after (`finished_at`). A row never finished = an answer a
+    restart cut off (Render gives 30 s on a deploy): B4 part 2 tells those people at
+    startup that something may have been done - hence chat_id + lang. An answer that never
+    reached Claude costs nothing and its row is removed (usage.py). No text here - only
+    who, when and how many tokens. /forget blanks who (the totals stay for the party's cost).
+
+    The columns are final before the first deploy: there are no migrations (see above), so
+    everything part 2 (prices, /stats, the startup note) and B10 (models) need is here."""
+
+    __table_args__ = (Index("ix_answercost_person_day", "telegram_user_id", "day"),)
 
     id: int | None = Field(default=None, primary_key=True)
-    telegram_user_id: int = Field(sa_column=Column(BigInteger, index=True, nullable=False))
+    telegram_user_id: int = Field(sa_column=Column(BigInteger, nullable=False))
     chat_id: int = Field(sa_column=Column(BigInteger, nullable=False))
-    day: date = Field(index=True)  # in Israel: the daily limit restarts at midnight there
+    lang: str  # the person's language at the time (texts.Lang): for the startup note
+    day: date  # in Israel: the daily limit restarts at midnight there
+    model: str  # prices differ per model; B10 compares models
     claude_calls: int = 0
     input_tokens: int = 0  # not cached
     cache_read_tokens: int = 0
-    cache_write_tokens: int = 0
+    # Cache writes cost differently by lifetime (part 2 may use the 1-hour one).
+    cache_write_5m_tokens: int = 0
+    cache_write_1h_tokens: int = 0
     output_tokens: int = 0
-    created_at: datetime = Field(default_factory=utcnow)
+    created_at: datetime = Field(default_factory=utcnow)  # the answer started
+    finished_at: datetime | None = None  # None: still running, or cut off by a restart
 
 
 def database_url(url: str) -> str:

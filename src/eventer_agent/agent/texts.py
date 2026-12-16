@@ -166,7 +166,10 @@ EN = Texts(
         "That's {limit} messages today - my limit for one person per day. Write to me again "
         "tomorrow (it restarts at midnight, Israel time)."
     ),
-    text_only="I can only read text messages for now - please write it in words.",
+    text_only=(
+        "I can't open voice messages, photos or stickers yet - please write it to me as a "
+        "text message."
+    ),
     cmd_help="What I can do",
     cmd_reset="Forget our recent conversation",
     cmd_forget="Delete your messages and account here",
@@ -243,7 +246,9 @@ HE = Texts(
         "זה כבר {limit} הודעות היום - המגבלה שלי לאדם אחד ביום. כתבו לי שוב מחר "
         "(היא מתחילה מחדש בחצות, שעון ישראל)."
     ),
-    text_only="כרגע אני קורא רק הודעות טקסט - בבקשה כתבו את זה במילים.",
+    text_only=(
+        "אני עוד לא יכול לפתוח הודעות קוליות, תמונות או מדבקות - בבקשה כתבו לי את זה בהודעת טקסט."
+    ),
     cmd_help="מה אני יודע לעשות",
     cmd_reset="לשכוח את השיחה האחרונה שלנו",
     cmd_forget="למחוק את ההודעות והחשבון שלך כאן",
@@ -334,7 +339,9 @@ RU = Texts(
         "Это уже {limit} сообщений за сегодня - мой лимит для одного человека в день. Напиши "
         "мне снова завтра (лимит обновляется в полночь по израильскому времени)."
     ),
-    text_only="Пока я понимаю только текстовые сообщения - пожалуйста, напиши это словами.",
+    text_only=(
+        "Я пока не умею открывать голосовые, фото и стикеры - пожалуйста, напиши мне это текстом."
+    ),
     busy=(
         "Минутку - я ещё отвечаю на твои предыдущие сообщения. Отправь это снова, когда я закончу."
     ),

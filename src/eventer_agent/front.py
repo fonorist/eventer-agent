@@ -47,6 +47,8 @@ from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway
 from eventer_agent.usage import DAILY_MESSAGE_LIMIT, DbUsage
 
+COST_WRITE_SECONDS = 10  # recording what an answer cost; the reply waits for it
+
 log = logging.getLogger(__name__)
 
 DISPLAY_NAME_MAX = 40  # eventer-mcp allows 60; 40 reads well in guest lists and chats
@@ -225,6 +227,7 @@ class Front:
                 cost_row = await self._usage.take(
                     user_id=visitor.user_id,
                     chat_id=visitor.chat_id,
+                    lang=visitor.lang,
                     day=self._today(),
                     limit=None if self._is_owner(visitor) else self._daily_limit,
                 )
@@ -283,9 +286,11 @@ class Front:
         return Reply(TEXTS[visitor.lang].forget_ask, confirm_forget=int(self._now()))
 
     async def _record_cost(self, cost_row: int, progress: Progress) -> None:
-        """Never fails the answer: a lost cost row only makes the totals a bit low."""
+        """Never fails the answer: a lost cost row only makes the totals a bit low (and
+        looks like a cut answer to part 2's startup note). Its own short limit: the reply is
+        sent after this, so a stuck database must not hold a finished answer back."""
         try:
-            with anyio.fail_after(self._timeout):
+            with anyio.fail_after(COST_WRITE_SECONDS):
                 await self._usage.record(cost_row, progress.usage)
         except Exception as error:
             log.error("cost not recorded: error=%s at %s", type(error).__name__, where(error))

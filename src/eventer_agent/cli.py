@@ -132,7 +132,7 @@ def build_front(settings: Settings, *, bot_username: str | None = None) -> Front
         conversation=Conversation(_agent(settings, gateway, bot_username), history=history),
         admin=AdminClient(settings.eventer_mcp_url, settings.eventer_admin_key),
         gateway=gateway,
-        usage=DbUsage(engine),
+        usage=DbUsage(engine, model=settings.model),
         owner_id=settings.owner_telegram_id,
     )
 

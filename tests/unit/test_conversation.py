@@ -53,18 +53,15 @@ class FakeAgent:
             await anyio.sleep(60)
         if self.error:
             raise self.error
-        return AgentReply(
-            text=self.text,
-            stop="done",
-            usage=[
-                Usage(
-                    input_tokens=100,
-                    output_tokens=20,
-                    cache_read_input_tokens=80,
-                    cache_creation_input_tokens=7,
-                )
-            ],
+        progress.usage.append(
+            Usage(
+                input_tokens=100,
+                output_tokens=20,
+                cache_read_input_tokens=80,
+                cache_creation_input_tokens=7,
+            )
         )
+        return AgentReply(text=self.text, stop="done")
 
 
 GEORGE = Account(token="etk_george", display_name="George")
