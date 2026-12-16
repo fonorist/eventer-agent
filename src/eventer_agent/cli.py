@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import logging
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -44,17 +45,25 @@ CLAUDE_TIMEOUT_SECONDS = 60.0  # one Claude call; the whole answer has its own l
 
 
 class NoErrorText(logging.Filter):
-    """The last guard for "errors are logged by type and place, never as text": a record
-    that carries an exception (a library's log.exception, uvicorn's "Exception in ASGI
-    application") keeps its message plus the error's type and place, without the error's
-    text or traceback - those can hold the bot token or a guest's words. A message that IS
-    a traceback (uvicorn prints a failed startup that way) is replaced; our own line
-    before it already says what failed."""
+    """The last guard for "errors are logged by type and place, never as text".
+
+    A record that carries an exception (a library's log.exception, uvicorn's "Exception in
+    ASGI application", asyncio's "Task exception was never retrieved") keeps only the first
+    line of its format string, with the placeholders blanked, plus the error's type and
+    place. Its arguments, text and traceback are dropped: libraries fill the error itself
+    or the whole Update into them (python-telegram-bot: "Fetching updates was aborted due
+    to %r", "...for update %s"; asyncio builds the error's repr into the message), and
+    those can hold the bot token or a guest's words. A message that IS a traceback (uvicorn
+    prints a failed startup that way) is replaced; our own line before it says what failed.
+    Records without an exception are left alone: our own lines already log errors by type.
+    """
 
     def filter(self, record: logging.LogRecord) -> bool:
         error = record.exc_info[1] if record.exc_info else None
         if error is not None:
-            record.msg = f"{record.getMessage()} error={type(error).__name__} at {where(error)}"
+            first_line = str(record.msg).split("\n", 1)[0]
+            what = PLACEHOLDER.sub("…", first_line)
+            record.msg = f"{what} error={type(error).__name__} at {where(error)}"
             record.args = None
         elif isinstance(record.msg, str) and record.msg.startswith(TRACEBACK):
             record.msg = "(traceback hidden: errors are logged by type and place)"
@@ -64,6 +73,8 @@ class NoErrorText(logging.Filter):
 
 
 TRACEBACK = "Traceback (most recent call last)"
+# A %-style placeholder (%s, %r, %(name)s, %.2f ...) or a literal %%.
+PLACEHOLDER = re.compile(r"%(?:\([^)]*\))?[-#0 +]*(?:\d+|\*)?(?:\.\d+)?[a-zA-Z%]")
 
 
 def setup_logging(settings: Settings) -> None:

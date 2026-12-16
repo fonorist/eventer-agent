@@ -355,3 +355,58 @@ def test_setup_logging_puts_the_guard_on_the_handlers_once() -> None:
         assert sum(isinstance(f, cli.NoErrorText) for f in handler.filters) == 1
     finally:
         root.removeHandler(handler)
+
+
+def _failing(text: str) -> Any:
+    try:
+        raise ValueError(text)
+    except ValueError as error:
+        return (type(error), error, error.__traceback__)
+
+
+@pytest.mark.parametrize(
+    ("msg", "args", "shown"),
+    [
+        (  # python-telegram-bot _application.py: the error's repr in the arguments
+            "Fetching updates was aborted due to %r. Suppressing exception to ensure "
+            "graceful shutdown.",
+            (ValueError("guest wrote: secret words"),),
+            "Fetching updates was aborted due to …. Suppressing exception",
+        ),
+        (  # python-telegram-bot: the whole Update (a guest's text) in the arguments
+            "Error while building CallbackContext for update %s. Update will not be processed.",
+            ("Update(message=Message(text='secret words'))",),
+            "Error while building CallbackContext for update …. Update will not be processed.",
+        ),
+        (  # asyncio: the error's repr built into the message itself, no arguments
+            "Task exception was never retrieved\nfuture: <Task finished "
+            "exception=ValueError('secret words')>",
+            None,
+            "Task exception was never retrieved",
+        ),
+        (  # named placeholders and %% too
+            "%(what)s failed at 100%% for %(who)s",
+            ({"what": "secret words", "who": "secret words"},),
+            "… failed at 100… for …",
+        ),
+    ],
+    ids=["ptb_error_repr", "ptb_update", "asyncio_task", "named"],
+)
+def test_a_librarys_error_log_keeps_what_happened_not_the_text(
+    msg: str, args: Any, shown: str
+) -> None:
+    """Libraries fill the error or the Update into the message: only the first line of the
+    format string stays, placeholders blanked."""
+    # Arrange
+    record = _record(msg=msg, args=args, exc_info=_failing("secret words"))
+
+    # Act
+    cli.NoErrorText().filter(record)
+    line = logging.Formatter("%(message)s").format(record)
+
+    # Assert
+    assert (shown in line, "error=ValueError at test_cli.py:" in line, "secret" in line) == (
+        True,
+        True,
+        False,
+    )

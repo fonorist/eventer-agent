@@ -126,8 +126,12 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - **Never deploy while guests are chatting** (from Dec 20 especially): during a Render deploy the
   old and new instance overlap, and per-chat order only holds inside one process. Deploys are
   manual (`render.yaml`: autoDeployTrigger off); the old instance gets 200 s to finish answers.
+  The same goes for eventer-mcp: it auto-deploys on every merge to its main, which restarts it
+  mid-answer - no P1 merges while guests are chatting (or turn its auto-deploy off in Render).
 - `serve` refuses local defaults (SQLite, local eventer-mcp, no owner): a new hosted setting
   that has a local default must be added to `Settings.require_hosted`.
-- Logs: `cli.NoErrorText` is on the root handler - any record with an exception keeps type and
-  place only. Still log errors by type and `where()` ourselves; the filter is the backstop.
+- Logs: `cli.NoErrorText` is on the root handler - any record with an exception keeps the first
+  line of its format string (placeholders blanked) plus the error's type and place; its
+  arguments, text and traceback are dropped. Records WITHOUT an exception are not touched, so
+  our own lines must still log errors by type and `where()`, never `%s` of an error.
 - On Windows the working tree is CRLF; when inspecting from Linux use `git -c core.autocrlf=true status`.
