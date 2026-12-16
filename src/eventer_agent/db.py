@@ -11,12 +11,12 @@ What's in here is private (names, messages, encrypted tokens): never log row con
 """
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import anyio
-from sqlalchemy import JSON, BigInteger, Column, Engine
+from sqlalchemy import JSON, BigInteger, Column, Engine, Index
 from sqlalchemy.orm import registry
 from sqlmodel import Field, Session, SQLModel, create_engine
 
@@ -79,6 +79,37 @@ class Turn(AgentTable, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class AnswerCost(AgentTable, table=True):
+    """One message that went to Claude (B4): it counts toward the person's daily limit,
+    and holds what the answer cost in tokens. Written BEFORE Claude is called (an "answer
+    started" mark) and finished after (`finished_at`). A row never finished = an answer a
+    restart cut off (Render gives 30 s on a deploy): B4 part 2 tells those people at
+    startup that something may have been done - hence chat_id + lang. An answer that never
+    reached Claude costs nothing and its row is removed (usage.py). No text here - only
+    who, when and how many tokens. /forget blanks who (the totals stay for the party's cost).
+
+    The columns are final before the first deploy: there are no migrations (see above), so
+    everything part 2 (prices, /stats, the startup note) and B10 (models) need is here."""
+
+    __table_args__ = (Index("ix_answercost_person_day", "telegram_user_id", "day"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    telegram_user_id: int = Field(sa_column=Column(BigInteger, nullable=False))
+    chat_id: int = Field(sa_column=Column(BigInteger, nullable=False))
+    lang: str  # the person's language at the time (texts.Lang): for the startup note
+    day: date  # in Israel: the daily limit restarts at midnight there
+    model: str  # prices differ per model; B10 compares models
+    claude_calls: int = 0
+    input_tokens: int = 0  # not cached
+    cache_read_tokens: int = 0
+    # Cache writes cost differently by lifetime (part 2 may use the 1-hour one).
+    cache_write_5m_tokens: int = 0
+    cache_write_1h_tokens: int = 0
+    output_tokens: int = 0
+    created_at: datetime = Field(default_factory=utcnow)  # the answer started
+    finished_at: datetime | None = None  # None: still running, or cut off by a restart
+
+
 def database_url(url: str) -> str:
     """Neon gives `postgresql://...`, which SQLAlchemy would open with psycopg2 (not
     installed); the bot uses psycopg 3."""
@@ -88,13 +119,29 @@ def database_url(url: str) -> str:
     return url
 
 
+POSTGRES_TIMEOUT_SECONDS = 10  # connecting, and each statement
+
+
+def connect_args(url: str) -> dict[str, Any]:
+    """Driver time limits for Postgres. `anyio.fail_after` around a database call can't
+    interrupt the worker thread it runs in (run_in_session), so without these a hanging
+    Neon connection would block for minutes - and the reply and the chat's lock with it.
+    (`options` needs Neon's DIRECT connection: its pooler refuses startup options.)"""
+    if not url.startswith("postgresql"):
+        return {}  # SQLite: its own 5 s wait for a locked file
+    return {
+        "connect_timeout": POSTGRES_TIMEOUT_SECONDS,
+        "options": f"-c statement_timeout={POSTGRES_TIMEOUT_SECONDS * 1000}",
+    }
+
+
 def make_engine(url: str) -> Engine:
     """An engine for `url`. A local SQLite file gets its folder created."""
     url = database_url(url)
     if url.startswith("sqlite:///") and url != "sqlite:///:memory:":
         Path(url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
     # pool_pre_ping: Neon closes idle connections; check before use instead of failing.
-    return create_engine(url, pool_pre_ping=True)
+    return create_engine(url, pool_pre_ping=True, connect_args=connect_args(url))
 
 
 def init_db(engine: Engine) -> None:
@@ -102,9 +149,17 @@ def init_db(engine: Engine) -> None:
     AgentTable.metadata.create_all(engine)
 
 
-async def run_in_session[T](engine: Engine, work: Callable[[Session], T]) -> T:
+async def run_in_session[T](
+    engine: Engine, work: Callable[[Session], T], *, abandon_on_cancel: bool = False
+) -> T:
     """`work(session)` in one transaction, in a worker thread: database calls block, and a
-    slow Neon round trip must not stop the bot from answering others."""
+    slow Neon round trip must not stop the bot from answering others.
+
+    A time limit around this waits for the thread to finish (it can't be interrupted) -
+    the driver timeouts (`connect_args`) bound that. abandon_on_cancel=True stops waiting at
+    once and lets the thread finish alone: ONLY for writes whose late success is harmless
+    (a cost row). Never for sign-up steps: the person would hear "failed" while the
+    transaction still commits."""
 
     def in_thread() -> T:
         with Session(engine, expire_on_commit=False) as session:
@@ -112,4 +167,4 @@ async def run_in_session[T](engine: Engine, work: Callable[[Session], T]) -> T:
             session.commit()
             return result
 
-    return await anyio.to_thread.run_sync(in_thread)
+    return await anyio.to_thread.run_sync(in_thread, abandon_on_cancel=abandon_on_cancel)

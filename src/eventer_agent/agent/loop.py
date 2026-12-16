@@ -65,13 +65,15 @@ class Progress:
     # (time limit, dropped connection, read timeout), the server may well have saved it:
     # the person must hear "I may have done this", never a bare "try again".
     in_flight: str | None = None
+    # One per Claude call, also when the answer then fails: what it cost (the log line,
+    # usage.py). The only place the tokens are kept.
+    usage: list[Usage] = field(default_factory=list)
 
 
 @dataclass
 class AgentReply:
     text: str  # "" if Claude gave no text (the caller says so in the person's language)
     stop: Stop  # "done", or why it stopped early
-    usage: list[Usage] = field(default_factory=list)  # one per Claude call (cost in B4)
 
 
 def _text_of(message: Message) -> str:
@@ -154,7 +156,7 @@ class Agent:
                     cache_control={"type": "ephemeral"},
                     **extra,
                 )
-                reply.usage.append(response.usage)
+                progress.usage.append(response.usage)
                 messages.append({"role": "assistant", "content": response.content})
 
                 calls = [block for block in response.content if block.type == "tool_use"]

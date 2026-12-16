@@ -76,7 +76,10 @@ def test_only_the_bots_own_tables_are_created(engine: Engine) -> None:
     tables = sorted(inspect(engine).get_table_names())
 
     # Assert
-    assert (tables, "user" in SQLModel.metadata.tables) == (["person", "signup", "turn"], True)
+    assert (tables, "user" in SQLModel.metadata.tables) == (
+        ["answercost", "person", "signup", "turn"],
+        True,
+    )
 
 
 def test_init_db_twice_keeps_the_data(engine: Engine) -> None:
@@ -282,3 +285,21 @@ async def test_forget_person_deletes_only_their_turns(engine: Engine) -> None:
         [_turn("alex in chat 1"), {"role": "assistant", "content": "b"}],
         [],
     )
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "postgresql+psycopg://bot:pw@neon.example/agent",
+            {"connect_timeout": 10, "options": "-c statement_timeout=10000"},
+        ),
+        ("sqlite:////tmp/agent.db", {}),
+    ],
+    ids=["postgres", "sqlite"],
+)
+def test_postgres_calls_have_driver_time_limits(url: str, expected: dict[str, object]) -> None:
+    """A time limit can't interrupt a database call in its worker thread; these can."""
+    from eventer_agent.db import connect_args
+
+    assert connect_args(url) == expected

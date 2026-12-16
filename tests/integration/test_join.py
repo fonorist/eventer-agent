@@ -24,13 +24,14 @@ from pytest_check import check
 from sqlalchemy import Engine, text
 from sqlmodel import Session, select
 
+from eventer_agent import front as front_module
 from eventer_agent.accounts import DbAccounts
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.loop import Agent
 from eventer_agent.agent.prompts import user_turn
 from eventer_agent.agent.texts import EN, HE, RU, Lang
 from eventer_agent.crypto import TokenBox
-from eventer_agent.db import Person, make_engine
+from eventer_agent.db import AnswerCost, Person, make_engine
 from eventer_agent.front import (
     DISPLAY_NAME_MAX,
     FORGET_BUTTON_SECONDS,
@@ -45,7 +46,8 @@ from eventer_agent.front import (
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
 from eventer_agent.history_store import DbHistory
-from tests.fakes import NewUser, ScriptedClaude, calls, says
+from eventer_agent.usage import DbUsage
+from tests.fakes import NewUser, ScriptedClaude, calls, fails, says
 
 pytestmark = pytest.mark.anyio
 
@@ -73,6 +75,7 @@ def _desk(
     key: str = KEY,
     join_gateway: McpGateway | None = None,
     now: Callable[[], float] = time.time,
+    daily_limit: int = 60,
 ) -> Desk:
     claude = claude or ScriptedClaude([])
     accounts = DbAccounts(engine, TokenBox(key))
@@ -84,7 +87,9 @@ def _desk(
         conversation=Conversation(agent, history=history, today=lambda: TODAY),
         admin=admin,
         gateway=join_gateway or gateway,
+        usage=DbUsage(engine, model="claude-test"),
         owner_id=OWNER,
+        daily_limit=daily_limit,
         today=lambda: TODAY,
         now=now,
     )
@@ -1053,3 +1058,192 @@ def test_every_code_eventer_mcp_makes_is_found() -> None:
 
     codes = [new_invite_code() for _ in range(200)]
     assert [code for code in codes if invite_code_in(f"here: {code}") != code] == []
+
+
+# --- the daily limit and the cost rows (usage.py) ----------------------------------------
+
+
+def _costs(engine: Engine) -> list[AnswerCost]:
+    with Session(engine) as session:
+        return list(session.exec(select(AnswerCost).order_by(AnswerCost.id)))  # type: ignore[arg-type]
+
+
+async def test_a_guest_over_the_daily_limit_is_told_so_and_claude_is_not_asked(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - a limit of 2; Dana joined by link (joining never counts)
+    claude = ScriptedClaude([says("One."), says("Two.")])
+    desk = _desk(agent_db, admin, gateway, claude, daily_limit=2)
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+    await _sign_up(desk, DANA, "Dana", code)
+
+    # Act
+    replies = [await desk.front.on_text(_visitor(DANA), f"message {n}") for n in (1, 2, 3)]
+
+    # Assert - the third is refused in her language, before Claude
+    with check:
+        assert replies == [Reply("One."), Reply("Two."), Reply(EN.daily_limit.format(limit="2"))]
+    with check:
+        assert (len(claude.requests), len(_costs(agent_db))) == (2, 2)
+
+
+async def test_the_owner_has_no_daily_limit_but_is_counted(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange
+    claude = ScriptedClaude([says("One."), says("Two.")])
+    desk = _desk(agent_db, admin, gateway, claude, daily_limit=1)
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    replies = [await desk.front.on_text(_visitor(OWNER, "George"), "hi") for _ in range(2)]
+
+    # Assert
+    assert (replies, len(_costs(agent_db))) == ([Reply("One."), Reply("Two.")], 2)
+
+
+async def test_an_answers_tokens_are_recorded(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - one tool call, then the answer: two Claude calls (the fake's usage each:
+    # 100 in, 20 out, 80 read from the cache)
+    claude = ScriptedClaude([calls("list_my_events"), says("No events yet.")])
+    desk = _desk(agent_db, admin, gateway, claude)
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    await desk.front.on_text(_visitor(OWNER, "George"), "my events?")
+
+    # Assert - who, which day, and the sums; no text anywhere in the row
+    [row] = _costs(agent_db)
+    assert (
+        row.telegram_user_id,
+        row.day,
+        row.claude_calls,
+        row.input_tokens,
+        row.cache_read_tokens,
+        row.output_tokens,
+    ) == (OWNER, TODAY, 2, 200, 160, 40)
+
+
+async def test_a_failed_answer_still_counts_and_keeps_what_it_cost(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """The calls made before the failure were paid for."""
+    # Arrange
+    claude = ScriptedClaude([calls("list_my_events"), fails(RuntimeError("boom"))])
+    desk = _desk(agent_db, admin, gateway, claude)
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "my events?")
+
+    # Assert
+    [row] = _costs(agent_db)
+    assert (reply.text == EN.our_bug, row.claude_calls, row.output_tokens) == (True, 1, 20)
+
+
+async def test_forget_keeps_the_cost_without_whose_it_was(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("Hi!")]))
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+    await _sign_up(desk, DANA, "Dana", code)
+    await desk.front.on_text(_visitor(DANA), "hi")
+    asked = desk.front.on_forget(_visitor(DANA))
+
+    # Act
+    await desk.front.on_forget_confirmed(_visitor(DANA), asked.confirm_forget or 0)
+
+    # Assert
+    assert [(row.telegram_user_id, row.chat_id) for row in _costs(agent_db)] == [(0, 0)]
+
+
+async def test_a_lost_cost_row_never_costs_the_answer(
+    agent_db: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange - recording fails (database gone after the count, say)
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("Hi!")]))
+    await _sign_up(desk, OWNER, "George")
+
+    async def broken(row_id: int, calls: object) -> None:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(desk.front._usage, "record", broken)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    with caplog.at_level(logging.ERROR):
+        reply = await desk.front.on_text(_visitor(OWNER, "George"), "hi")
+
+    # Assert
+    assert (reply, "cost not recorded: error=RuntimeError" in caplog.text) == (Reply("Hi!"), True)
+
+
+async def test_a_claude_outage_doesnt_use_up_the_day(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    """The first Claude call failed: nothing was paid, so the place is given back."""
+    # Arrange - a limit of 1
+    claude = ScriptedClaude([fails(RuntimeError("overloaded")), says("Here now.")])
+    desk = _desk(agent_db, admin, gateway, claude, daily_limit=1)
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+    await _sign_up(desk, DANA, "Dana", code)
+
+    # Act
+    first = await desk.front.on_text(_visitor(DANA), "hi")
+    second = await desk.front.on_text(_visitor(DANA), "hi again")
+
+    # Assert
+    assert (first.text == EN.our_bug, second, len(_costs(agent_db))) == (
+        True,
+        Reply("Here now."),
+        1,
+    )
+
+
+async def test_a_stuck_cost_write_doesnt_hold_the_reply_back(
+    agent_db: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reply is sent after the cost write: it gets its own short limit. Through the
+    REAL run_in_session with the database really stuck: the worker thread blocks on a
+    write lock (SQLite waits 5 s for it), which a time limit alone can't interrupt."""
+    # Arrange - right before the REAL cost write, another connection takes the file's write
+    # lock (the history is saved by then)
+    blocker = agent_db.raw_connection()
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("Hi!")]))
+    await _sign_up(desk, OWNER, "George")
+    usage = desk.front._usage  # pyright: ignore[reportPrivateUsage]
+    real_record = usage.record
+
+    async def record_while_locked(row_id: int, calls: Any) -> None:
+        blocker.cursor().execute("BEGIN IMMEDIATE")
+        await real_record(row_id, calls)
+
+    monkeypatch.setattr(usage, "record", record_while_locked)
+    monkeypatch.setattr(front_module, "COST_WRITE_SECONDS", 0.2)
+
+    # Act
+    try:
+        started = time.monotonic()
+        with caplog.at_level(logging.ERROR):
+            reply = await desk.front.on_text(_visitor(OWNER, "George"), "hi")
+        waited = time.monotonic() - started
+    finally:
+        blocker.rollback()  # the abandoned write then finishes (or gives up) on its own
+        blocker.close()
+
+    # Assert - back long before SQLite's 5 s wait is over
+    assert (reply, waited < 2, "cost not recorded: error=TimeoutError" in caplog.text) == (
+        Reply("Hi!"),
+        True,
+        True,
+    )

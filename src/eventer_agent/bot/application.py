@@ -23,6 +23,9 @@ PRIVATE_TEXT = (
 )
 # Signing up, joining and /forget only happen in a private chat: never in front of a group.
 PRIVATE = filters.ChatType.PRIVATE
+# A NEW private message that isn't text: voice, photo, sticker, file, location... (service
+# messages like "pinned" aren't from a person). B7's receipt photos will take photos first.
+PRIVATE_NOT_TEXT = filters.UpdateType.MESSAGE & PRIVATE & ~filters.TEXT & ~filters.StatusUpdate.ALL
 # The update kinds Telegram sends us - the SAME list for polling (`run`) and the webhook
 # (`serve`), so whatever works locally also arrives on Render. A handler for another kind
 # (B3: ChatMemberHandler for "added to a group") must add it here; a test fails until it does.
@@ -79,5 +82,6 @@ def build_application(telegram_token: str, front: Front) -> Application:
     app.add_handler(CommandHandler("forget", handlers.forget, filters=PRIVATE))
     app.add_handler(CallbackQueryHandler(handlers.tapped, pattern=handlers.TAPS))
     app.add_handler(MessageHandler(PRIVATE_TEXT, handlers.chat))
+    app.add_handler(MessageHandler(PRIVATE_NOT_TEXT, handlers.not_text))
     app.add_error_handler(handlers.on_error)
     return app

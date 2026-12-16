@@ -75,10 +75,13 @@ class Conversation:
         self._answer_timeout = answer_timeout
         self._today = today
 
-    async def reply_to(self, incoming: Incoming, account: Account) -> str:
-        """The reply to send back (bot/render.py splits it for Telegram if needed)."""
+    async def reply_to(
+        self, incoming: Incoming, account: Account, *, progress: Progress | None = None
+    ) -> str:
+        """The reply to send back (bot/render.py splits it for Telegram if needed). Pass a
+        `progress` to read afterwards what the answer did and cost - also when it failed."""
         texts = TEXTS[incoming.lang]
-        progress = Progress()
+        progress = progress if progress is not None else Progress()
         turn: MessageParam | None = None  # the message as Claude gets it (kept in history)
         try:
             with anyio.fail_after(self._answer_timeout):
@@ -135,11 +138,11 @@ class Conversation:
             "cache_write=%d output_tokens=%d",
             reply.stop,
             ",".join(progress.tool_calls) or "-",
-            len(reply.usage),
-            sum(u.input_tokens for u in reply.usage),
-            sum(u.cache_read_input_tokens or 0 for u in reply.usage),
-            sum(u.cache_creation_input_tokens or 0 for u in reply.usage),
-            sum(u.output_tokens for u in reply.usage),
+            len(progress.usage),
+            sum(u.input_tokens for u in progress.usage),
+            sum(u.cache_read_input_tokens or 0 for u in progress.usage),
+            sum(u.cache_creation_input_tokens or 0 for u in progress.usage),
+            sum(u.output_tokens for u in progress.usage),
         )
 
     async def reset(self, chat_id: int) -> None:

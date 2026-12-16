@@ -26,7 +26,9 @@ services:
         sync: false
       - key: TOKEN_ENCRYPTION_KEY # a NEW one for production; a copy in Bitwarden
         sync: false
-      - key: BOT_DATABASE_URL # Neon, database eventer_agent
+      # Neon, database eventer_agent - the DIRECT connection, not the pooled one (no
+      # "-pooler" in the host): the bot's time limits are startup options the pooler refuses.
+      - key: BOT_DATABASE_URL
         sync: false
       - key: OWNER_TELEGRAM_ID
         sync: false

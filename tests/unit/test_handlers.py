@@ -228,6 +228,19 @@ async def test_help_is_in_the_persons_language() -> None:
     message.reply_text.assert_awaited_once_with(HE.help)
 
 
+async def test_a_voice_message_gets_the_text_only_reply_without_the_front_desk() -> None:
+    # Arrange - the handler only reads the message and the language
+    front = FakeFront()
+    update, message = _update("", language_code="ru")
+
+    # Act
+    await handlers.not_text(update, _context(front)[0])
+
+    # Assert - a fixed text in their language; nothing reaches Claude or the counter
+    message.reply_text.assert_awaited_once_with(RU.text_only)
+    assert front.calls == []
+
+
 async def test_reset_forgets_this_chat_in_the_persons_language() -> None:
     # Arrange
     front = FakeFront()
