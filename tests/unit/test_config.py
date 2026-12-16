@@ -3,6 +3,7 @@
 import base64
 
 import pytest
+from pytest_check import check
 
 from eventer_agent.config import (
     DEFAULT_DATABASE_FILE,
@@ -123,3 +124,82 @@ def test_a_broken_encryption_key_is_refused_without_showing_it(value: str) -> No
     # Assert
     message = str(caught.value)
     assert ("not a valid key" in message, value in message) == (True, False)
+
+
+HOSTED = {
+    **REQUIRED,
+    "WEBHOOK_URL": "https://eventer-agent.onrender.com",
+    "WEBHOOK_SECRET": "w" * 40,
+    "PORT": "10000",
+    "BOT_DATABASE_URL": DATABASE_URL,
+    "EVENTER_MCP_URL": "https://eventer-mcp.onrender.com/mcp",
+    "OWNER_TELEGRAM_ID": "123456789",
+}
+
+
+def test_hosted_settings_are_read_and_the_secret_never_shown() -> None:
+    # Act
+    settings = load_settings(HOSTED)
+
+    # Assert
+    with check:
+        assert (settings.require_hosted(), settings.port) == (
+            ("https://eventer-agent.onrender.com", "w" * 40),
+            10000,
+        )
+    with check:
+        assert "w" * 40 not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"WEBHOOK_URL": ""}, "WEBHOOK_URL .* and WEBHOOK_SECRET"),
+        ({"WEBHOOK_SECRET": ""}, "WEBHOOK_URL .* and WEBHOOK_SECRET"),
+        ({"BOT_DATABASE_URL": ""}, "BOT_DATABASE_URL = the Neon Postgres URL"),
+        ({"BOT_DATABASE_URL": "sqlite:////tmp/agent.db"}, "BOT_DATABASE_URL = the Neon"),
+        ({"EVENTER_MCP_URL": ""}, "EVENTER_MCP_URL = the hosted eventer-mcp"),
+        ({"EVENTER_MCP_URL": "http://127.0.0.1:8000/mcp"}, "EVENTER_MCP_URL = the hosted"),
+        ({"OWNER_TELEGRAM_ID": ""}, "OWNER_TELEGRAM_ID"),
+    ],
+    ids=["no_url", "no_secret", "no_db", "sqlite", "no_mcp", "local_mcp", "no_owner"],
+)
+def test_serve_refuses_the_local_defaults(change: dict[str, str], message: str) -> None:
+    """On Render a missing setting must stop the start - not run on a disk that is wiped."""
+    with pytest.raises(ConfigError, match=message):
+        load_settings({**HOSTED, **change}).require_hosted()
+
+
+def test_serve_lists_everything_missing_at_once() -> None:
+    """One failed deploy shows every missing setting, not one per try."""
+    with pytest.raises(ConfigError) as caught:
+        load_settings(REQUIRED).require_hosted()
+
+    names = ("WEBHOOK_URL", "BOT_DATABASE_URL", "EVENTER_MCP_URL", "OWNER_TELEGRAM_ID")
+    assert [name in str(caught.value) for name in names] == [True] * 4
+
+
+@pytest.mark.parametrize(
+    "url", ["postgresql://u:p@neon/db", "postgres://u:p@neon/db", "postgresql+psycopg://u@h/db"]
+)
+def test_any_postgres_url_counts_as_hosted(url: str) -> None:
+    load_settings({**HOSTED, "BOT_DATABASE_URL": url}).require_hosted()  # no error
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("WEBHOOK_URL", "http://eventer-agent.onrender.com", "must start with https://"),
+        ("WEBHOOK_URL", "https://bot.example/telegram/webhook", "just the address"),
+        ("WEBHOOK_URL", "https://bot.example?x=1", "just the address"),
+        ("WEBHOOK_URL", "https://", "just the address"),
+        ("WEBHOOK_SECRET", "short", "32-256 characters"),
+        ("WEBHOOK_SECRET", "x" * 31 + "!", "32-256 characters"),
+        ("PORT", "eighty", "PORT must be a number"),
+        ("PORT", "70000", "PORT must be a number"),
+    ],
+    ids=["http", "path", "query", "no_host", "short_secret", "bad_char", "port_word", "port_range"],
+)
+def test_bad_webhook_settings_are_refused(name: str, value: str, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_settings({**REQUIRED, name: value})

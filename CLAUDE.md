@@ -113,4 +113,25 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - Don't deploy, create accounts or send messages to real users without George's explicit OK.
 - Work one task from `docs/PLAN.md` at a time; tick it only when its ✅ check really passed
   (incl. manual Telegram checks).
+- **Claude never runs git commands that change the repo** (checkout, switch, pull, reset, commit,
+  stash) from the bridge VM: it can't delete files, so git stops halfway and leaves lock files
+  (2026-12-16: a `git checkout main && git pull` left the branch on an old commit with new files).
+  Reading uses `git --no-optional-locks ...` (a plain `git status` writes .git/index.lock). George
+  runs every branch / pull / commit command.
+- Hosted = `eventer-agent serve` (web.py): webhook with a secret header, 200 at once, updates on
+  python-telegram-bot's queue; ONE instance only (each chat's order is in memory). Locally =
+  `eventer-agent run` (polling) with a separate DEV bot token: one bot can't have both (`run`
+  refuses a token with a webhook). `ALLOWED_UPDATES` (bot/application.py) is the one list of
+  update kinds for both; a new handler kind goes there (a test checks).
+- **Never deploy while guests are chatting** (from Dec 20 especially): during a Render deploy the
+  old and new instance overlap, and per-chat order only holds inside one process. Deploys are
+  manual (`render.yaml`: autoDeployTrigger off); the old instance gets 200 s to finish answers.
+  The same goes for eventer-mcp: it auto-deploys on every merge to its main, which restarts it
+  mid-answer - no P1 merges while guests are chatting (or turn its auto-deploy off in Render).
+- `serve` refuses local defaults (SQLite, local eventer-mcp, no owner): a new hosted setting
+  that has a local default must be added to `Settings.require_hosted`.
+- Logs: `cli.NoErrorText` is on the root handler - any record with an exception keeps the first
+  line of its format string (placeholders blanked) plus the error's type and place; its
+  arguments, text and traceback are dropped. Records WITHOUT an exception are not touched, so
+  our own lines must still log errors by type and `where()`, never `%s` of an error.
 - On Windows the working tree is CRLF; when inspecting from Linux use `git -c core.autocrlf=true status`.

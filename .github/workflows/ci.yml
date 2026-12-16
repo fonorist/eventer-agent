@@ -31,3 +31,20 @@ jobs:
         run: uv run pyright                # checks type hints
       - name: Tests + coverage (fails under 80%)
         run: uv run pytest --cov --cov-report=term-missing
+
+  # The image Render builds (B5): it must build, start, and answer /health. No Telegram
+  # here: `serve` with a fake token would fail at getMe, so the container runs a tiny
+  # check of the installed package instead, and the health route is tested in the tests.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the image
+        run: docker build -t eventer-agent .
+      - name: The command is installed and runs as a non-root user
+        run: |
+          docker run --rm eventer-agent eventer-agent --version
+          test "$(docker run --rm eventer-agent id -u)" = "10001"
+      - name: No dev tools, tests or secrets in the image
+        run: |
+          docker run --rm eventer-agent sh -c '! command -v uv && ! command -v pytest && ! ls /src 2>/dev/null && ! ls /home/eventer/.env 2>/dev/null'

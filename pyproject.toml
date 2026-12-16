@@ -9,7 +9,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "George" }]
 requires-python = ">=3.12"
 # Runtime dependencies. `<N+1` = don't jump to a future major version that may break us.
-# Each task adds the libraries it first uses (B2: sqlmodel + cryptography, B5: fastapi + uvicorn).
+# Each task adds the libraries it first uses (B2: sqlmodel + cryptography, B5: starlette + uvicorn).
 dependencies = [
     "anthropic>=2.18,<3",            # Claude (Messages API, tool use, prompt caching)
     "cryptography>=44,<52",          # encrypts each guest's eventer token in our database (Fernet)
@@ -18,7 +18,9 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",       # Postgres driver for the bot's database on Neon (production)
     "python-telegram-bot>=22.8,<23", # Telegram
     "sqlmodel>=0.0.24,<0.1",         # our database: people, chat history, sign-ups in progress
+    "starlette>=0.47,<2",            # the hosted bot's web app (webhook + /health)
     "tzdata>=2025.2",                # time zone data ("today" in Israel) - Windows and slim images lack it
+    "uvicorn>=0.35,<1",              # serves it on Render
 ]
 
 # Creates the `eventer-agent` command, which calls main() in src/eventer_agent/cli.py.

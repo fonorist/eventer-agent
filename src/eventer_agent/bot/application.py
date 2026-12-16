@@ -23,6 +23,10 @@ PRIVATE_TEXT = (
 )
 # Signing up, joining and /forget only happen in a private chat: never in front of a group.
 PRIVATE = filters.ChatType.PRIVATE
+# The update kinds Telegram sends us - the SAME list for polling (`run`) and the webhook
+# (`serve`), so whatever works locally also arrives on Render. A handler for another kind
+# (B3: ChatMemberHandler for "added to a group") must add it here; a test fails until it does.
+ALLOWED_UPDATES = ["message", "callback_query"]
 
 
 def menu_commands(lang: Lang) -> list[BotCommand]:

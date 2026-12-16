@@ -1,33 +1,41 @@
-"""Command line: `eventer-agent run` starts the bot.
+"""Command line: `eventer-agent run` (local, polling) or `eventer-agent serve` (hosted,
+webhook) starts the bot.
 
-Locally it uses polling (asks Telegram for new messages in a loop: no public URL
-needed). Production switches to a webhook in B5.
+`run` polls (asks Telegram for new messages in a loop: no public URL needed) - with the DEV
+bot's token: polling would switch off the hosted bot's webhook, so `run` refuses a token
+that has one. `serve` is the hosted bot on Render (web.py).
 """
 
 import argparse
 import asyncio
 import logging
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import cast
 
 import anthropic
+import uvicorn
 from telegram import Bot
 from telegram.error import InvalidToken, TelegramError
 
 from eventer_agent import __version__
 from eventer_agent.accounts import DbAccounts
 from eventer_agent.agent.conversation import Conversation
+from eventer_agent.agent.errors import where
 from eventer_agent.agent.loop import Agent, MessagesApi
-from eventer_agent.bot.application import build_application
+from eventer_agent.bot.application import ALLOWED_UPDATES, build_application
 from eventer_agent.config import ConfigError, Settings, load_settings
 from eventer_agent.crypto import TokenBox
 from eventer_agent.db import init_db, make_engine
 from eventer_agent.front import Front
 from eventer_agent.gateway.admin import AdminClient
+from eventer_agent.gateway.keep_warm import KeepWarm
 from eventer_agent.gateway.mcp_client import McpGateway
 from eventer_agent.history_store import DbHistory
+from eventer_agent.web import build_web_app
 
 # HTTP libraries log every request URL at INFO, and Telegram's URLs contain the bot
 # token (https://api.telegram.org/bot<TOKEN>/...). Keep them at WARNING so no token
@@ -36,11 +44,47 @@ NOISY_LOGGERS = ("httpx", "httpcore", "httpx2", "httpcore2")
 CLAUDE_TIMEOUT_SECONDS = 60.0  # one Claude call; the whole answer has its own limit
 
 
+class NoErrorText(logging.Filter):
+    """The last guard for "errors are logged by type and place, never as text".
+
+    A record that carries an exception (a library's log.exception, uvicorn's "Exception in
+    ASGI application", asyncio's "Task exception was never retrieved") keeps only the first
+    line of its format string, with the placeholders blanked, plus the error's type and
+    place. Its arguments, text and traceback are dropped: libraries fill the error itself
+    or the whole Update into them (python-telegram-bot: "Fetching updates was aborted due
+    to %r", "...for update %s"; asyncio builds the error's repr into the message), and
+    those can hold the bot token or a guest's words. A message that IS a traceback (uvicorn
+    prints a failed startup that way) is replaced; our own line before it says what failed.
+    Records without an exception are left alone: our own lines already log errors by type.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        error = record.exc_info[1] if record.exc_info else None
+        if error is not None:
+            first_line = str(record.msg).split("\n", 1)[0]
+            what = PLACEHOLDER.sub("…", first_line)
+            record.msg = f"{what} error={type(error).__name__} at {where(error)}"
+            record.args = None
+        elif isinstance(record.msg, str) and record.msg.startswith(TRACEBACK):
+            record.msg = "(traceback hidden: errors are logged by type and place)"
+            record.args = None
+        record.exc_info = record.exc_text = record.stack_info = None
+        return True
+
+
+TRACEBACK = "Traceback (most recent call last)"
+# A %-style placeholder (%s, %r, %(name)s, %.2f ...) or a literal %%.
+PLACEHOLDER = re.compile(r"%(?:\([^)]*\))?[-#0 +]*(?:\d+|\*)?(?:\.\d+)?[a-zA-Z%]")
+
+
 def setup_logging(settings: Settings) -> None:
     logging.basicConfig(
         level=settings.log_level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    for handler in logging.getLogger().handlers:
+        if not any(isinstance(f, NoErrorText) for f in handler.filters):
+            handler.addFilter(NoErrorText())
     for name in NOISY_LOGGERS:
         logging.getLogger(name).setLevel(logging.WARNING)
 
@@ -49,22 +93,29 @@ TOKEN_REJECTED = (
     "TELEGRAM_BOT_TOKEN was rejected by Telegram. Check it with @BotFather "
     "(/mybots -> API Token), put it in .env and start again."
 )
+TELEGRAM_UNREACHABLE = "couldn't reach Telegram ({error}). Check the connection and start again."
+HOSTED_TOKEN = (
+    "this TELEGRAM_BOT_TOKEN belongs to the hosted bot: Telegram sends its messages to a "
+    "webhook (Render), and polling would switch that off. Locally, put the DEV bot's token "
+    "in .env. (To take the real bot back from Render on purpose: suspend the Render "
+    "service, then delete its webhook.)"
+)
 
 
-async def bot_username(telegram_token: str) -> str | None:
-    """The bot's @username (Telegram getMe), for invite links t.me/<username>?start=<code>.
-    A rejected token is raised (the bot can't run); a network failure gives None - the bot
-    still starts, and Claude then tells guests to send the code instead of a link."""
-    try:
-        async with Bot(telegram_token) as bot:
-            return bot.username
-    except InvalidToken:
-        raise
-    except TelegramError as error:  # never str(error): it can carry the token
-        logging.getLogger(__name__).warning(
-            "bot username unknown (invite links without t.me): error=%s", type(error).__name__
-        )
-        return None
+@dataclass(frozen=True)
+class TelegramCheck:
+    username: str  # for invite links t.me/<username>?start=<code>
+    webhook_url: str  # where Telegram pushes this bot's updates; "" = nowhere (polling)
+
+
+async def check_telegram(telegram_token: str) -> TelegramCheck:
+    """Asks Telegram who the bot is (getMe) and where its updates go (getWebhookInfo),
+    before anything starts. Failures are raised, never swallowed: a bot without its
+    username would run all day without invite links. main() turns them into a fixed
+    message (an error's text can carry the token)."""
+    async with Bot(telegram_token) as bot:
+        info = await bot.get_webhook_info()
+        return TelegramCheck(username=bot.username, webhook_url=info.url)
 
 
 def build_front(settings: Settings, *, bot_username: str | None = None) -> Front:
@@ -117,17 +168,54 @@ def run(settings: Settings) -> None:
             "nobody can create an event. Write to the bot - it tells you your id - then put "
             "it in .env and restart."
         )
-    username = asyncio.run(bot_username(settings.telegram_bot_token))
-    front = build_front(settings, bot_username=username)
-    build_application(settings.telegram_bot_token, front).run_polling()
+    telegram = asyncio.run(check_telegram(settings.telegram_bot_token))
+    if telegram.webhook_url:
+        raise ConfigError(HOSTED_TOKEN)
+    front = build_front(settings, bot_username=telegram.username)
+    build_application(settings.telegram_bot_token, front).run_polling(
+        allowed_updates=ALLOWED_UPDATES
+    )
+
+
+def serve(settings: Settings) -> None:
+    """The hosted bot (Render): a webhook web app on PORT, until stopped."""
+    public_url, secret = settings.require_hosted()
+    setup_logging(settings)
+    log = logging.getLogger(__name__)
+    log.info(
+        "eventer-agent %s serving (webhook; model %s; eventer-mcp at %s)",
+        __version__,
+        settings.model,
+        settings.eventer_mcp_url,
+    )
+    telegram = asyncio.run(check_telegram(settings.telegram_bot_token))
+    front = build_front(settings, bot_username=telegram.username)
+    application = build_application(settings.telegram_bot_token, front)
+    web = build_web_app(
+        application,
+        public_url=public_url,
+        secret=secret,
+        keep_warm=KeepWarm(settings.eventer_mcp_url),
+    )
+    # log_config None: uvicorn logs through our handler (NoErrorText). No access log: a line
+    # per update is noise (nothing private in it).
+    uvicorn.run(
+        web,
+        host="0.0.0.0",  # all interfaces: Render forwards to the container
+        port=settings.port,
+        log_level="warning",
+        log_config=None,
+        access_log=False,
+    )
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="eventer-agent", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("run", help="start the bot (polling)")
-    parser.parse_args(argv)
+    commands.add_parser("run", help="start the bot (polling; local)")
+    commands.add_parser("serve", help="start the hosted bot (webhook; needs WEBHOOK_URL)")
+    command = parser.parse_args(argv).command
 
     try:
         settings = load_settings(os.environ if env is None else env)
@@ -135,11 +223,20 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         print(f"eventer-agent: {error}", file=sys.stderr)
         return 2
     try:
-        run(settings)
+        (serve if command == "serve" else run)(settings)
+    except ConfigError as error:
+        print(f"eventer-agent: {error}", file=sys.stderr)
+        return 2
     except InvalidToken:
         # Never print the exception: python-telegram-bot puts the token in its text.
         print(f"eventer-agent: {TOKEN_REJECTED}", file=sys.stderr)
         return 2
+    except TelegramError as error:  # getMe / getWebhookInfo failed: the type only, never text
+        print(
+            f"eventer-agent: {TELEGRAM_UNREACHABLE.format(error=type(error).__name__)}",
+            file=sys.stderr,
+        )
+        return 1  # on Render: the service restarts and tries again
     return 0
 
 

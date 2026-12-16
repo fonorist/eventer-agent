@@ -1,0 +1,39 @@
+# The hosted bot on Render, as a Blueprint (B5): Render -> New -> Blueprint -> this repo.
+# Settings live here so they're reviewed like code; secrets don't (sync: false = Render asks
+# for the value once, when the Blueprint is created, and never stores it in git).
+services:
+  - type: web
+    name: eventer-agent
+    runtime: docker # builds ./Dockerfile; the image runs `eventer-agent serve`
+    plan: free
+    # Can't be changed after creation: put it in the SAME region as eventer-mcp (its Render
+    # page shows it), so the bot's calls to it stay short.
+    region: frankfurt
+    healthCheckPath: /health
+    # After SIGTERM (a deploy, a restart) python-telegram-bot finishes the answers already
+    # running - one can take up to 180 s (ANSWER_TIMEOUT_SECONDS). Render's default is 30 s,
+    # then SIGKILL, cutting an answer partway with no note to the person.
+    maxShutdownDelaySeconds: 200
+    # Deploy by hand only ("Manual Deploy"), never on merge: during a deploy the old and the
+    # new instance overlap, and each chat's order lives inside one process. Rule: never
+    # deploy while guests are chatting (CLAUDE.md).
+    autoDeployTrigger: "off"
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN # the REAL bot (locally: the dev bot)
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: EVENTER_ADMIN_KEY # the hosted eventer-mcp's key
+        sync: false
+      - key: TOKEN_ENCRYPTION_KEY # a NEW one for production; a copy in Bitwarden
+        sync: false
+      - key: BOT_DATABASE_URL # Neon, database eventer_agent
+        sync: false
+      - key: OWNER_TELEGRAM_ID
+        sync: false
+      - key: WEBHOOK_URL # this service's own address, e.g. https://eventer-agent.onrender.com
+        sync: false
+      - key: WEBHOOK_SECRET
+        sync: false
+      - key: EVENTER_MCP_URL
+        value: https://eventer-mcp.onrender.com/mcp

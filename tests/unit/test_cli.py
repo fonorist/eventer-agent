@@ -3,12 +3,16 @@
 import base64
 import logging
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from pytest_check import check
 from sqlalchemy import create_engine, inspect
 from telegram.error import InvalidToken, NetworkError
 
 from eventer_agent import cli
+from eventer_agent.bot.application import ALLOWED_UPDATES
 from eventer_agent.config import Settings, load_settings
 from eventer_agent.front import Front
 
@@ -18,6 +22,22 @@ ENV = {
     "EVENTER_ADMIN_KEY": "admin-secret-0123456789abcdefghijklmnop",
     "TOKEN_ENCRYPTION_KEY": base64.urlsafe_b64encode(b"k" * 32).decode(),
 }
+HOSTED_ENV = {
+    **ENV,
+    "WEBHOOK_URL": "https://bot.example",
+    "WEBHOOK_SECRET": "w" * 40,
+    "PORT": "10000",
+    "BOT_DATABASE_URL": "postgresql://bot:pw@neon.example/agent",
+    "EVENTER_MCP_URL": "https://eventer-mcp.example/mcp",
+    "OWNER_TELEGRAM_ID": "42",
+}
+
+
+def _telegram(webhook_url: str = "") -> Any:
+    async def check(token: str) -> cli.TelegramCheck:
+        return cli.TelegramCheck(username="fonorist_eventer_bot", webhook_url=webhook_url)
+
+    return check
 
 
 def test_missing_settings_exit_2_with_a_fix_it_message(
@@ -72,17 +92,17 @@ def test_run_sets_logging_then_polls(
     calls: list[str] = []
 
     class FakeApp:
-        def run_polling(self) -> None:
-            calls.append("run_polling")
+        def run_polling(self, allowed_updates: list[str]) -> None:
+            calls.append(f"run_polling {allowed_updates}")
 
     monkeypatch.setattr(cli, "setup_logging", lambda settings: calls.append("logging"))
 
-    async def username(token: str) -> str:
+    async def telegram(token: str) -> cli.TelegramCheck:
         calls.append("get_me")
-        return "fonorist_eventer_bot"
+        return cli.TelegramCheck(username="fonorist_eventer_bot", webhook_url="")
 
     built: list[str | None] = []
-    monkeypatch.setattr(cli, "bot_username", username)
+    monkeypatch.setattr(cli, "check_telegram", telegram)
     monkeypatch.setattr(cli, "build_application", lambda token, front: FakeApp())
     monkeypatch.setattr(
         cli, "build_front", lambda settings, bot_username: built.append(bot_username)
@@ -93,9 +113,37 @@ def test_run_sets_logging_then_polls(
     with caplog.at_level(logging.INFO):
         cli.run(settings)
 
-    # Assert - without an owner, a warning says how to find your id
-    assert (calls, built) == (["logging", "get_me", "run_polling"], ["fonorist_eventer_bot"])
+    # Assert - polling asks for the same update kinds as the webhook; without an owner, a
+    # warning says how to find your id
+    assert (calls, built) == (
+        ["logging", "get_me", f"run_polling {ALLOWED_UPDATES}"],
+        ["fonorist_eventer_bot"],
+    )
     assert ("OWNER_TELEGRAM_ID is not set" in caplog.text) is (owner == "")
+
+
+def test_run_refuses_the_hosted_bots_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Polling deletes the webhook: the real token used locally once would switch the
+    hosted bot off until Render restarts it."""
+    # Arrange
+    polled: list[str] = []
+    monkeypatch.setattr(cli, "check_telegram", _telegram("https://eventer-agent.onrender.com/x"))
+    monkeypatch.setattr(cli, "build_front", lambda settings, bot_username: "front")
+    monkeypatch.setattr(cli, "build_application", lambda token, front: polled.append("built"))
+
+    # Act
+    code = cli.main(["run"], env=ENV)
+
+    # Assert
+    err = capsys.readouterr().err
+    assert (code, "belongs to the hosted bot" in err, "DEV bot" in err, polled) == (
+        2,
+        True,
+        True,
+        [],
+    )
 
 
 def test_request_logs_that_could_contain_the_token_are_silenced() -> None:
@@ -117,8 +165,10 @@ def test_request_logs_that_could_contain_the_token_are_silenced() -> None:
 
 
 @pytest.mark.anyio
-async def test_the_bot_username_comes_from_telegram(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Arrange - a Bot that answers getMe without the network
+async def test_telegram_says_who_the_bot_is_and_where_its_updates_go(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange - a Bot that answers getMe and getWebhookInfo without the network
     class FakeBot:
         username = "fonorist_eventer_bot"
 
@@ -131,13 +181,18 @@ async def test_the_bot_username_comes_from_telegram(monkeypatch: pytest.MonkeyPa
         async def __aexit__(self, *exc: object) -> None:
             return None
 
+        async def get_webhook_info(self) -> Any:
+            return SimpleNamespace(url="https://bot.example/telegram/webhook")
+
     monkeypatch.setattr(cli, "Bot", FakeBot)
 
     # Act
-    name = await cli.bot_username("123456:secret-token-value")
+    found = await cli.check_telegram("123456:secret-token-value")
 
     # Assert
-    assert name == "fonorist_eventer_bot"
+    assert found == cli.TelegramCheck(
+        username="fonorist_eventer_bot", webhook_url="https://bot.example/telegram/webhook"
+    )
 
 
 def _fake_bot(error: Exception) -> type:
@@ -154,18 +209,27 @@ def _fake_bot(error: Exception) -> type:
     return FailingBot
 
 
-@pytest.mark.anyio
-async def test_a_network_failure_on_get_me_still_starts_without_links(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("command", ["run", "serve"])
+def test_telegram_unreachable_at_start_exits_1_with_the_error_type_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str
 ) -> None:
-    # Arrange
-    monkeypatch.setattr(cli, "Bot", _fake_bot(NetworkError("down")))
+    """Not started without a username (that bot would run all day with no invite links);
+    exit 1 = Render restarts it and tries again."""
+    # Arrange - the error's text carries the token, like Telegram's URLs do
+    token = ENV["TELEGRAM_BOT_TOKEN"]
+    monkeypatch.setattr(cli, "setup_logging", lambda settings: None)
+    monkeypatch.setattr(cli, "Bot", _fake_bot(NetworkError(f"api.telegram.org/bot{token}")))
 
     # Act
-    name = await cli.bot_username("123456:secret-token-value")
+    code = cli.main([command], env=HOSTED_ENV)
 
     # Assert
-    assert (name, "bot username unknown" in caplog.text) == (None, True)
+    err = capsys.readouterr().err
+    assert (code, "couldn't reach Telegram (NetworkError)" in err, token in err) == (
+        1,
+        True,
+        False,
+    )
 
 
 def test_a_rejected_token_exits_2_without_printing_it(
@@ -195,4 +259,154 @@ async def test_a_rejected_token_on_get_me_is_raised(monkeypatch: pytest.MonkeyPa
 
     # Act + Assert - main turns it into the fixed message
     with pytest.raises(InvalidToken):
-        await cli.bot_username("123456:secret-token-value")
+        await cli.check_telegram("123456:secret-token-value")
+
+
+def test_serve_without_the_hosted_settings_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
+    # Act
+    code = cli.main(["serve"], env=ENV)
+
+    # Assert
+    err = capsys.readouterr().err
+    assert (code, "needs WEBHOOK_URL" in err, "BOT_DATABASE_URL" in err) == (2, True, True)
+
+
+def test_serve_wires_the_web_app_and_listens_on_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Arrange
+    served: list[tuple[Any, str, int, Any]] = []
+    monkeypatch.setattr(cli, "setup_logging", lambda settings: None)
+    monkeypatch.setattr(cli, "check_telegram", _telegram("https://bot.example/telegram/webhook"))
+    monkeypatch.setattr(cli, "build_front", lambda settings, bot_username: "front")
+    monkeypatch.setattr(cli, "build_application", lambda token, front: "application")
+
+    def run(app: Any, *, host: str, port: int, log_config: Any, **options: Any) -> None:
+        served.append((app, host, port, log_config))
+
+    monkeypatch.setattr(cli.uvicorn, "run", run)
+
+    # Act - the webhook already set (by the previous instance) is fine for `serve`
+    code = cli.main(["serve"], env=HOSTED_ENV)
+
+    # Assert - all interfaces (Render forwards to the container), Render's PORT, and
+    # uvicorn logging through our handler (log_config None), not its own
+    [(app, host, port, log_config)] = served
+    assert (code, type(app).__name__, host, port, log_config) == (
+        0,
+        "Starlette",
+        "0.0.0.0",
+        10000,
+        None,
+    )
+
+
+def _record(**fields: Any) -> logging.LogRecord:
+    record = logging.LogRecord("uvicorn.error", logging.ERROR, __file__, 1, "msg", None, None)
+    record.__dict__.update(fields)
+    return record
+
+
+def test_logs_never_carry_an_errors_text_or_traceback() -> None:
+    """The last guard: a library's log.exception (or uvicorn's) keeps the error's type
+    and place, never its text - it can hold the token or a guest's words."""
+    # Arrange
+    token = ENV["TELEGRAM_BOT_TOKEN"]
+    try:
+        raise NetworkError(f"api.telegram.org/bot{token}")
+    except NetworkError as error:
+        with_error = _record(
+            msg="Exception in ASGI application", exc_info=(type(error), error, error.__traceback__)
+        )
+    traceback_text = _record(
+        msg=f"Traceback (most recent call last):\n  ...\nNetworkError: bot{token}"
+    )
+    plain = _record(msg="webhook set; answering at %s", args=("https://bot.example",))
+    shown = logging.Formatter("%(message)s")
+
+    # Act
+    lines = []
+    for record in (with_error, traceback_text, plain):
+        cli.NoErrorText().filter(record)
+        lines.append(shown.format(record))
+
+    # Assert
+    with check:
+        assert lines[0].startswith(
+            "Exception in ASGI application error=NetworkError at test_cli.py:"
+        )
+    with check:
+        assert lines[1] == "(traceback hidden: errors are logged by type and place)"
+    with check:
+        assert lines[2] == "webhook set; answering at https://bot.example"
+    with check:
+        assert not any(token in line for line in lines)
+
+
+def test_setup_logging_puts_the_guard_on_the_handlers_once() -> None:
+    # Arrange
+    root = logging.getLogger()
+    handler = logging.StreamHandler()
+    root.addHandler(handler)
+    try:
+        # Act - twice, like two starts in one process
+        cli.setup_logging(load_settings(ENV))
+        cli.setup_logging(load_settings(ENV))
+
+        # Assert
+        assert sum(isinstance(f, cli.NoErrorText) for f in handler.filters) == 1
+    finally:
+        root.removeHandler(handler)
+
+
+def _failing(text: str) -> Any:
+    try:
+        raise ValueError(text)
+    except ValueError as error:
+        return (type(error), error, error.__traceback__)
+
+
+@pytest.mark.parametrize(
+    ("msg", "args", "shown"),
+    [
+        (  # python-telegram-bot _application.py: the error's repr in the arguments
+            "Fetching updates was aborted due to %r. Suppressing exception to ensure "
+            "graceful shutdown.",
+            (ValueError("guest wrote: secret words"),),
+            "Fetching updates was aborted due to …. Suppressing exception",
+        ),
+        (  # python-telegram-bot: the whole Update (a guest's text) in the arguments
+            "Error while building CallbackContext for update %s. Update will not be processed.",
+            ("Update(message=Message(text='secret words'))",),
+            "Error while building CallbackContext for update …. Update will not be processed.",
+        ),
+        (  # asyncio: the error's repr built into the message itself, no arguments
+            "Task exception was never retrieved\nfuture: <Task finished "
+            "exception=ValueError('secret words')>",
+            None,
+            "Task exception was never retrieved",
+        ),
+        (  # named placeholders and %% too
+            "%(what)s failed at 100%% for %(who)s",
+            ({"what": "secret words", "who": "secret words"},),
+            "… failed at 100… for …",
+        ),
+    ],
+    ids=["ptb_error_repr", "ptb_update", "asyncio_task", "named"],
+)
+def test_a_librarys_error_log_keeps_what_happened_not_the_text(
+    msg: str, args: Any, shown: str
+) -> None:
+    """Libraries fill the error or the Update into the message: only the first line of the
+    format string stays, placeholders blanked."""
+    # Arrange
+    record = _record(msg=msg, args=args, exc_info=_failing("secret words"))
+
+    # Act
+    cli.NoErrorText().filter(record)
+    line = logging.Formatter("%(message)s").format(record)
+
+    # Assert
+    assert (shown in line, "error=ValueError at test_cli.py:" in line, "secret" in line) == (
+        True,
+        True,
+        False,
+    )
