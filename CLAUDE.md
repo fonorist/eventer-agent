@@ -132,6 +132,11 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   mid-answer - no P1 merges while guests are chatting (or turn its auto-deploy off in Render).
 - `serve` refuses local defaults (SQLite, local eventer-mcp, no owner): a new hosted setting
   that has a local default must be added to `Settings.require_hosted`.
+- Database calls run in a worker thread (`db.run_in_session`): `anyio.fail_after` around one
+  can't interrupt it - it waits for the thread. Postgres has driver limits (10 s connect and
+  statement, `db.connect_args`); `abandon_on_cancel=True` only for writes whose late success is
+  harmless (cost rows), never for sign-up steps. Test a time limit through the REAL
+  `run_in_session` with a really blocked database, not an async fake.
 - Logs: `cli.NoErrorText` is on the root handler - any record with an exception keeps the first
   line of its format string (placeholders blanked) plus the error's type and place; its
   arguments, text and traceback are dropped. Records WITHOUT an exception are not touched, so

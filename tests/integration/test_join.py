@@ -18,7 +18,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-import anyio
 import httpx2
 import pytest
 from pytest_check import check
@@ -1214,21 +1213,37 @@ async def test_a_stuck_cost_write_doesnt_hold_the_reply_back(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The reply is sent after the cost write: it gets its own short limit, not the 180 s
-    of a whole answer."""
-    # Arrange - a database that never answers the write
+    """The reply is sent after the cost write: it gets its own short limit. Through the
+    REAL run_in_session with the database really stuck: the worker thread blocks on a
+    write lock (SQLite waits 5 s for it), which a time limit alone can't interrupt."""
+    # Arrange - right before the REAL cost write, another connection takes the file's write
+    # lock (the history is saved by then)
+    blocker = agent_db.raw_connection()
     desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("Hi!")]))
     await _sign_up(desk, OWNER, "George")
+    usage = desk.front._usage  # pyright: ignore[reportPrivateUsage]
+    real_record = usage.record
 
-    async def stuck(row_id: int, calls: object) -> None:
-        await anyio.sleep(60)
+    async def record_while_locked(row_id: int, calls: Any) -> None:
+        blocker.cursor().execute("BEGIN IMMEDIATE")
+        await real_record(row_id, calls)
 
-    monkeypatch.setattr(desk.front._usage, "record", stuck)  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(front_module, "COST_WRITE_SECONDS", 0.1)
+    monkeypatch.setattr(usage, "record", record_while_locked)
+    monkeypatch.setattr(front_module, "COST_WRITE_SECONDS", 0.2)
 
     # Act
-    with caplog.at_level(logging.ERROR), anyio.fail_after(5):
-        reply = await desk.front.on_text(_visitor(OWNER, "George"), "hi")
+    try:
+        started = time.monotonic()
+        with caplog.at_level(logging.ERROR):
+            reply = await desk.front.on_text(_visitor(OWNER, "George"), "hi")
+        waited = time.monotonic() - started
+    finally:
+        blocker.rollback()  # the abandoned write then finishes (or gives up) on its own
+        blocker.close()
 
-    # Assert
-    assert (reply, "cost not recorded: error=TimeoutError" in caplog.text) == (Reply("Hi!"), True)
+    # Assert - back long before SQLite's 5 s wait is over
+    assert (reply, waited < 2, "cost not recorded: error=TimeoutError" in caplog.text) == (
+        Reply("Hi!"),
+        True,
+        True,
+    )

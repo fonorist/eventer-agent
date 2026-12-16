@@ -119,13 +119,29 @@ def database_url(url: str) -> str:
     return url
 
 
+POSTGRES_TIMEOUT_SECONDS = 10  # connecting, and each statement
+
+
+def connect_args(url: str) -> dict[str, Any]:
+    """Driver time limits for Postgres. `anyio.fail_after` around a database call can't
+    interrupt the worker thread it runs in (run_in_session), so without these a hanging
+    Neon connection would block for minutes - and the reply and the chat's lock with it.
+    (`options` needs Neon's DIRECT connection: its pooler refuses startup options.)"""
+    if not url.startswith("postgresql"):
+        return {}  # SQLite: its own 5 s wait for a locked file
+    return {
+        "connect_timeout": POSTGRES_TIMEOUT_SECONDS,
+        "options": f"-c statement_timeout={POSTGRES_TIMEOUT_SECONDS * 1000}",
+    }
+
+
 def make_engine(url: str) -> Engine:
     """An engine for `url`. A local SQLite file gets its folder created."""
     url = database_url(url)
     if url.startswith("sqlite:///") and url != "sqlite:///:memory:":
         Path(url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
     # pool_pre_ping: Neon closes idle connections; check before use instead of failing.
-    return create_engine(url, pool_pre_ping=True)
+    return create_engine(url, pool_pre_ping=True, connect_args=connect_args(url))
 
 
 def init_db(engine: Engine) -> None:
@@ -133,9 +149,17 @@ def init_db(engine: Engine) -> None:
     AgentTable.metadata.create_all(engine)
 
 
-async def run_in_session[T](engine: Engine, work: Callable[[Session], T]) -> T:
+async def run_in_session[T](
+    engine: Engine, work: Callable[[Session], T], *, abandon_on_cancel: bool = False
+) -> T:
     """`work(session)` in one transaction, in a worker thread: database calls block, and a
-    slow Neon round trip must not stop the bot from answering others."""
+    slow Neon round trip must not stop the bot from answering others.
+
+    A time limit around this waits for the thread to finish (it can't be interrupted) -
+    the driver timeouts (`connect_args`) bound that. abandon_on_cancel=True stops waiting at
+    once and lets the thread finish alone: ONLY for writes whose late success is harmless
+    (a cost row). Never for sign-up steps: the person would hear "failed" while the
+    transaction still commits."""
 
     def in_thread() -> T:
         with Session(engine, expire_on_commit=False) as session:
@@ -143,4 +167,4 @@ async def run_in_session[T](engine: Engine, work: Callable[[Session], T]) -> T:
             session.commit()
             return result
 
-    return await anyio.to_thread.run_sync(in_thread)
+    return await anyio.to_thread.run_sync(in_thread, abandon_on_cancel=abandon_on_cancel)

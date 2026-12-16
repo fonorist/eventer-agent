@@ -86,7 +86,9 @@ class DbUsage:
                 )
             )
 
-        await run_in_session(self._engine, work)
+        # Abandoned on a time limit (front.COST_WRITE_SECONDS): the reply is sent after this,
+        # and a cost row written late is harmless.
+        await run_in_session(self._engine, work, abandon_on_cancel=True)
 
     async def forget(self, user_id: int) -> None:
         """/forget: the rows stay (the party's cost) but no longer say whose they were."""
