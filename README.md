@@ -53,7 +53,7 @@ pings. Its database is a Neon Postgres (`BOT_DATABASE_URL`), and it talks to the
 eventer-mcp. One instance only: each chat's order lives in memory.
 
 The service is defined in `render.yaml` (Render -> New -> Blueprint): free plan, health check
-`/health`, 200 s to finish running answers on shutdown, and deploys by hand only ("Manual
+`/health`, and deploys by hand only ("Manual
 Deploy") - never while guests are chatting. `serve` refuses to start without the hosted
 settings (Neon `BOT_DATABASE_URL`, an https `EVENTER_MCP_URL`, `OWNER_TELEGRAM_ID`,
 `WEBHOOK_URL`, `WEBHOOK_SECRET`) instead of quietly using the local defaults.

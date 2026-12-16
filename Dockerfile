@@ -13,8 +13,10 @@
 
 # --- Stage 1: install the app + its dependencies into /app/.venv ------------------------
 # python:3.12-slim in BOTH stages: the venv points at /usr/local/bin/python3, which must
-# be the same Python in the final image.
-FROM python:3.12-slim AS build
+# be the same Python in the final image. Pulled from AWS's public mirror of Docker Hub's
+# official images (the same image): Docker Hub refused GitHub's anonymous pulls with 401
+# three times in a row on 2026-12-16, and has pull limits.
+FROM public.ecr.aws/docker/library/python:3.12-slim AS build
 
 # uv, pinned (copied in as a single binary).
 COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /bin/uv
@@ -40,7 +42,7 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 # --- Stage 2: the image that runs -------------------------------------------------------
-FROM python:3.12-slim
+FROM public.ecr.aws/docker/library/python:3.12-slim
 
 # Run as an ordinary user, not root: a bug in the bot can't take over the container.
 RUN useradd --create-home --uid 10001 eventer

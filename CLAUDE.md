@@ -125,7 +125,8 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   update kinds for both; a new handler kind goes there (a test checks).
 - **Never deploy while guests are chatting** (from Dec 20 especially): during a Render deploy the
   old and new instance overlap, and per-chat order only holds inside one process. Deploys are
-  manual (`render.yaml`: autoDeployTrigger off); the old instance gets 200 s to finish answers.
+  manual (`render.yaml`: autoDeployTrigger off); the old instance gets only 30 s to finish answers
+  (the free plan refuses a longer shutdown delay), so a long answer running then is cut.
   The same goes for eventer-mcp: it auto-deploys on every merge to its main, which restarts it
   mid-answer - no P1 merges while guests are chatting (or turn its auto-deploy off in Render).
 - `serve` refuses local defaults (SQLite, local eventer-mcp, no owner): a new hosted setting
