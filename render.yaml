@@ -10,10 +10,9 @@ services:
     # page shows it), so the bot's calls to it stay short.
     region: frankfurt
     healthCheckPath: /health
-    # After SIGTERM (a deploy, a restart) python-telegram-bot finishes the answers already
-    # running - one can take up to 180 s (ANSWER_TIMEOUT_SECONDS). Render's default is 30 s,
-    # then SIGKILL, cutting an answer partway with no note to the person.
-    maxShutdownDelaySeconds: 200
+    # No maxShutdownDelaySeconds: the free plan refuses it (2026-12-16), so Render gives 30 s
+    # after SIGTERM, then SIGKILL. An answer still running then (one can take up to 180 s)
+    # is cut partway with no note to the person - hence the rule below.
     # Deploy by hand only ("Manual Deploy"), never on merge: during a deploy the old and the
     # new instance overlap, and each chat's order lives inside one process. Rule: never
     # deploy while guests are chatting (CLAUDE.md).
