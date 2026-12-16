@@ -135,6 +135,16 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await message.reply_text(TEXTS[lang].help)
 
 
+async def not_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A voice message, photo, sticker... in a private chat: say so instead of silence
+    (a guest would think the bot is broken). Fixed text, no Claude, nothing counted."""
+    message, user = update.effective_message, update.effective_user
+    if message is None:
+        return
+    lang = lang_of(user.language_code if user else None)
+    await message.reply_text(TEXTS[lang].text_only)
+
+
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message, user = update.effective_message, update.effective_user
     if message is None:

@@ -40,10 +40,12 @@ from eventer_agent.accounts import DbAccounts, PendingSignup
 from eventer_agent.agent.conversation import ANSWER_TIMEOUT_SECONDS, Conversation, Incoming
 from eventer_agent.agent.errors import failure_message, where
 from eventer_agent.agent.history import History
+from eventer_agent.agent.loop import Progress
 from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, user_turn
 from eventer_agent.agent.texts import TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway
+from eventer_agent.usage import DAILY_MESSAGE_LIMIT, DbUsage
 
 log = logging.getLogger(__name__)
 
@@ -106,7 +108,9 @@ class Front:
         conversation: Conversation,
         admin: AdminClient,
         gateway: McpGateway,
+        usage: DbUsage,
         owner_id: int | None,
+        daily_limit: int = DAILY_MESSAGE_LIMIT,
         timeout: float = ANSWER_TIMEOUT_SECONDS,
         today: Callable[[], date] = today_in_israel,
         now: Callable[[], float] = time.time,
@@ -116,7 +120,9 @@ class Front:
         self._conversation = conversation
         self._admin = admin
         self._gateway = gateway
+        self._usage = usage
         self._owner_id = owner_id
+        self._daily_limit = daily_limit
         self._timeout = timeout
         self._today = today
         self._now = now
@@ -214,13 +220,28 @@ class Front:
                             return await self._join_first(signing_up, signup)
                         return await self._without_invite(signing_up)
                     return await self._take_name(signing_up, text, signup)
+                # Has an account: counted BEFORE Claude is asked (usage.py). The owner pays
+                # for the party and has no limit, but is counted too (the party's cost).
+                cost_row = await self._usage.take(
+                    user_id=visitor.user_id,
+                    chat_id=visitor.chat_id,
+                    day=self._today(),
+                    limit=None if self._is_owner(visitor) else self._daily_limit,
+                )
+                if cost_row is None:
+                    log.info("daily limit reached: telegram_user=%s", visitor.user_id)
+                    return self._text(visitor, "daily_limit", limit=str(self._daily_limit))
         except Exception as error:
             return self._failed("text", visitor, error)
-        # Has an account: the conversation (it has its own time limit and error handling).
+        # The conversation has its own time limit and error handling.
         incoming = Incoming(
             chat_id=visitor.chat_id, user_id=visitor.user_id, text=text, lang=visitor.lang
         )
-        return Reply(await self._conversation.reply_to(incoming, account))
+        progress = Progress()
+        try:
+            return Reply(await self._conversation.reply_to(incoming, account, progress=progress))
+        finally:
+            await self._record_cost(cost_row, progress)
 
     async def _on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
         """The "Yes" tap under "The others will see you as ..." number `proposal`."""
@@ -261,11 +282,20 @@ class Front:
     def on_forget(self, visitor: Visitor) -> Reply:
         return Reply(TEXTS[visitor.lang].forget_ask, confirm_forget=int(self._now()))
 
+    async def _record_cost(self, cost_row: int, progress: Progress) -> None:
+        """Never fails the answer: a lost cost row only makes the totals a bit low."""
+        try:
+            with anyio.fail_after(self._timeout):
+                await self._usage.record(cost_row, progress.usage)
+        except Exception as error:
+            log.error("cost not recorded: error=%s at %s", type(error).__name__, where(error))
+
     async def _on_forget_confirmed(self, visitor: Visitor) -> Reply:
         try:
             with anyio.fail_after(self._timeout):
                 await self._accounts.forget(visitor.user_id)
                 await self._history.forget_person(visitor.user_id)
+                await self._usage.forget(visitor.user_id)
         except Exception as error:
             return self._failed("forget", visitor, error)
         log.info("forgotten: telegram_user=%s", visitor.user_id)

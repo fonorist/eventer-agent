@@ -11,7 +11,7 @@ What's in here is private (names, messages, encrypted tokens): never log row con
 """
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +76,25 @@ class Turn(AgentTable, table=True):
     user_content: Any = Field(sa_column=Column(JSON, nullable=False))  # JSON keeps key order
     bot_text: str
     in_history: bool = True  # False after /reset: kept for evals, not shown to Claude
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class AnswerCost(AgentTable, table=True):
+    """One message that went to Claude (B4): it counts toward the person's daily limit,
+    and holds what the answer cost in tokens. Written BEFORE Claude is called, so an answer
+    that fails or is cut off still counts (it may have cost tokens); filled in after. No
+    text here - only who, when and how many tokens. /forget blanks who (the totals stay
+    for the party's cost)."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    telegram_user_id: int = Field(sa_column=Column(BigInteger, index=True, nullable=False))
+    chat_id: int = Field(sa_column=Column(BigInteger, nullable=False))
+    day: date = Field(index=True)  # in Israel: the daily limit restarts at midnight there
+    claude_calls: int = 0
+    input_tokens: int = 0  # not cached
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    output_tokens: int = 0
     created_at: datetime = Field(default_factory=utcnow)
 
 

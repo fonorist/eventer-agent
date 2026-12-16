@@ -75,6 +75,8 @@ class Texts:
     forget_expired: str  # an old "Yes, delete" button
     forgotten: str
     busy: str  # a third message while one is answered and one waits (bot/updates.py)
+    daily_limit: str  # {limit}: today's messages used up (usage.py); Claude isn't asked
+    text_only: str  # a voice message, photo, sticker... in a private chat
     # The command menu (Telegram's "Menu" button), set at startup
     cmd_help: str
     cmd_reset: str
@@ -160,6 +162,11 @@ EN = Texts(
     forget_expired="That question is too old. Send /forget again if you still want it.",
     forgotten="Done - I've deleted your messages and your account here.",
     busy="One moment - I'm still answering your previous messages. Send this again when I'm done.",
+    daily_limit=(
+        "That's {limit} messages today - my limit for one person per day. Write to me again "
+        "tomorrow (it restarts at midnight, Israel time)."
+    ),
+    text_only="I can only read text messages for now - please write it in words.",
     cmd_help="What I can do",
     cmd_reset="Forget our recent conversation",
     cmd_forget="Delete your messages and account here",
@@ -232,6 +239,11 @@ HE = Texts(
     forget_expired="השאלה הזו ישנה מדי. שלחו ‎/forget שוב אם עדיין רוצים.",
     forgotten="בוצע - מחקתי את ההודעות שלך ואת החשבון שלך כאן.",
     busy="רגע אחד - אני עוד עונה על ההודעות הקודמות שלך. שלחו את זה שוב כשאסיים.",
+    daily_limit=(
+        "זה כבר {limit} הודעות היום - המגבלה שלי לאדם אחד ביום. כתבו לי שוב מחר "
+        "(היא מתחילה מחדש בחצות, שעון ישראל)."
+    ),
+    text_only="כרגע אני קורא רק הודעות טקסט - בבקשה כתבו את זה במילים.",
     cmd_help="מה אני יודע לעשות",
     cmd_reset="לשכוח את השיחה האחרונה שלנו",
     cmd_forget="למחוק את ההודעות והחשבון שלך כאן",
@@ -318,6 +330,11 @@ RU = Texts(
     forget_button="Да, удалить",
     forget_expired="Этот вопрос уже устарел. Отправь /forget ещё раз, если всё ещё хочешь.",
     forgotten="Готово - я удалил твои сообщения и аккаунт здесь.",
+    daily_limit=(
+        "Это уже {limit} сообщений за сегодня - мой лимит для одного человека в день. Напиши "
+        "мне снова завтра (лимит обновляется в полночь по израильскому времени)."
+    ),
+    text_only="Пока я понимаю только текстовые сообщения - пожалуйста, напиши это словами.",
     busy=(
         "Минутку - я ещё отвечаю на твои предыдущие сообщения. Отправь это снова, когда я закончу."
     ),

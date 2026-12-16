@@ -4,7 +4,17 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from telegram import CallbackQuery, Chat, Message, MessageEntity, PhotoSize, Update, User
+from telegram import (
+    CallbackQuery,
+    Chat,
+    Message,
+    MessageEntity,
+    PhotoSize,
+    Sticker,
+    Update,
+    User,
+    Voice,
+)
 from telegram.error import NetworkError
 from telegram.ext import (
     Application,
@@ -19,6 +29,7 @@ from eventer_agent.agent.texts import HE
 from eventer_agent.bot import handlers
 from eventer_agent.bot.application import (
     ALLOWED_UPDATES,
+    PRIVATE_NOT_TEXT,
     PRIVATE_TEXT,
     acted_on,
     build_application,
@@ -74,7 +85,7 @@ def test_handlers_and_the_front_desk_are_registered() -> None:
         "forget": handlers.forget,
     }, "commands"
     assert (texts, taps, app.bot_data[handlers.FRONT], list(app.error_handlers)) == (
-        [handlers.chat],
+        [handlers.chat, handlers.not_text],
         [handlers.tapped],
         FRONT,
         [handlers.on_error],
@@ -231,23 +242,27 @@ def test_an_update_counts_exactly_when_a_handler_takes_it(update: object, expect
     assert acted_on(app, update) is expected
 
 
-def test_a_new_handler_counts_by_itself() -> None:
-    """Derived from the handlers, so B7's receipt photos (say) need no second list. (The
-    old hand-made list counted only messages with text: a photo never counted.)"""
-    # Arrange - a real photo message; no handler takes photos yet
-    app = build_application("123456:test-token", FRONT)
+def _photo_update(chat_type: str) -> Update:
     receipt = Message(
         message_id=9,
         date=None,  # type: ignore[arg-type]  # not used by the filters
-        chat=Chat(id=10, type=Chat.PRIVATE),
+        chat=Chat(id=10, type=chat_type),
         from_user=DANA,
         photo=(PhotoSize(file_id="f", file_unique_id="u", width=800, height=600),),
     )
-    photo = _with_bot(Update(update_id=5, message=receipt))
+    return _with_bot(Update(update_id=5, message=receipt))
+
+
+def test_a_new_handler_counts_by_itself() -> None:
+    """Derived from the handlers, so B3's group photos (say) need no second list. (The
+    old hand-made list counted only messages with text: a photo never counted.)"""
+    # Arrange - a real photo in a GROUP: no handler takes it yet
+    app = build_application("123456:test-token", FRONT)
+    photo = _photo_update(Chat.GROUP)
     before = acted_on(app, photo)
 
     # Act
-    app.add_handler(MessageHandler(filters.PHOTO & filters.ChatType.PRIVATE, handlers.chat))
+    app.add_handler(MessageHandler(filters.PHOTO & filters.ChatType.GROUPS, handlers.chat))
 
     # Assert - the same update, before and after
     assert (before, acted_on(app, photo)) == (False, True)
@@ -281,3 +296,46 @@ def test_a_handler_for_an_update_kind_not_asked_for_is_caught() -> None:
 
     # Act + Assert
     assert _not_asked_for(app) == ["ChatMemberHandler"]
+
+
+def _private_message(**content: Any) -> Update:
+    message = Message(
+        message_id=11,
+        date=None,  # type: ignore[arg-type]  # not used by the filters
+        chat=Chat(id=10, type=Chat.PRIVATE),
+        from_user=DANA,
+        **content,
+    )
+    return _with_bot(Update(update_id=7, message=message))
+
+
+@pytest.mark.parametrize(
+    ("update", "taken"),
+    [
+        (_private_message(voice=Voice(file_id="v", file_unique_id="v", duration=2)), True),
+        (_photo_update(Chat.PRIVATE), True),
+        (
+            _private_message(
+                sticker=Sticker(
+                    file_id="s",
+                    file_unique_id="s",
+                    width=512,
+                    height=512,
+                    is_animated=False,
+                    is_video=False,
+                    type=Sticker.REGULAR,
+                )
+            ),
+            True,
+        ),
+        (_text_update("hello", Chat.PRIVATE), False),  # text goes to Claude
+        (_photo_update(Chat.GROUP), False),  # never answered in front of a group
+        (_private_message(new_chat_title="x"), False),  # a service message, not a person
+    ],
+    ids=["voice", "photo", "sticker", "text", "group_photo", "service"],
+)
+def test_a_private_message_that_isnt_text_gets_the_text_only_reply(
+    update: Update, taken: bool
+) -> None:
+    """A voice message got no answer at all (hosted check 2026-12-16)."""
+    assert PRIVATE_NOT_TEXT.check_update(update) is taken

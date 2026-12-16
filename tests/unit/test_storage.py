@@ -76,7 +76,10 @@ def test_only_the_bots_own_tables_are_created(engine: Engine) -> None:
     tables = sorted(inspect(engine).get_table_names())
 
     # Assert
-    assert (tables, "user" in SQLModel.metadata.tables) == (["person", "signup", "turn"], True)
+    assert (tables, "user" in SQLModel.metadata.tables) == (
+        ["answercost", "person", "signup", "turn"],
+        True,
+    )
 
 
 def test_init_db_twice_keeps_the_data(engine: Engine) -> None:

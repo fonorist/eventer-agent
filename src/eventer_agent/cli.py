@@ -35,6 +35,7 @@ from eventer_agent.gateway.admin import AdminClient
 from eventer_agent.gateway.keep_warm import KeepWarm
 from eventer_agent.gateway.mcp_client import McpGateway
 from eventer_agent.history_store import DbHistory
+from eventer_agent.usage import DbUsage
 from eventer_agent.web import build_web_app
 
 # HTTP libraries log every request URL at INFO, and Telegram's URLs contain the bot
@@ -131,6 +132,7 @@ def build_front(settings: Settings, *, bot_username: str | None = None) -> Front
         conversation=Conversation(_agent(settings, gateway, bot_username), history=history),
         admin=AdminClient(settings.eventer_mcp_url, settings.eventer_admin_key),
         gateway=gateway,
+        usage=DbUsage(engine),
         owner_id=settings.owner_telegram_id,
     )
 
