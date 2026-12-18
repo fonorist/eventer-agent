@@ -73,6 +73,14 @@ class Texts:
     forget_ask: str
     forget_button: str
     forget_expired: str  # an old "Yes, delete" button
+    # Confirm buttons (B4): an action waits for the person's tap
+    action_confirm: str
+    action_cancel: str
+    action_done: str
+    action_cancelled: str
+    action_failed: str  # {reason}: the server's own words
+    action_expired: str  # an old, used or replaced Confirm button
+    action_lost: str  # the button couldn't be stored
     forgotten: str
     busy: str  # a third message while one is answered and one waits (bot/updates.py)
     daily_limit: str  # {limit}: today's messages used up (usage.py); Claude isn't asked
@@ -160,6 +168,15 @@ EN = Texts(
     ),
     forget_button="Yes, delete",
     forget_expired="That question is too old. Send /forget again if you still want it.",
+    action_confirm="✅ Confirm",
+    action_cancel="✖️ Cancel",
+    action_done="Done ✅",
+    action_cancelled="Cancelled - nothing was changed.",
+    action_failed="That didn't go through: {reason}",
+    action_expired=(
+        "That button has expired or was already used - ask me again if you still want it."
+    ),
+    action_lost="(I couldn't show the Confirm button - please ask me again.)",
     forgotten="Done - I've deleted your messages and your account here.",
     busy="One moment - I'm still answering your previous messages. Send this again when I'm done.",
     daily_limit=(
@@ -240,6 +257,13 @@ HE = Texts(
     ),
     forget_button="כן, למחוק",
     forget_expired="השאלה הזו ישנה מדי. שלחו ‎/forget שוב אם עדיין רוצים.",
+    action_confirm="✅ לאשר",
+    action_cancel="✖️ לבטל",
+    action_done="בוצע ✅",
+    action_cancelled="בוטל - שום דבר לא השתנה.",
+    action_failed="זה לא הצליח: {reason}",
+    action_expired="הכפתור הזה כבר לא בתוקף או שכבר נלחץ - בקשו ממני שוב אם עדיין רוצים.",
+    action_lost="(לא הצלחתי להציג את כפתור האישור - בקשו ממני שוב.)",
     forgotten="בוצע - מחקתי את ההודעות שלך ואת החשבון שלך כאן.",
     busy="רגע אחד - אני עוד עונה על ההודעות הקודמות שלך. שלחו את זה שוב כשאסיים.",
     daily_limit=(
@@ -334,6 +358,13 @@ RU = Texts(
     ),
     forget_button="Да, удалить",
     forget_expired="Этот вопрос уже устарел. Отправь /forget ещё раз, если всё ещё хочешь.",
+    action_confirm="✅ Подтвердить",
+    action_cancel="✖️ Отменить",
+    action_done="Готово ✅",
+    action_cancelled="Отменено - ничего не изменилось.",
+    action_failed="Не получилось: {reason}",
+    action_expired="Эта кнопка устарела или уже нажата - попроси меня ещё раз, если всё ещё нужно.",
+    action_lost="(Не получилось показать кнопку подтверждения - попроси меня ещё раз.)",
     forgotten="Готово - я удалил твои сообщения и аккаунт здесь.",
     daily_limit=(
         "Это уже {limit} сообщений за сегодня - мой лимит для одного человека в день. Напиши "

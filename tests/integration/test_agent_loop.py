@@ -15,7 +15,14 @@ from pytest_check import check
 from starlette.applications import Starlette
 
 from eventer_agent.agent.conversation import Account, Conversation, Incoming
-from eventer_agent.agent.loop import Agent, Progress, read_only_names
+from eventer_agent.agent.loop import (
+    AWAITING_TAP,
+    ONE_AT_A_TIME,
+    Agent,
+    Progress,
+    Proposal,
+    read_only_names,
+)
 from eventer_agent.agent.prompts import SYSTEM_PROMPT, system_prompt, user_turn
 from eventer_agent.agent.texts import EN, TOOL_WORDS
 from eventer_agent.gateway.mcp_client import McpGateway
@@ -114,11 +121,11 @@ async def test_a_refused_tool_call_reaches_claude_as_an_error_and_is_no_change(
     # Arrange
     george = await new_user("George")
     claude = ScriptedClaude(
-        [calls("update_event", event_id="evt_nope00", title="x"), says("I couldn't find it.")]
+        [calls("add_item", event_id="evt_nope00", name="Wine"), says("I couldn't find it.")]
     )
 
     # Act
-    reply, progress = await _answer(_agent(claude, gateway), george, "Rename my event")
+    reply, progress = await _answer(_agent(claude, gateway), george, "Add wine to my event")
 
     # Assert
     result = last_tool_results(claude.requests[1])[0]
@@ -561,3 +568,84 @@ async def test_claude_gets_the_bots_invite_link_format(
         system_prompt("fonorist_eventer_bot"),
         {"type": "ephemeral"},
     )
+
+
+# --- confirm-first tools (agent/policy.py) ----------------------------------------------
+
+
+async def test_a_confirm_first_call_is_not_run_but_proposed(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - a real event; Claude asks for a money tool
+    george = await new_user("George")
+    event_id = await _create_event(gateway, george)
+    claude = ScriptedClaude(
+        [
+            calls("add_expense", event_id=event_id, amount=120, description="Wine"),
+            says("I'll add ₪120 for wine. Tap Confirm."),
+        ]
+    )
+
+    # Act
+    reply, progress = await _answer(_agent(claude, gateway), george, "I paid 120 for wine")
+
+    # Assert - not run; Claude heard it waits; the wording call can't ask for more tools
+    with check:
+        assert progress.proposal == Proposal(
+            "add_expense", {"event_id": event_id, "amount": 120, "description": "Wine"}
+        )
+    with check:
+        assert last_tool_results(claude.requests[1])[0]["content"] == AWAITING_TAP
+    with check:
+        assert claude.requests[1]["tool_choice"] == {"type": "none"}
+    with check:
+        assert (reply.text, progress.tool_calls, progress.changes) == (
+            "I'll add ₪120 for wine. Tap Confirm.",
+            [],
+            [],
+        )
+    with check:
+        assert await _expense_count(gateway, george, event_id) == 0
+
+
+async def test_only_one_action_waits_at_a_time(gateway: McpGateway, new_user: NewUser) -> None:
+    # Arrange - two confirm-first calls in one response
+    george = await new_user("George")
+    event_id = await _create_event(gateway, george)
+    claude = ScriptedClaude(
+        [
+            lambda request: message(
+                tool_use("add_expense", event_id=event_id, amount=120),
+                tool_use("add_expense", event_id=event_id, amount=80),
+            ),
+            says("First the ₪120 - tap Confirm."),
+        ]
+    )
+
+    # Act
+    _, progress = await _answer(_agent(claude, gateway), george)
+
+    # Assert - the first waits, the second is refused (and not run either)
+    first, second = last_tool_results(claude.requests[1])
+    with check:
+        assert (first["content"], second["content"], second["is_error"]) == (
+            AWAITING_TAP,
+            ONE_AT_A_TIME,
+            True,
+        )
+    with check:
+        assert progress.proposal is not None and progress.proposal.arguments["amount"] == 120
+    with check:
+        assert await _expense_count(gateway, george, event_id) == 0
+
+
+async def _create_event(gateway: McpGateway, token: str) -> str:
+    async with gateway.connect(token) as mcp:
+        outcome = await mcp.call("create_event", {"title": "Party", "date": "2026-12-31"})
+    return json.loads(outcome.text)["event"]["id"]
+
+
+async def _expense_count(gateway: McpGateway, token: str, event_id: str) -> int:
+    async with gateway.connect(token) as mcp:
+        outcome = await mcp.call("list_expenses", {"event_id": event_id})
+    return len(json.loads(outcome.text)["expenses"])

@@ -24,14 +24,16 @@ from pytest_check import check
 from sqlalchemy import Engine, text
 from sqlmodel import Session, select
 
+from eventer_agent import actions as actions_module
 from eventer_agent import front as front_module
 from eventer_agent.accounts import DbAccounts
+from eventer_agent.actions import DbActions
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.loop import Agent
 from eventer_agent.agent.prompts import user_turn
-from eventer_agent.agent.texts import EN, HE, RU, Lang
+from eventer_agent.agent.texts import EN, HE, RU, Lang, readable
 from eventer_agent.crypto import TokenBox
-from eventer_agent.db import AnswerCost, Person, make_engine
+from eventer_agent.db import AnswerCost, PendingAction, Person, make_engine
 from eventer_agent.front import (
     DISPLAY_NAME_MAX,
     FORGET_BUTTON_SECONDS,
@@ -88,6 +90,7 @@ def _desk(
         admin=admin,
         gateway=join_gateway or gateway,
         usage=DbUsage(engine, model="claude-test"),
+        actions=DbActions(engine),
         owner_id=OWNER,
         daily_limit=daily_limit,
         today=lambda: TODAY,
@@ -1247,3 +1250,258 @@ async def test_a_stuck_cost_write_doesnt_hold_the_reply_back(
         True,
         True,
     )
+
+
+# --- confirm buttons (actions.py) -------------------------------------------------------
+
+
+async def _owner_with_event(desk: Desk, gateway: McpGateway) -> tuple[str, str]:
+    """The owner signed up, with a real event: (their token, the event id)."""
+    await _sign_up(desk, OWNER, "George")
+    account = await desk.accounts.account_for(OWNER)
+    assert account is not None
+    async with gateway.connect(account.token) as mcp:
+        event = json.loads((await mcp.call("create_event", NYE)).text)["event"]
+    return account.token, event["id"]
+
+
+def _expense_desk(engine: Engine, admin: AdminClient, gateway: McpGateway) -> Desk:
+    """Claude proposes an expense (its event id from the owner's event, read at call time)."""
+    return _desk(engine, admin, gateway, ScriptedClaude([]))
+
+
+def _proposes(desk: Desk, event_id: str, amount: int = 120) -> None:
+    desk.claude.steps = [  # after the steps already used (the script plays in order)
+        *desk.claude.steps,
+        calls("add_expense", event_id=event_id, amount=amount, description="Wine"),
+        says(f"I'll add ₪{amount} for wine, paid by you. Tap Confirm."),
+    ]
+
+
+async def _expenses(gateway: McpGateway, token: str, event_id: str) -> list[dict[str, Any]]:
+    async with gateway.connect(token) as mcp:
+        return json.loads((await mcp.call("list_expenses", {"event_id": event_id})).text)[
+            "expenses"
+        ]
+
+
+async def test_a_money_action_waits_for_confirm_and_runs_once(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id)
+
+    # Act - the proposal, then two taps on Confirm (a double tap)
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+    before = await _expenses(gateway, token, event_id)
+    assert proposed.confirm_action is not None
+    done = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+    again = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert - nothing before the tap; exactly one expense after; Claude will know
+    with check:
+        assert (proposed.text, before) == ("I'll add ₪120 for wine, paid by you. Tap Confirm.", [])
+    with check:
+        assert (done, again) == (Reply(EN.action_done), Reply(EN.action_expired))
+    with check:
+        assert len(await _expenses(gateway, token, event_id)) == 1
+    history = await desk.history.messages(OWNER)
+    with check:
+        assert "(tapped Confirm: add_expense. Result:" in json.dumps(history[-2]["content"])
+
+
+async def test_cancel_runs_nothing_and_the_button_is_used_up(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id)
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+    assert proposed.confirm_action is not None
+
+    # Act
+    cancelled = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=False
+    )
+    late_yes = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert
+    assert (cancelled, late_yes, await _expenses(gateway, token, event_id)) == (
+        Reply(EN.action_cancelled),
+        Reply(EN.action_expired),
+        [],
+    )
+
+
+async def test_only_the_newest_proposal_can_be_confirmed(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """The conversation moved on: an old button must not run an old idea."""
+    # Arrange - 120 proposed, then 80
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id, 120)
+    old = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+    _proposes(desk, event_id, 80)
+    new = await desk.front.on_text(_visitor(OWNER, "George"), "no, 80")
+    assert old.confirm_action is not None and new.confirm_action is not None
+
+    # Act
+    old_tap = await desk.front.on_action(
+        _visitor(OWNER, "George"), old.confirm_action, confirm=True
+    )
+    new_tap = await desk.front.on_action(
+        _visitor(OWNER, "George"), new.confirm_action, confirm=True
+    )
+
+    # Assert
+    amounts = [e["amount"] for e in await _expenses(gateway, token, event_id)]
+    assert (old_tap, new_tap, len(amounts)) == (Reply(EN.action_expired), Reply(EN.action_done), 1)
+
+
+async def test_someone_elses_or_an_expired_button_does_nothing(
+    agent_db: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    new_user: NewUser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Arrange - the owner's proposal; Dana has an account too
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id = await _owner_with_event(desk, gateway)
+    _, code = await _party_with_invite(gateway, await new_user("Host"))
+    await _sign_up(desk, DANA, "Dana", code)
+    _proposes(desk, event_id)
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+    assert proposed.confirm_action is not None
+
+    # Act - Dana taps the owner's id; then the owner taps after the time is up
+    dana = await desk.front.on_action(_visitor(DANA), proposed.confirm_action, confirm=True)
+    monkeypatch.setattr(actions_module, "ACTION_BUTTON_SECONDS", 0)
+    late = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert
+    assert (dana, late, await _expenses(gateway, token, event_id)) == (
+        Reply(EN.action_expired),
+        Reply(EN.action_expired),
+        [],
+    )
+
+
+async def test_a_refused_confirmed_action_says_why(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - an expense on an event that doesn't exist: the server refuses at the tap
+    desk = _expense_desk(agent_db, admin, gateway)
+    await _owner_with_event(desk, gateway)
+    _proposes(desk, "evt_nope00")
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+    assert proposed.confirm_action is not None
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert - the server's own reason, after the fixed start
+    assert reply.text.startswith(EN.action_failed.format(reason="")) and len(reply.text) > 30
+
+
+async def test_a_confirmed_action_that_breaks_off_says_it_may_have_happened(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never a bare "try again" after the call may have reached the server."""
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id)
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+    assert proposed.confirm_action is not None
+
+    @asynccontextmanager
+    async def breaks(token: str) -> AsyncIterator[Any]:
+        raise httpx2.ReadTimeout("no answer")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(desk.front._gateway, "connect", breaks)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert
+    assert reply == Reply(EN.maybe_done.format(doing=readable(["add_expense"], "en")))
+
+
+async def test_forget_deletes_waiting_actions(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Their arguments hold amounts and names."""
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id)
+    await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+    asked = desk.front.on_forget(_visitor(OWNER, "George"))
+
+    # Act
+    await desk.front.on_forget_confirmed(_visitor(OWNER, "George"), asked.confirm_forget or 0)
+
+    # Assert
+    with Session(agent_db) as session:
+        assert session.exec(select(PendingAction)).all() == []
+
+
+async def test_a_proposal_that_cant_be_stored_says_ask_again(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never a Confirm button that leads nowhere."""
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id)
+
+    async def broken(**kwargs: Any) -> int:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(desk.front._actions, "propose", broken)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+
+    # Assert - Claude's words, no button, and why
+    assert reply == Reply(f"I'll add ₪120 for wine, paid by you. Tap Confirm.\n\n{EN.action_lost}")
+
+
+async def test_a_tap_without_an_account_or_with_a_broken_database(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    await _sign_up(desk, OWNER, "George")
+
+    async def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("database gone")
+
+    # Act - a stranger's tap; then the owner's tap while the database is broken
+    stranger = await desk.front.on_action(_visitor(STRANGER), 1, confirm=True)
+    monkeypatch.setattr(desk.front._actions, "take", broken)  # pyright: ignore[reportPrivateUsage]
+    owner = await desk.front.on_action(_visitor(OWNER, "George"), 1, confirm=True)
+
+    # Assert - nothing could have run in either case: no "may have happened"
+    with check:
+        assert stranger == Reply(EN.not_open.format(user_id=STRANGER))
+    with check:
+        assert owner == Reply(EN.our_bug)

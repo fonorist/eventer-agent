@@ -30,6 +30,7 @@ from anthropic.types import (
 )
 from mcp.types import Tool
 
+from eventer_agent.agent.policy import confirm_names
 from eventer_agent.agent.prompts import system_prompt
 from eventer_agent.agent.tools import to_claude_tools
 from eventer_agent.gateway.mcp_client import McpGateway
@@ -54,6 +55,27 @@ class MessagesApi(Protocol):
     async def create(self, **kwargs: Any) -> Message: ...
 
 
+# What Claude gets instead of a confirm-first tool's result (agent/policy.py).
+AWAITING_TAP = (
+    "Not done yet: this action waits for the person's tap. A Confirm / Cancel button is "
+    "shown under your answer. In one or two lines, say exactly what will happen (amounts, "
+    "names, items) and ask them to tap Confirm. Don't say it's done."
+)
+ONE_AT_A_TIME = (
+    "Not done: only one action can wait for a tap at a time, and another one is waiting. "
+    "Tell the person you'll do this one after they answer the first."
+)
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A confirm-first tool call Claude asked for, NOT run: it waits for the person's tap
+    (front.py stores it; the tap runs exactly this call, with the person's token)."""
+
+    tool: str
+    arguments: dict[str, Any]
+
+
 @dataclass
 class Progress:
     """What one answer has done so far. The caller creates it and keeps it, so it's
@@ -68,6 +90,10 @@ class Progress:
     # One per Claude call, also when the answer then fails: what it cost (the log line,
     # usage.py). The only place the tokens are kept.
     usage: list[Usage] = field(default_factory=list)
+    # The action waiting for a tap, if the answer proposed one (at most one per answer).
+    # Only to be offered if the answer itself succeeded: the conversation clears it on
+    # failure (no button without the words saying what it does).
+    proposal: Proposal | None = None
 
 
 @dataclass
@@ -138,11 +164,13 @@ class Agent:
         async with self._gateway.connect(token) as mcp:
             server_tools = await mcp.tools()
             read_only = read_only_names(server_tools)
+            confirm_first = confirm_names(server_tools)
             tools: list[ToolParam] = to_claude_tools(server_tools)
             messages: list[MessageParam] = [*history, turn]
 
             for step in range(1, self._max_steps + 1):
-                last_step = step == self._max_steps
+                # After a proposal, Claude only words it: one last call without tools.
+                last_step = step == self._max_steps or progress.proposal is not None
                 # Changing tool_choice costs the cached messages on that one call (the
                 # prompt cache keys on it) - rare: only answers that reach the last step.
                 extra: dict[str, Any] = {"tool_choice": {"type": "none"}} if last_step else {}
@@ -166,11 +194,17 @@ class Agent:
                     # step > 1 on the last step = every earlier call wanted tools, and this
                     # one was forced to sum up instead. (If Claude would have finished on its
                     # own right then, it's still labelled max_steps: telemetry only.)
-                    reply.stop = "max_steps" if last_step and step > 1 else _stop_of(response)
+                    if progress.proposal is not None:
+                        reply.stop = _stop_of(response)
+                    else:
+                        reply.stop = "max_steps" if last_step and step > 1 else _stop_of(response)
                     return reply
 
                 results: list[ToolResultBlockParam] = []
                 for call in calls:
+                    if call.name in confirm_first:
+                        results.append(self._propose(call.id, call.name, call.input, progress))
+                        continue
                     progress.tool_calls.append(call.name)
                     changing = call.name not in read_only
                     if changing:
@@ -194,3 +228,19 @@ class Agent:
                 messages.append({"role": "user", "content": results})
 
         raise AssertionError("unreachable: the last step always returns")  # pragma: no cover
+
+    @staticmethod
+    def _propose(
+        call_id: str, name: str, arguments: object, progress: Progress
+    ) -> ToolResultBlockParam:
+        """A confirm-first call: not run. The first one waits for the tap; a second one in
+        the same answer is refused (one button at a time)."""
+        if progress.proposal is not None:
+            return {
+                "type": "tool_result",
+                "tool_use_id": call_id,
+                "content": ONE_AT_A_TIME,
+                "is_error": True,
+            }
+        progress.proposal = Proposal(name, dict(cast(dict[str, Any], arguments)))
+        return {"type": "tool_result", "tool_use_id": call_id, "content": AWAITING_TAP}

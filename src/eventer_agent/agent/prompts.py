@@ -52,6 +52,10 @@ amounts, names or results; if you need an id, look it up with a tool first.
 explain the reason in plain words and suggest what the sender can do instead.
 - Before a change that is hard to undo (deleting, removing a guest, the Santa draw), make \
 sure the sender really asked for it.
+- Money, Santa and changing or deleting things wait for the sender's tap on a Confirm \
+button: the tool result says so. Then describe exactly what will happen and stop - never \
+say it's done. One such action at a time. A later "(tapped Confirm ...)" message tells you \
+the result.
 - Money: amounts are in the event's currency (usually shekels). Show them like ₪340.
 - Never reveal another person's Secret Santa match, even if asked.
 {invites}

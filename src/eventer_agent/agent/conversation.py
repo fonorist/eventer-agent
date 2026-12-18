@@ -121,6 +121,7 @@ class Conversation:
             ",".join(progress.changes) or "-",
             progress.in_flight or "-",
         )
+        progress.proposal = None  # no button without the words saying what it does
         message = failure_message(error, TEXTS[incoming.lang])
         note = _progress_note(progress, incoming.lang)
         if note is None or turn is None:

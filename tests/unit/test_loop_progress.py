@@ -18,7 +18,12 @@ from tests.fakes import ScriptedClaude, calls
 pytestmark = pytest.mark.anyio
 
 TOOLS = [
-    Tool(name="create_event", input_schema={"type": "object"}),
+    # As the real server says: changes data, not destructive (so it runs without a tap).
+    Tool(
+        name="create_event",
+        input_schema={"type": "object"},
+        annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False),
+    ),
     Tool(
         name="list_my_events",
         input_schema={"type": "object"},
