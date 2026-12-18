@@ -63,7 +63,7 @@ AWAITING_TAP = (
 )
 ONE_AT_A_TIME = (
     "Not done: only one action can wait for a tap at a time, and another one is waiting. "
-    "Tell the person you'll do this one after they answer the first."
+    "Tell the person to ask for this one again after they've answered the first."
 )
 
 
@@ -172,7 +172,8 @@ class Agent:
                 # After a proposal, Claude only words it: one last call without tools.
                 last_step = step == self._max_steps or progress.proposal is not None
                 # Changing tool_choice costs the cached messages on that one call (the
-                # prompt cache keys on it) - rare: only answers that reach the last step.
+                # prompt cache keys on it): answers that reach the last step, and EVERY
+                # proposal (its wording call) - see PLAN B4 part 2(d), cache lifetime.
                 extra: dict[str, Any] = {"tool_choice": {"type": "none"}} if last_step else {}
                 response = await self._api.create(
                     model=self._model,

@@ -15,14 +15,17 @@ from sqlalchemy import Engine, delete, update
 from sqlmodel import Session, col, select
 
 from eventer_agent.agent.loop import Proposal
+from eventer_agent.agent.texts import Lang
 from eventer_agent.db import PendingAction, run_in_session, utcnow
 
 ACTION_BUTTON_SECONDS = 15 * 60
 Decision = Literal["confirmed", "cancelled"]
+Outcome = Literal["done", "refused", "unknown"]
 
 
 @dataclass(frozen=True)
 class TakenAction:
+    id: int
     tool: str
     arguments: dict[str, Any]
 
@@ -31,7 +34,7 @@ class DbActions:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    async def propose(self, *, user_id: int, chat_id: int, proposal: Proposal) -> int:
+    async def propose(self, *, user_id: int, chat_id: int, lang: Lang, proposal: Proposal) -> int:
         """Store the proposal; older waiting ones in this chat are replaced. Its id goes on
         the buttons."""
 
@@ -47,12 +50,14 @@ class DbActions:
             row = PendingAction(
                 telegram_user_id=user_id,
                 chat_id=chat_id,
+                lang=lang,
                 tool=proposal.tool,
                 arguments=proposal.arguments,
             )
             session.add(row)
             session.flush()
-            assert row.id is not None
+            if row.id is None:  # the database always gives one on flush
+                raise RuntimeError("the new action got no id")
             return row.id
 
         return await run_in_session(self._engine, work)
@@ -78,9 +83,21 @@ class DbActions:
             row = session.exec(
                 select(PendingAction).where(col(PendingAction.id) == action_id)
             ).one()
-            return TakenAction(tool=row.tool, arguments=dict(row.arguments))
+            return TakenAction(id=action_id, tool=row.tool, arguments=dict(row.arguments))
 
         return await run_in_session(self._engine, work)
+
+    async def finish(self, action_id: int, outcome: Outcome) -> None:
+        """How a confirmed call ended. Never written = a restart cut it off (part 2(a))."""
+
+        def work(session: Session) -> None:
+            session.exec(
+                update(PendingAction)
+                .where(col(PendingAction.id) == action_id)
+                .values(outcome=outcome, finished_at=utcnow())
+            )
+
+        await run_in_session(self._engine, work)
 
     async def forget(self, user_id: int) -> None:
         """/forget: their proposals hold amounts and names."""

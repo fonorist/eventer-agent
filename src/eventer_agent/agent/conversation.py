@@ -100,6 +100,10 @@ class Conversation:
         except Exception as error:
             return await self._failed(incoming, turn, progress, error)
 
+        if reply.stop != "done" or not reply.text:
+            # Cut off, refused or empty: the words saying what the button does may be
+            # missing - no button.
+            progress.proposal = None
         text = reply.text or texts.empty
         note = _progress_note(progress, incoming.lang)
         if note and (reply.stop not in COMPLETE_STOPS or not reply.text):

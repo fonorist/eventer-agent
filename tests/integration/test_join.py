@@ -49,7 +49,8 @@ from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
 from eventer_agent.history_store import DbHistory
 from eventer_agent.usage import DbUsage
-from tests.fakes import NewUser, ScriptedClaude, calls, fails, says
+from tests.fakes import NewUser, ScriptedClaude, calls, fails, message, says
+from tests.fakes import text as text_block
 
 pytestmark = pytest.mark.anyio
 
@@ -1232,7 +1233,7 @@ async def test_a_stuck_cost_write_doesnt_hold_the_reply_back(
         await real_record(row_id, calls)
 
     monkeypatch.setattr(usage, "record", record_while_locked)
-    monkeypatch.setattr(front_module, "COST_WRITE_SECONDS", 0.2)
+    monkeypatch.setattr(front_module, "BOOKKEEPING_SECONDS", 0.2)
 
     # Act
     try:
@@ -1306,7 +1307,11 @@ async def test_a_money_action_waits_for_confirm_and_runs_once(
 
     # Assert - nothing before the tap; exactly one expense after; Claude will know
     with check:
-        assert (proposed.text, before) == ("I'll add ₪120 for wine, paid by you. Tap Confirm.", [])
+        assert (proposed.text, before) == (
+            "I'll add ₪120 for wine, paid by you. Tap Confirm."
+            '\n\n➡️ Add an expense: amount 120 · "Wine"',
+            [],
+        )
     with check:
         assert (done, again) == (Reply(EN.action_done), Reply(EN.action_expired))
     with check:
@@ -1505,3 +1510,128 @@ async def test_a_tap_without_an_account_or_with_a_broken_database(
         assert stranger == Reply(EN.not_open.format(user_id=STRANGER))
     with check:
         assert owner == Reply(EN.our_bug)
+
+
+def _states(engine: Engine) -> list[tuple[str, str | None, bool]]:
+    with Session(engine) as session:
+        rows = session.exec(select(PendingAction).order_by(PendingAction.id)).all()  # type: ignore[arg-type]
+        return [(r.state, r.outcome, r.finished_at is not None) for r in rows]
+
+
+@pytest.mark.parametrize(
+    "last_step",
+    [
+        lambda request: message(text_block("I'll add ₪120 for"), stop="max_tokens"),
+        lambda request: message(text_block("I can't help with that."), stop="refusal"),
+        lambda request: message(),
+    ],
+    ids=["cut_off", "refused", "empty"],
+)
+async def test_no_button_under_a_cut_off_refused_or_empty_answer(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, last_step: Any
+) -> None:
+    """No button without the words saying what it does."""
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    desk.claude.steps = [
+        *desk.claude.steps,
+        calls("add_expense", event_id=event_id, amount=120),
+        last_step,
+    ]
+
+    # Act
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+
+    # Assert
+    assert (reply.confirm_action, _states(agent_db)) == (None, [])
+
+
+async def test_a_done_action_stays_done_when_writing_it_down_fails(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ "Something went wrong" after the expense was saved = they ask again = booked twice."""
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id)
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+    assert proposed.confirm_action is not None
+
+    async def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(desk.history, "add", broken)
+    monkeypatch.setattr(desk.front._actions, "finish", broken)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert
+    assert (reply, len(await _expenses(gateway, token, event_id))) == (Reply(EN.action_done), 1)
+
+
+async def test_a_cancel_stays_cancelled_when_writing_it_down_fails(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id)
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+    assert proposed.confirm_action is not None
+
+    async def broken(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(desk.history, "add", broken)
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=False
+    )
+
+    # Assert
+    assert reply == Reply(EN.action_cancelled)
+
+
+async def test_how_each_tap_ended_is_kept(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """done / refused / unknown + finished: a confirmed row never finished = cut by a
+    restart (B4 part 2(a) finds those)."""
+    # Arrange - three proposals in turn: a good one, a refused one, one that breaks off
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    george = _visitor(OWNER, "George")
+    for target in (event_id, "evt_nope00"):
+        _proposes(desk, target)
+        tap = await desk.front.on_text(george, "an expense")
+        assert tap.confirm_action is not None
+        await desk.front.on_action(george, tap.confirm_action, confirm=True)
+    _proposes(desk, event_id)
+    tap = await desk.front.on_text(george, "an expense")
+    assert tap.confirm_action is not None
+
+    @asynccontextmanager
+    async def breaks(token: str) -> AsyncIterator[Any]:
+        raise httpx2.ReadTimeout("no answer")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(desk.front._gateway, "connect", breaks)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    await desk.front.on_action(george, tap.confirm_action, confirm=True)
+
+    # Assert - and Claude hears about the unknown one too
+    with check:
+        assert _states(agent_db) == [
+            ("confirmed", "done", True),
+            ("confirmed", "refused", True),
+            ("confirmed", "unknown", True),
+        ]
+    history = await desk.history.messages(OWNER)
+    with check:
+        assert "it MAY have happened" in json.dumps(history[-2]["content"])
