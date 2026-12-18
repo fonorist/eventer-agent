@@ -9,7 +9,15 @@ id, so a wrong id must be visible. Names come, without any extra Claude call:
    shopping list, expenses), in the call's event - or in the person's events (at most
    MAX_EVENTS) when the call has no event id.
 An id still not found stays unknown: the line then says it couldn't check which one.
-Lookups are best effort: one that fails only leaves names unknown.
+Lookups are best effort only against TOOL errors (a refused lookup leaves names unknown).
+A broken connection fails the whole answer like any other call: the real MCP client
+sends from its own task, so the caller is cancelled (not caught here) - acceptable, a tap
+would hit the same broken server.
+
+The pairing of an id with its name (`_walk`) follows eventer-mcp's result shapes (checked
+against every result type: guests, claims, shares, balances, shopping lines, items,
+expenses, payments; events have a title and are left alone). Re-check it whenever
+eventer-mcp adds a result type: a wrong pairing would show a wrong name without a warning.
 """
 
 import json
@@ -104,7 +112,7 @@ async def names_for(
                 if not outcome.is_error:
                     found = names_in([outcome.text])
                     names.update({key: found[key] for key in missing if key in found})
-    except Exception:  # noqa: BLE001 - best effort: unknown names are shown as unknown
+    except Exception:  # noqa: BLE001 - a tool-level failure: names stay unknown (see above)
         pass
     return names
 

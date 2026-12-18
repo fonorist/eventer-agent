@@ -36,6 +36,7 @@ EXPENSES = json.dumps(
 
 
 def test_names_come_from_every_shape_the_server_returns() -> None:
+    # Act + Assert - an error text (not JSON) is skipped
     assert names_in([EXPENSES, "Error: not JSON"]) == {
         "exp_meat": "Meat",
         "usr_dana": "Dana",
@@ -46,8 +47,11 @@ def test_names_come_from_every_shape_the_server_returns() -> None:
 
 
 def test_the_ids_an_action_uses() -> None:
+    # Arrange
     arguments = {"event_id": "evt_a", "to_user": "usr_dana", "split_among": ["usr_alex", 3]}
-    assert ids_in(arguments) == {"usr_dana", "usr_alex"}  # not the event, not junk
+
+    # Act + Assert - not the event, not junk
+    assert ids_in(arguments) == {"usr_dana", "usr_alex"}
 
 
 class FakeServer:
@@ -65,24 +69,34 @@ class FakeServer:
 
 @pytest.mark.anyio
 async def test_found_in_the_answer_means_no_lookup() -> None:
+    # Arrange
     server = FakeServer({})
 
+    # Act
     names = await names_for({"expense_id": "exp_meat"}, [EXPENSES], server.call)
 
+    # Assert
     assert (names, server.calls) == ({"exp_meat": "Meat"}, [])
 
 
 @pytest.mark.anyio
-async def test_a_failing_lookup_only_leaves_the_name_unknown() -> None:
-    server = FakeServer({"list_guests": ConnectionError("down")})
+async def test_a_tool_level_lookup_failure_leaves_the_name_unknown() -> None:
+    """Only what reaches names_for as an exception. A broken CONNECTION with the real MCP
+    client cancels the caller instead and fails the whole answer (see names.py) - this
+    fake can't show that, and doesn't claim to."""
+    # Arrange
+    server = FakeServer({"list_guests": RuntimeError("lookup failed")})
 
+    # Act
     names = await names_for({"event_id": "evt_a", "user_id": "usr_x"}, [], server.call)
 
+    # Assert
     assert (names, server.calls) == ({}, [("list_guests", {"event_id": "evt_a"})])
 
 
 @pytest.mark.anyio
 async def test_without_an_event_the_persons_events_are_searched() -> None:
+    # Arrange
     events = json.dumps({"events": [{"id": f"evt_{n}"} for n in range(5)]})
     server = FakeServer(
         {
@@ -91,16 +105,20 @@ async def test_without_an_event_the_persons_events_are_searched() -> None:
         }
     )
 
+    # Act
     names = await names_for({"payment_id": "pay_1"}, [], server.call)
 
-    # found; at most 3 events searched
+    # Assert - found; at most 3 events searched
     assert (names, len(server.calls)) == ({"pay_1": "₪50.00 Alex → Dana"}, 4)
 
 
 @pytest.mark.anyio
 async def test_refused_lookups_and_unknown_kinds_find_nothing() -> None:
+    # Arrange
     server = FakeServer({"list_my_events": ToolOutcome(text="Error", is_error=True)})
 
+    # Act
     names = await names_for({"item_id": "itm_x", "user_id": "odd_id"}, [], server.call)
 
+    # Assert
     assert (names, server.calls) == ({}, [("list_my_events", {})])
