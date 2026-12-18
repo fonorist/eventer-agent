@@ -372,7 +372,9 @@ class Front:
 
     async def _note(self, visitor: Visitor, name: str, note: str, bot_text: str) -> None:
         """A tap's outcome in the history, as a turn: Claude reads it next time. Best
-        effort: the action is already decided; a lost note is only logged."""
+        effort: the action is already decided; a lost note is only logged. Not abandoned on
+        the time limit (a late note could land after the next message's turn): the driver
+        limits (db.connect_args) are what bound it."""
         try:
             with anyio.fail_after(BOOKKEEPING_SECONDS):
                 turn = user_turn(name=name, today=self._today(), chat="private", text=note)

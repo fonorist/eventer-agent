@@ -1635,3 +1635,27 @@ async def test_how_each_tap_ended_is_kept(
     history = await desk.history.messages(OWNER)
     with check:
         assert "it MAY have happened" in json.dumps(history[-2]["content"])
+
+
+async def test_the_line_under_a_remove_button_names_the_guest(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """The most destructive tool: the person sees WHO before tapping, from the bot."""
+    # Arrange - Dana joined the owner's event
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id = await _owner_with_event(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        code = json.loads((await mcp.call("create_invite", {"event_id": event_id})).text)["code"]
+    await _sign_up(desk, DANA, "Dana", code)
+    dana_id = (await _guests(gateway, token, event_id))["Dana"]
+    desk.claude.steps = [
+        *desk.claude.steps,
+        calls("remove_guest", event_id=event_id, user_id=dana_id),
+        says("Remove Dana from the party? Tap Confirm."),
+    ]
+
+    # Act
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "remove Dana")
+
+    # Assert
+    assert reply.text.endswith("\n\n➡️ Remove a guest: Dana") and reply.confirm_action is not None

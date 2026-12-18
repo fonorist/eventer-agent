@@ -16,7 +16,7 @@ answer (network, API, time limit) are raised to the caller - which can still see
 was created (asking again would create it twice).
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, cast
 
@@ -30,10 +30,11 @@ from anthropic.types import (
 )
 from mcp.types import Tool
 
+from eventer_agent.agent.names import names_for
 from eventer_agent.agent.policy import confirm_names
 from eventer_agent.agent.prompts import system_prompt
 from eventer_agent.agent.tools import to_claude_tools
-from eventer_agent.gateway.mcp_client import McpGateway
+from eventer_agent.gateway.mcp_client import McpGateway, McpSession
 
 MAX_STEPS = 8  # Claude calls per message; a normal request needs 2-4
 MAX_TOKENS = 1024  # per Claude call; answers are a few chat lines
@@ -74,6 +75,9 @@ class Proposal:
 
     tool: str
     arguments: dict[str, Any]
+    # id -> name for the ids in `arguments` that could be found (agent/names.py), for the
+    # bot's own line under the button. Not stored: the line is built before storing.
+    names: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -204,7 +208,12 @@ class Agent:
                 results: list[ToolResultBlockParam] = []
                 for call in calls:
                     if call.name in confirm_first:
-                        results.append(self._propose(call.id, call.name, call.input, progress))
+                        earlier = _result_texts(messages[len(history) + 1 :], results)
+                        results.append(
+                            await self._propose(
+                                call.id, call.name, call.input, progress, earlier, mcp
+                            )
+                        )
                         continue
                     progress.tool_calls.append(call.name)
                     changing = call.name not in read_only
@@ -231,11 +240,17 @@ class Agent:
         raise AssertionError("unreachable: the last step always returns")  # pragma: no cover
 
     @staticmethod
-    def _propose(
-        call_id: str, name: str, arguments: object, progress: Progress
+    async def _propose(
+        call_id: str,
+        name: str,
+        arguments: object,
+        progress: Progress,
+        earlier: list[str],
+        mcp: McpSession,
     ) -> ToolResultBlockParam:
         """A confirm-first call: not run. The first one waits for the tap; a second one in
-        the same answer is refused (one button at a time)."""
+        the same answer is refused (one button at a time). The names of the ids it uses are
+        looked up now, while the connection is open (read-only, best effort)."""
         if progress.proposal is not None:
             return {
                 "type": "tool_result",
@@ -243,5 +258,24 @@ class Agent:
                 "content": ONE_AT_A_TIME,
                 "is_error": True,
             }
-        progress.proposal = Proposal(name, dict(cast(dict[str, Any], arguments)))
+        args = dict(cast(dict[str, Any], arguments))
+        names = await names_for(args, earlier, mcp.call)
+        progress.proposal = Proposal(name, args, names)
         return {"type": "tool_result", "tool_use_id": call_id, "content": AWAITING_TAP}
+
+
+def _result_texts(
+    messages: Sequence[MessageParam], pending: Sequence[ToolResultBlockParam]
+) -> list[str]:
+    """The text of every tool result in this answer so far (earlier steps + this step)."""
+    blocks: list[Any] = list(pending)
+    for message in messages:
+        if message["role"] == "user" and isinstance(message["content"], list):
+            blocks.extend(message["content"])
+    return [
+        block["content"]
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("type") == "tool_result"
+        and isinstance(block.get("content"), str)
+    ]

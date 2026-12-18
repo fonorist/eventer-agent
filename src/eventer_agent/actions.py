@@ -97,7 +97,8 @@ class DbActions:
                 .values(outcome=outcome, finished_at=utcnow())
             )
 
-        await run_in_session(self._engine, work)
+        # Abandoned on the caller's time limit: a late outcome write is harmless.
+        await run_in_session(self._engine, work, abandon_on_cancel=True)
 
     async def forget(self, user_id: int) -> None:
         """/forget: their proposals hold amounts and names."""

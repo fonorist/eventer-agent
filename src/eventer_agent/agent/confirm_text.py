@@ -1,10 +1,12 @@
 """The line the BOT writes under a Confirm button, built from the stored call itself.
 
 The tap runs the stored arguments, not Claude's words. If Claude wrote "₪340" while the
-arguments say 3400 (or another split), the person must see it before tapping - so the bot
-adds one line of its own: "➡️ Add an expense: amount 340 · "Wine" · split among 3 people".
-Ids are never shown (they mean nothing to a person); a field the bot doesn't know is left
-out. Amounts are shown as given, in the event's currency.
+arguments say 3400, or another person, item or split, the person must see it before
+tapping - so the bot adds one line of its own, e.g.
+"➡️ Add an expense: amount 340 · "Wine" · contains alcohol · split among Dana, Alex".
+Ids are shown as the names found for them (agent/names.py), never as ids; an id whose name
+couldn't be found adds a warning instead. Amounts are shown as given, in the event's
+currency.
 """
 
 from typing import Any
@@ -23,11 +25,16 @@ LABELS: dict[Lang, dict[str, str]] = {
         "date": "date {}",
         "split_among": "split among {} people",
         "exclude": "not for {} people",
-        "to_user": "money you paid to another guest",
-        "from_user": "money another guest paid you",
         "take_part": "taking part",
         "not_take_part": "opting out",
         "exclusions": "{} pairs who can't draw each other",
+        "to_user": "you paid {}",
+        "from_user": "{} paid you",
+        "split_names": "split among {}",
+        "exclude_names": "not for {}",
+        "contains": "contains {}",
+        "currency": "currency {}",
+        "unknown": "⚠️ I couldn't check which one - read the message above carefully",
     },
     "he": {
         "amount": "סכום {}",
@@ -37,11 +44,16 @@ LABELS: dict[Lang, dict[str, str]] = {
         "date": "תאריך {}",
         "split_among": "מתחלק בין {} אנשים",
         "exclude": "לא כולל {} אנשים",
-        "to_user": "כסף ששילמת לאורח אחר",
-        "from_user": "כסף שאורח אחר שילם לך",
         "take_part": "משתתף",
         "not_take_part": "יוצא מההגרלה",
         "exclusions": "{} זוגות שלא יגרילו זה את זה",
+        "to_user": "שילמת ל{}",
+        "from_user": "{} שילם לך",
+        "split_names": "מתחלק בין {}",
+        "exclude_names": "לא כולל את {}",
+        "contains": "מכיל {}",
+        "currency": "מטבע {}",
+        "unknown": "⚠️ לא הצלחתי לבדוק במי או במה מדובר - קראו בעיון את ההודעה למעלה",
     },
     "ru": {
         "amount": "сумма {}",
@@ -51,14 +63,33 @@ LABELS: dict[Lang, dict[str, str]] = {
         "date": "дата {}",
         "split_among": "делится на {} человек",
         "exclude": "кроме {} человек",
-        "to_user": "деньги, которые ты отдал другому гостю",
-        "from_user": "деньги, которые другой гость отдал тебе",
         "take_part": "участвую",
         "not_take_part": "выхожу из игры",
         "exclusions": "пар, которые не тянут друг друга: {}",
+        "to_user": "ты заплатил(а): {}",
+        "from_user": "{} заплатил(а) тебе",
+        "split_names": "делится между: {}",
+        "exclude_names": "кроме: {}",
+        "contains": "содержит: {}",
+        "currency": "валюта {}",
+        "unknown": (
+            "⚠️ Не получилось проверить, о ком или о чём речь - внимательно прочитай сообщение выше"
+        ),
     },
 }
 TEXT_FIELDS = ("title", "name", "description", "location", "unit", "category", "notes")
+# eventer-mcp's consumption labels, in the person's language (they decide who shares).
+LABEL_WORDS: dict[Lang, dict[str, str]] = {
+    "en": {},
+    "he": {"meat": "בשר", "fish": "דגים", "pork": "חזיר", "alcohol": "אלכוהול", "dairy": "חלב"},
+    "ru": {
+        "meat": "мясо",
+        "fish": "рыба",
+        "pork": "свинина",
+        "alcohol": "алкоголь",
+        "dairy": "молочное",
+    },
+}
 
 
 def _quoted(value: str) -> str:
@@ -66,13 +97,35 @@ def _quoted(value: str) -> str:
     return f'"{value[:MAX_TEXT]}…"' if len(value) > MAX_TEXT else f'"{value}"'
 
 
+def _plain(value: str) -> str:
+    """A name from the server, safe on one line."""
+    value = " ".join(value.split())
+    return value[:MAX_TEXT] + "…" if len(value) > MAX_TEXT else value
+
+
 def confirm_line(proposal: Proposal, lang: Lang) -> str:
     labels = LABELS[lang]
     args: dict[str, Any] = proposal.arguments
+    names = proposal.names
     details: list[str] = []
+    unknown = False
+
+    def name_of(key: str) -> str | None:
+        nonlocal unknown
+        value = names.get(key)
+        if value is None:
+            unknown = True
+            return None
+        return _plain(value)
+
     for key in ("amount", "budget", "est_cost"):
         if args.get(key) not in (None, ""):
             details.append(labels[key].format(args[key]))
+    for key in ("user_id", "item_id", "expense_id", "payment_id"):  # who or which
+        if isinstance(args.get(key), str):
+            found = name_of(args[key])
+            if found is not None:
+                details.append(found if key == "user_id" else f'"{found}"')
     for key in TEXT_FIELDS:
         value = args.get(key)
         if isinstance(value, str) and value.strip():
@@ -81,14 +134,32 @@ def confirm_line(proposal: Proposal, lang: Lang) -> str:
         details.append(labels["quantity"].format(args["quantity"]))
     if args.get("date"):
         details.append(labels["date"].format(args["date"]))
-    for key in ("split_among", "exclude", "exclusions"):
+    if isinstance(args.get("contains"), list) and args["contains"]:
+        words = LABEL_WORDS[lang]
+        details.append(
+            labels["contains"].format(
+                ", ".join(words.get(str(x), str(x)) for x in args["contains"])
+            )
+        )
+    if isinstance(args.get("currency"), str) and args["currency"]:
+        details.append(labels["currency"].format(args["currency"]))
+    for key, label in (("split_among", "split_names"), ("exclude", "exclude_names")):
         if isinstance(args.get(key), list) and args[key]:
-            details.append(labels[key].format(len(args[key])))
+            people = [name_of(person) for person in args[key] if isinstance(person, str)]
+            known = [person for person in people if person is not None]
+            if len(known) == len(people):
+                details.append(labels[label].format(", ".join(known)))
+            else:
+                details.append(labels[key].format(len(people)))
+    if isinstance(args.get("exclusions"), list) and args["exclusions"]:
+        details.append(labels["exclusions"].format(len(args["exclusions"])))
     for key in ("to_user", "from_user"):
-        if args.get(key):
-            details.append(labels[key])
+        if isinstance(args.get(key), str):
+            found = name_of(args[key])
+            details.append(labels[key].format(found if found is not None else "?"))
     if isinstance(args.get("take_part"), bool):
         details.append(labels["take_part" if args["take_part"] else "not_take_part"])
     action = tool_words(proposal.tool, lang)
     action = action[:1].upper() + action[1:]
-    return f"➡️ {action}: {' · '.join(details)}" if details else f"➡️ {action}"
+    line = f"➡️ {action}: {' · '.join(details)}" if details else f"➡️ {action}"
+    return f"{line}\n{labels['unknown']}" if unknown else line

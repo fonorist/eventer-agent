@@ -649,3 +649,97 @@ async def _expense_count(gateway: McpGateway, token: str, event_id: str) -> int:
     async with gateway.connect(token) as mcp:
         outcome = await mcp.call("list_expenses", {"event_id": event_id})
     return len(json.loads(outcome.text)["expenses"])
+
+
+async def _event_with_dana(gateway: McpGateway, new_user: NewUser) -> tuple[str, str, str]:
+    """(host token, event id, Dana's user id): Dana joined by invite."""
+    host, dana = await new_user("George"), await new_user("Dana")
+    event_id = await _create_event(gateway, host)
+    async with gateway.connect(host) as mcp:
+        code = json.loads((await mcp.call("create_invite", {"event_id": event_id})).text)["code"]
+    async with gateway.connect(dana) as mcp:
+        joined = await mcp.call("join_event", {"invite_code": code})
+    assert not joined.is_error
+    async with gateway.connect(host) as mcp:
+        guests = json.loads((await mcp.call("list_guests", {"event_id": event_id})).text)
+    dana_id = next(g["user_id"] for g in guests["guests"] if g["display_name"] == "Dana")
+    return host, event_id, dana_id
+
+
+async def test_the_name_comes_from_this_answers_own_lookup(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - Claude looks the guests up, then proposes removing Dana - from ANOTHER
+    # event of the host's, where a lookup wouldn't find her: only this answer's own
+    # results know the name
+    host, event_id, dana_id = await _event_with_dana(gateway, new_user)
+    other_event = await _create_event(gateway, host)
+    claude = ScriptedClaude(
+        [
+            calls("list_guests", event_id=event_id),
+            calls("remove_guest", event_id=other_event, user_id=dana_id),
+            says("Remove Dana? Tap Confirm."),
+        ]
+    )
+
+    # Act
+    _, progress = await _answer(_agent(claude, gateway), host)
+
+    # Assert
+    assert progress.proposal is not None and dict(progress.proposal.names) == {dana_id: "Dana"}
+
+
+async def test_a_name_not_in_the_answer_is_looked_up(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    """The id came from an earlier message (history): one read-only lookup finds it."""
+    # Arrange
+    host, event_id, dana_id = await _event_with_dana(gateway, new_user)
+    claude = ScriptedClaude(
+        [calls("remove_guest", event_id=event_id, user_id=dana_id), says("Remove Dana?")]
+    )
+
+    # Act
+    _, progress = await _answer(_agent(claude, gateway), host)
+
+    # Assert - found; the lookup isn't one of Claude's calls
+    assert (
+        progress.proposal is not None and dict(progress.proposal.names),
+        progress.tool_calls,
+    ) == (
+        {dana_id: "Dana"},
+        [],
+    )
+
+
+async def test_an_item_without_an_event_id_is_found_in_the_persons_events(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - delete_item names only the item
+    host = await new_user("George")
+    event_id = await _create_event(gateway, host)
+    async with gateway.connect(host) as mcp:
+        added = await mcp.call("add_item", {"event_id": event_id, "name": "Red wine"})
+    item_id = json.loads(added.text)["item"]["id"]
+    claude = ScriptedClaude([calls("delete_item", item_id=item_id), says("Delete the wine?")])
+
+    # Act
+    _, progress = await _answer(_agent(claude, gateway), host)
+
+    # Assert
+    assert progress.proposal is not None and dict(progress.proposal.names) == {item_id: "Red wine"}
+
+
+async def test_an_id_nobody_knows_stays_unknown(gateway: McpGateway, new_user: NewUser) -> None:
+    # Arrange
+    host = await new_user("George")
+    event_id = await _create_event(gateway, host)
+    claude = ScriptedClaude(
+        [calls("remove_guest", event_id=event_id, user_id="usr_nobody"), says("Remove them?")]
+    )
+
+    # Act
+    _, progress = await _answer(_agent(claude, gateway), host)
+
+    # Assert - unknown: the bot's line will warn (test_confirm_text)
+    assert progress.proposal is not None and dict(progress.proposal.names) == {}
