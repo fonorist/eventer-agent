@@ -16,7 +16,7 @@ answer (network, API, time limit) are raised to the caller - which can still see
 was created (asking again would create it twice).
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, cast
 
@@ -30,9 +30,11 @@ from anthropic.types import (
 )
 from mcp.types import Tool
 
+from eventer_agent.agent.names import names_for
+from eventer_agent.agent.policy import confirm_names
 from eventer_agent.agent.prompts import system_prompt
 from eventer_agent.agent.tools import to_claude_tools
-from eventer_agent.gateway.mcp_client import McpGateway
+from eventer_agent.gateway.mcp_client import McpGateway, McpSession
 
 MAX_STEPS = 8  # Claude calls per message; a normal request needs 2-4
 MAX_TOKENS = 1024  # per Claude call; answers are a few chat lines
@@ -54,6 +56,30 @@ class MessagesApi(Protocol):
     async def create(self, **kwargs: Any) -> Message: ...
 
 
+# What Claude gets instead of a confirm-first tool's result (agent/policy.py).
+AWAITING_TAP = (
+    "Not done yet: this action waits for the person's tap. A Confirm / Cancel button is "
+    "shown under your answer. In one or two lines, say exactly what will happen (amounts, "
+    "names, items) and ask them to tap Confirm. Don't say it's done."
+)
+ONE_AT_A_TIME = (
+    "Not done: only one action can wait for a tap at a time, and another one is waiting. "
+    "Tell the person to ask for this one again after they've answered the first."
+)
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A confirm-first tool call Claude asked for, NOT run: it waits for the person's tap
+    (front.py stores it; the tap runs exactly this call, with the person's token)."""
+
+    tool: str
+    arguments: dict[str, Any]
+    # id -> name for the ids in `arguments` that could be found (agent/names.py), for the
+    # bot's own line under the button. Not stored: the line is built before storing.
+    names: Mapping[str, str] = field(default_factory=dict)
+
+
 @dataclass
 class Progress:
     """What one answer has done so far. The caller creates it and keeps it, so it's
@@ -68,6 +94,10 @@ class Progress:
     # One per Claude call, also when the answer then fails: what it cost (the log line,
     # usage.py). The only place the tokens are kept.
     usage: list[Usage] = field(default_factory=list)
+    # The action waiting for a tap, if the answer proposed one (at most one per answer).
+    # Only to be offered if the answer itself succeeded: the conversation clears it on
+    # failure (no button without the words saying what it does).
+    proposal: Proposal | None = None
 
 
 @dataclass
@@ -138,13 +168,16 @@ class Agent:
         async with self._gateway.connect(token) as mcp:
             server_tools = await mcp.tools()
             read_only = read_only_names(server_tools)
+            confirm_first = confirm_names(server_tools)
             tools: list[ToolParam] = to_claude_tools(server_tools)
             messages: list[MessageParam] = [*history, turn]
 
             for step in range(1, self._max_steps + 1):
-                last_step = step == self._max_steps
+                # After a proposal, Claude only words it: one last call without tools.
+                last_step = step == self._max_steps or progress.proposal is not None
                 # Changing tool_choice costs the cached messages on that one call (the
-                # prompt cache keys on it) - rare: only answers that reach the last step.
+                # prompt cache keys on it): answers that reach the last step, and EVERY
+                # proposal (its wording call) - see PLAN B4 part 2(d), cache lifetime.
                 extra: dict[str, Any] = {"tool_choice": {"type": "none"}} if last_step else {}
                 response = await self._api.create(
                     model=self._model,
@@ -166,11 +199,22 @@ class Agent:
                     # step > 1 on the last step = every earlier call wanted tools, and this
                     # one was forced to sum up instead. (If Claude would have finished on its
                     # own right then, it's still labelled max_steps: telemetry only.)
-                    reply.stop = "max_steps" if last_step and step > 1 else _stop_of(response)
+                    if progress.proposal is not None:
+                        reply.stop = _stop_of(response)
+                    else:
+                        reply.stop = "max_steps" if last_step and step > 1 else _stop_of(response)
                     return reply
 
                 results: list[ToolResultBlockParam] = []
                 for call in calls:
+                    if call.name in confirm_first:
+                        earlier = _result_texts(messages[len(history) + 1 :], results)
+                        results.append(
+                            await self._propose(
+                                call.id, call.name, call.input, progress, earlier, mcp
+                            )
+                        )
+                        continue
                     progress.tool_calls.append(call.name)
                     changing = call.name not in read_only
                     if changing:
@@ -194,3 +238,44 @@ class Agent:
                 messages.append({"role": "user", "content": results})
 
         raise AssertionError("unreachable: the last step always returns")  # pragma: no cover
+
+    @staticmethod
+    async def _propose(
+        call_id: str,
+        name: str,
+        arguments: object,
+        progress: Progress,
+        earlier: list[str],
+        mcp: McpSession,
+    ) -> ToolResultBlockParam:
+        """A confirm-first call: not run. The first one waits for the tap; a second one in
+        the same answer is refused (one button at a time). The names of the ids it uses are
+        looked up now, while the connection is open (read-only, best effort)."""
+        if progress.proposal is not None:
+            return {
+                "type": "tool_result",
+                "tool_use_id": call_id,
+                "content": ONE_AT_A_TIME,
+                "is_error": True,
+            }
+        args = dict(cast(dict[str, Any], arguments))
+        names = await names_for(args, earlier, mcp.call)
+        progress.proposal = Proposal(name, args, names)
+        return {"type": "tool_result", "tool_use_id": call_id, "content": AWAITING_TAP}
+
+
+def _result_texts(
+    messages: Sequence[MessageParam], pending: Sequence[ToolResultBlockParam]
+) -> list[str]:
+    """The text of every tool result in this answer so far (earlier steps + this step)."""
+    blocks: list[Any] = list(pending)
+    for message in messages:
+        if message["role"] == "user" and isinstance(message["content"], list):
+            blocks.extend(message["content"])
+    return [
+        block["content"]
+        for block in blocks
+        if isinstance(block, dict)
+        and block.get("type") == "tool_result"
+        and isinstance(block.get("content"), str)
+    ]

@@ -61,6 +61,10 @@ class FakeFront:
     async def reset(self, chat_id: int) -> None:
         self.calls.append(("reset", chat_id))
 
+    async def on_action(self, visitor: Visitor, action_id: int, *, confirm: bool) -> Reply:
+        self.calls.append(("action", (visitor, action_id, confirm)))
+        return Reply(EN.action_done)
+
 
 def _message(text: str | None = "hi") -> Any:
     # spec=Message: isinstance() checks pass, like a real Telegram message
@@ -432,3 +436,56 @@ async def test_a_tap_leaves_the_acknowledgement_to_the_update_processor() -> Non
         [("Welcome!", "remove keyboard")],
         0,
     )
+
+
+async def test_a_proposed_action_comes_with_confirm_and_cancel() -> None:
+    # Arrange
+    front = FakeFront(Reply("I'll add ₪120 for wine. Tap Confirm.", confirm_action=5))
+    update, message = _update("I paid 120 for wine")
+
+    # Act
+    await handlers.chat(update, _context(front)[0])
+
+    # Assert
+    assert _sent(message) == [
+        (
+            "I'll add ₪120 for wine. Tap Confirm.",
+            (
+                "inline",
+                [
+                    [
+                        (EN.action_confirm, f"{handlers.ACTION_YES}:5"),
+                        (EN.action_cancel, f"{handlers.ACTION_NO}:5"),
+                    ]
+                ],
+            ),
+        )
+    ]
+
+
+@pytest.mark.parametrize(("data", "confirm"), [("act:yes:5", True), ("act:no:5", False)])
+async def test_a_confirm_or_cancel_tap_goes_to_the_front_desk(data: str, confirm: bool) -> None:
+    # Arrange
+    front = FakeFront()
+    update, query, _ = _tap(data)
+
+    # Act
+    await handlers.tapped(update, _context(front)[0])
+
+    # Assert - the buttons are taken away; whoever tapped decides
+    with check:
+        assert front.calls == [("action", (DANA, 5, confirm))]
+    with check:
+        query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+
+def test_the_tap_pattern_takes_the_action_buttons() -> None:
+    import re
+
+    assert [
+        bool(re.match(handlers.TAPS, d)) for d in ("act:yes:12", "act:no:3", "act:maybe:1")
+    ] == [
+        True,
+        True,
+        False,
+    ]

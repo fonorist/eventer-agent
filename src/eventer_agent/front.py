@@ -37,17 +37,20 @@ from weakref import WeakValueDictionary
 import anyio
 
 from eventer_agent.accounts import DbAccounts, PendingSignup
+from eventer_agent.actions import DbActions, Outcome
+from eventer_agent.agent.confirm_text import confirm_line
 from eventer_agent.agent.conversation import ANSWER_TIMEOUT_SECONDS, Conversation, Incoming
 from eventer_agent.agent.errors import failure_message, where
 from eventer_agent.agent.history import History
-from eventer_agent.agent.loop import Progress
+from eventer_agent.agent.loop import Progress, Proposal
 from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, user_turn
-from eventer_agent.agent.texts import TEXTS, Lang
+from eventer_agent.agent.texts import TEXTS, Lang, readable
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway
 from eventer_agent.usage import DAILY_MESSAGE_LIMIT, DbUsage
 
-COST_WRITE_SECONDS = 10  # recording what an answer cost; the reply waits for it
+# Writing things down after the fact (cost, tap notes, outcomes): the reply waits for it.
+BOOKKEEPING_SECONDS = 10
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +89,7 @@ class Reply:
     remove_keyboard: bool = False  # the name keyboard is no longer needed
     confirm_name: int | None = None  # "Yes" / "Change" buttons for proposal number N
     confirm_forget: int | None = None  # a "Yes, delete" button, asked at this unix time
+    confirm_action: int | None = None  # Confirm / Cancel for this waiting action (actions.py)
 
 
 @dataclass(frozen=True)
@@ -111,6 +115,7 @@ class Front:
         admin: AdminClient,
         gateway: McpGateway,
         usage: DbUsage,
+        actions: DbActions,
         owner_id: int | None,
         daily_limit: int = DAILY_MESSAGE_LIMIT,
         timeout: float = ANSWER_TIMEOUT_SECONDS,
@@ -123,6 +128,7 @@ class Front:
         self._admin = admin
         self._gateway = gateway
         self._usage = usage
+        self._actions = actions
         self._owner_id = owner_id
         self._daily_limit = daily_limit
         self._timeout = timeout
@@ -163,6 +169,10 @@ class Front:
     async def on_name_change(self, visitor: Visitor) -> Reply:
         async with self._serial(visitor.chat_id):
             return await self._on_name_change(visitor)
+
+    async def on_action(self, visitor: Visitor, action_id: int, *, confirm: bool) -> Reply:
+        async with self._serial(visitor.chat_id):
+            return await self._on_action(visitor, action_id, confirm=confirm)
 
     async def on_forget_confirmed(self, visitor: Visitor, asked_at: int) -> Reply:
         # In production the tap has already waited in its chat's line (bot/updates.py) when
@@ -242,9 +252,32 @@ class Front:
         )
         progress = Progress()
         try:
-            return Reply(await self._conversation.reply_to(incoming, account, progress=progress))
+            text = await self._conversation.reply_to(incoming, account, progress=progress)
         finally:
             await self._record_cost(cost_row, progress)
+        if progress.proposal is None:
+            return Reply(text)
+        return await self._offer(visitor, text, progress.proposal, account.display_name)
+
+    async def _offer(self, visitor: Visitor, text: str, proposal: Proposal, name: str) -> Reply:
+        """Claude's words plus Confirm / Cancel. If the action can't be stored, the person is
+        told to ask again - never a button that leads nowhere."""
+        try:
+            with anyio.fail_after(self._timeout):
+                action_id = await self._actions.propose(
+                    user_id=visitor.user_id,
+                    chat_id=visitor.chat_id,
+                    lang=visitor.lang,
+                    proposal=proposal,
+                )
+        except Exception as error:
+            log.error("action not stored: error=%s at %s", type(error).__name__, where(error))
+            lost = TEXTS[visitor.lang].action_lost
+            # The history has Claude's "tap Confirm": tell it nothing will happen.
+            await self._note(visitor, name, "(the Confirm button couldn't be shown)", lost)
+            return Reply(f"{text}\n\n{lost}")
+        # The bot's own line, from the stored call: the tap runs THAT, not Claude's words.
+        return Reply(f"{text}\n\n{confirm_line(proposal, visitor.lang)}", confirm_action=action_id)
 
     async def _on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
         """The "Yes" tap under "The others will see you as ..." number `proposal`."""
@@ -285,12 +318,83 @@ class Front:
     def on_forget(self, visitor: Visitor) -> Reply:
         return Reply(TEXTS[visitor.lang].forget_ask, confirm_forget=int(self._now()))
 
+    async def _on_action(self, visitor: Visitor, action_id: int, *, confirm: bool) -> Reply:
+        """A tap on Confirm / Cancel. Confirm runs exactly the stored call, with the
+        tapper's own token - no Claude. The reply is decided by what HAPPENED; writing it
+        down afterwards (history, outcome) is best effort and can never turn a done action
+        into "something went wrong" (the person would ask again: a double booking)."""
+        texts = TEXTS[visitor.lang]
+        try:  # nothing has run yet: any failure here is safe to retry
+            with anyio.fail_after(self._timeout):
+                account = await self._accounts.account_for(visitor.user_id)
+                if account is None:
+                    return self._not_open(visitor)
+                decision: Literal["confirmed", "cancelled"] = (
+                    "confirmed" if confirm else "cancelled"
+                )
+                action = await self._actions.take(
+                    action_id, user_id=visitor.user_id, decision=decision
+                )
+        except Exception as error:
+            return self._failed("action", visitor, error)
+        if action is None:
+            return Reply(texts.action_expired)
+        log.info("action %s: tool=%s telegram_user=%s", decision, action.tool, visitor.user_id)
+        name = account.display_name
+        if not confirm:
+            note = f"(tapped Cancel: {action.tool} was not done)"
+            await self._note(visitor, name, note, texts.action_cancelled)
+            return Reply(texts.action_cancelled)
+        try:  # from here on, it may have happened
+            with anyio.fail_after(self._timeout):
+                async with self._gateway.connect(account.token) as mcp:
+                    outcome = await mcp.call(action.tool, action.arguments)
+        except Exception as error:
+            log.error(
+                "confirmed action broke off: tool=%s error=%s at %s",
+                action.tool,
+                type(error).__name__,
+                where(error),
+            )
+            text = texts.maybe_done.format(doing=readable([action.tool], visitor.lang))
+            note = f"(tapped Confirm: {action.tool} - the call broke off; it MAY have happened)"
+            await self._finish(action.id, "unknown")
+            await self._note(visitor, name, note, text)
+            return Reply(text)
+        if outcome.is_error:
+            text = texts.action_failed.format(reason=outcome.text)
+        else:
+            text = texts.action_done
+        await self._finish(action.id, "refused" if outcome.is_error else "done")
+        note = f"(tapped Confirm: {action.tool}. Result: {outcome.text})"
+        await self._note(visitor, name, note, text)
+        return Reply(text)
+
+    async def _note(self, visitor: Visitor, name: str, note: str, bot_text: str) -> None:
+        """A tap's outcome in the history, as a turn: Claude reads it next time. Best
+        effort: the action is already decided; a lost note is only logged. Not abandoned on
+        the time limit (a late note could land after the next message's turn): the driver
+        limits (db.connect_args) are what bound it."""
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                turn = user_turn(name=name, today=self._today(), chat="private", text=note)
+                await self._history.add(visitor.chat_id, visitor.user_id, turn, bot_text)
+        except Exception as error:
+            log.error("tap not noted: error=%s at %s", type(error).__name__, where(error))
+
+    async def _finish(self, action_id: int, outcome: Outcome) -> None:
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                await self._actions.finish(action_id, outcome)
+        except Exception as error:
+            log.error("outcome not saved: error=%s at %s", type(error).__name__, where(error))
+
     async def _record_cost(self, cost_row: int, progress: Progress) -> None:
         """Never fails the answer: a lost cost row only makes the totals a bit low (and
         looks like a cut answer to part 2's startup note). Its own short limit: the reply is
         sent after this, so a stuck database must not hold a finished answer back."""
         try:
-            with anyio.fail_after(COST_WRITE_SECONDS):
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
                 await self._usage.record(cost_row, progress.usage)
         except Exception as error:
             log.error("cost not recorded: error=%s at %s", type(error).__name__, where(error))
@@ -301,6 +405,7 @@ class Front:
                 await self._accounts.forget(visitor.user_id)
                 await self._history.forget_person(visitor.user_id)
                 await self._usage.forget(visitor.user_id)
+                await self._actions.forget(visitor.user_id)
         except Exception as error:
             return self._failed("forget", visitor, error)
         log.info("forgotten: telegram_user=%s", visitor.user_id)

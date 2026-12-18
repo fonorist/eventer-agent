@@ -110,6 +110,30 @@ class AnswerCost(AgentTable, table=True):
     finished_at: datetime | None = None  # None: still running, or cut off by a restart
 
 
+class PendingAction(AgentTable, table=True):
+    """An action waiting for the person's tap (B4 confirmations): exactly the tool call
+    Claude proposed. Only the newest one in a chat can be confirmed, for 15 minutes; a tap
+    moves it out of "waiting" once (so two taps can't run it twice). The arguments may be
+    private (amounts, names): /forget deletes the person's rows.
+
+    A confirmed row with no `finished_at` = a tap a restart cut off mid-call (Render gives
+    30 s on a deploy): B4 part 2(a)'s startup note finds those too - hence chat_id + lang.
+    The columns are final before the first deploy (no migrations)."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    telegram_user_id: int = Field(sa_column=Column(BigInteger, index=True, nullable=False))
+    chat_id: int = Field(sa_column=Column(BigInteger, index=True, nullable=False))
+    lang: str  # the person's language at the time (texts.Lang): for the startup note
+    tool: str
+    arguments: Any = Field(sa_column=Column(JSON, nullable=False))
+    state: str = "waiting"  # waiting -> confirmed | cancelled | replaced
+    created_at: datetime = Field(default_factory=utcnow)
+    decided_at: datetime | None = None
+    # After a confirmed call: done | refused (the server said no) | unknown (broke off).
+    outcome: str | None = None
+    finished_at: datetime | None = None
+
+
 def database_url(url: str) -> str:
     """Neon gives `postgresql://...`, which SQLAlchemy would open with psycopg2 (not
     installed); the bot uses psycopg 3."""

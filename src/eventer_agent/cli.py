@@ -23,6 +23,7 @@ from telegram.error import InvalidToken, TelegramError
 
 from eventer_agent import __version__
 from eventer_agent.accounts import DbAccounts
+from eventer_agent.actions import DbActions
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.errors import where
 from eventer_agent.agent.loop import Agent, MessagesApi
@@ -133,6 +134,7 @@ def build_front(settings: Settings, *, bot_username: str | None = None) -> Front
         admin=AdminClient(settings.eventer_mcp_url, settings.eventer_admin_key),
         gateway=gateway,
         usage=DbUsage(engine, model=settings.model),
+        actions=DbActions(engine),
         owner_id=settings.owner_telegram_id,
     )
 

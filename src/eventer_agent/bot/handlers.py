@@ -35,7 +35,9 @@ FRONT = "front"  # key in application.bot_data
 FORGET_YES = "forget:yes"  # + ":<unix time asked>"
 NAME_YES = "name:yes"  # + ":<proposal number>"
 NAME_CHANGE = "name:change"
-TAPS = rf"^({FORGET_YES}:\d+|{NAME_YES}:\d+|{NAME_CHANGE})$"
+ACTION_YES = "act:yes"  # + ":<waiting action id>" (actions.py)
+ACTION_NO = "act:no"  # + ":<waiting action id>"
+TAPS = rf"^({FORGET_YES}:\d+|{NAME_YES}:\d+|{NAME_CHANGE}|{ACTION_YES}:\d+|{ACTION_NO}:\d+)$"
 TYPING_EVERY_SECONDS = 4.0  # Telegram shows "typing…" for about 5 seconds
 
 Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
@@ -56,6 +58,16 @@ def _visitor(message: Message, user: User, text: str | None = None) -> Visitor:
 
 
 def _markup(reply: Reply, texts: Texts) -> Markup | None:
+    if reply.confirm_action is not None:
+        yes, no = f"{ACTION_YES}:{reply.confirm_action}", f"{ACTION_NO}:{reply.confirm_action}"
+        return InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(texts.action_confirm, callback_data=yes),
+                    InlineKeyboardButton(texts.action_cancel, callback_data=no),
+                ]
+            ]
+        )
     if reply.confirm_forget is not None:
         data = f"{FORGET_YES}:{reply.confirm_forget}"
         return InlineKeyboardMarkup(
@@ -184,6 +196,14 @@ async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         reply = await front.on_name_confirmed(visitor, int(data.removeprefix(f"{NAME_YES}:")))
     elif data == NAME_CHANGE:
         reply = await front.on_name_change(visitor)
+    elif data.startswith(f"{ACTION_YES}:"):
+        action_id = int(data.removeprefix(f"{ACTION_YES}:"))
+        async with keep_typing(context.bot, query.message.chat_id):
+            reply = await front.on_action(visitor, action_id, confirm=True)
+    elif data.startswith(f"{ACTION_NO}:"):
+        reply = await front.on_action(
+            visitor, int(data.removeprefix(f"{ACTION_NO}:")), confirm=False
+        )
     else:  # not one of ours (application.py filters with TAPS, so this shouldn't happen)
         return
     with suppress(TelegramError):  # the question may be too old to edit: fine

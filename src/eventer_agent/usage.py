@@ -86,7 +86,7 @@ class DbUsage:
                 )
             )
 
-        # Abandoned on a time limit (front.COST_WRITE_SECONDS): the reply is sent after this,
+        # Abandoned on a time limit (front.BOOKKEEPING_SECONDS): the reply is sent after this,
         # and a cost row written late is harmless.
         await run_in_session(self._engine, work, abandon_on_cancel=True)
 
