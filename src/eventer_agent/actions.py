@@ -46,9 +46,13 @@ class TakenAction:
         return [call.tool for call in self.calls]
 
 
-def _calls_of(tool: str, stored: Any) -> tuple[TakenCall, ...]:
+def _lang(stored: str) -> Lang:
+    return cast(Lang, stored) if stored in TEXTS else "en"
+
+
+def _calls_of(tool: str, stored: Any, lang: Lang = "en") -> tuple[TakenCall, ...]:
     if isinstance(stored, dict):  # a row from before batches: one call (no stored line)
-        words = tool_words(tool, "en")
+        words = tool_words(tool, lang)
         return (TakenCall(tool, dict(stored), words[:1].upper() + words[1:]),)
     return tuple(
         TakenCall(item["tool"], dict(item["arguments"]), item.get("line", item["tool"]))
@@ -63,8 +67,8 @@ class DbActions:
     async def propose(
         self, *, user_id: int, chat_id: int, lang: Lang, proposal: Proposal, lines: list[str]
     ) -> tuple[int, bool]:
-        """Store the proposal; older waiting ones in this chat are replaced. (Its id - goes
-        on the buttons -, and whether a still-live button was replaced.)"""
+        """Store the proposal; this person's older waiting ones in this chat are replaced.
+        (Its id - goes on the buttons -, and whether a still-live button was replaced.)"""
 
         def work(session: Session) -> tuple[int, bool]:
             oldest = utcnow() - timedelta(seconds=ACTION_BUTTON_SECONDS)
@@ -73,6 +77,7 @@ class DbActions:
                 .select_from(PendingAction)
                 .where(
                     col(PendingAction.chat_id) == chat_id,
+                    col(PendingAction.telegram_user_id) == user_id,
                     col(PendingAction.state) == "waiting",
                     col(PendingAction.created_at) >= oldest,
                 )
@@ -81,6 +86,7 @@ class DbActions:
                 update(PendingAction)
                 .where(
                     col(PendingAction.chat_id) == chat_id,
+                    col(PendingAction.telegram_user_id) == user_id,
                     col(PendingAction.state) == "waiting",
                 )
                 .values(state="replaced", decided_at=utcnow())
@@ -124,8 +130,8 @@ class DbActions:
             row = session.exec(
                 select(PendingAction).where(col(PendingAction.id) == action_id)
             ).one()
-            lang = cast(Lang, row.lang) if row.lang in TEXTS else "en"
-            return TakenAction(action_id, _calls_of(row.tool, row.arguments), lang)
+            lang = _lang(row.lang)
+            return TakenAction(action_id, _calls_of(row.tool, row.arguments, lang), lang)
 
         return await run_in_session(self._engine, work)
 
@@ -142,8 +148,10 @@ class DbActions:
         # Abandoned on the caller's time limit: a late outcome write is harmless.
         await run_in_session(self._engine, work, abandon_on_cancel=True)
 
-    async def waiting_lines(self, chat_id: int) -> list[str]:
-        """The bot's lines of this chat's live button (none if there's none)."""
+    async def waiting_lines(self, *, chat_id: int, user_id: int) -> list[str]:
+        """The bot's lines of this person's live button in this chat (none if there's none).
+        Per PERSON, not per chat: in a group (B3), A's waiting payment must never reach B's
+        note - Claude would propose it again under B's button and B's token."""
 
         def work(session: Session) -> list[str]:
             oldest = utcnow() - timedelta(seconds=ACTION_BUTTON_SECONDS)
@@ -151,12 +159,15 @@ class DbActions:
                 select(PendingAction)
                 .where(
                     col(PendingAction.chat_id) == chat_id,
+                    col(PendingAction.telegram_user_id) == user_id,
                     col(PendingAction.state) == "waiting",
                     col(PendingAction.created_at) >= oldest,
                 )
                 .order_by(col(PendingAction.id).desc())
             ).first()
-            return [] if row is None else [c.line for c in _calls_of(row.tool, row.arguments)]
+            if row is None:
+                return []
+            return [c.line for c in _calls_of(row.tool, row.arguments, _lang(row.lang))]
 
         return await run_in_session(self._engine, work)
 

@@ -1816,7 +1816,7 @@ async def test_claude_hears_what_waits_and_the_person_hears_a_button_was_replace
     second = await desk.front.on_text(_visitor(OWNER, "George"), "also wine 50")
 
     # Assert
-    note = desk.claude.requests[-2]["messages"][-1]["content"][0]["text"]
+    note = _note_of(desk.claude.requests, "also wine 50")
     with check:
         assert 'waiting for Confirm: "Add an expense: amount 20 · \\"Wine\\""' in note
     with check:
@@ -1847,3 +1847,84 @@ async def test_the_reply_after_a_tap_is_in_the_proposals_language(
 
     # Assert
     assert reply == Reply(RU.action_done)
+
+
+def _note_of(requests: list[dict[str, Any]], text: str) -> str:
+    """The <context> note of the message `text`, as Claude got it (its first request)."""
+    for request in requests:
+        turn = request["messages"][-1]["content"]
+        if isinstance(turn, list) and turn[-1].get("text") == text:
+            return turn[0]["text"]
+    raise AssertionError(f"no request answered {text!r}")
+
+
+async def test_an_expired_button_isnt_reported_as_replaced(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange - a proposal whose 15 minutes are over
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id, 20)
+    await desk.front.on_text(_visitor(OWNER, "George"), "wine 20")
+    monkeypatch.setattr(actions_module, "ACTION_BUTTON_SECONDS", 0)
+
+    # Act
+    _proposes(desk, event_id, 50)
+    second = await desk.front.on_text(_visitor(OWNER, "George"), "wine 50")
+
+    # Assert - no "earlier button" line, and nothing listed as waiting
+    with check:
+        assert not second.text.endswith(EN.action_replaced)
+    with check:
+        assert "waiting for Confirm" not in _note_of(desk.claude.requests, "wine 50")
+
+
+async def test_a_broken_waiting_read_still_answers(
+    agent_db: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Best effort: without it Claude only doesn't know what waits."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("Hi!")]))
+    await _sign_up(desk, OWNER, "George")
+
+    async def broken(**kwargs: Any) -> list[str]:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(desk.front._actions, "waiting_lines", broken)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    with caplog.at_level(logging.ERROR):
+        reply = await desk.front.on_text(_visitor(OWNER, "George"), "hi")
+
+    # Assert
+    assert (reply, "waiting not read: error=RuntimeError" in caplog.text) == (Reply("Hi!"), True)
+
+
+async def test_waiting_actions_are_per_person_within_a_chat(agent_db: Engine) -> None:
+    """For B3's groups: A's waiting payment never reaches B's note, and B's proposal
+    doesn't replace A's button (both in chat 99)."""
+    # Arrange
+    from eventer_agent.agent.loop import Proposal, ProposedCall
+
+    actions = DbActions(agent_db)
+    payment = Proposal((ProposedCall("record_payment", {"amount": 5}),))
+    a_id, _ = await actions.propose(
+        user_id=OWNER, chat_id=99, lang="en", proposal=payment, lines=["A pays 5"]
+    )
+
+    # Act
+    _, replaced = await actions.propose(
+        user_id=DANA, chat_id=99, lang="en", proposal=payment, lines=["B pays 5"]
+    )
+
+    # Assert
+    with check:
+        assert replaced is False
+    with check:
+        assert await actions.waiting_lines(chat_id=99, user_id=DANA) == ["B pays 5"]
+    with check:
+        assert await actions.take(a_id, user_id=OWNER, decision="cancelled") is not None

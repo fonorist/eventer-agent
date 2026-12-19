@@ -82,7 +82,9 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   its own; a new entry point that reads or changes state must take it too, and never inside
   another one (not re-entrant). A handler that only sends a fixed text (`not_text`) needs none.
   Locks are per CHAT; account changes (sign-up, /forget) happen only in private chats, whose id is
-  the person's id. Group chats (B3) need a per-person lock as well.
+  the person's id. Group chats (B3) need a per-person lock as well. Waiting Confirm actions are
+  already per PERSON within a chat (`actions.py`: chat + user): keep it so in groups - A's waiting
+  payment must never reach B's note or be replaced by B's proposal.
 - Inline "Yes" buttons carry a number (the name proposal, or when /forget was asked): an old
   button must never confirm something newer, and a /forget button expires. The handler only
   accepts the patterns in `handlers.TAPS`.

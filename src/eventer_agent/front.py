@@ -252,7 +252,7 @@ class Front:
             user_id=visitor.user_id,
             text=text,
             lang=visitor.lang,
-            waiting=await self._waiting(visitor.chat_id),
+            waiting=await self._waiting(visitor),
         )
         progress = Progress()
         try:
@@ -268,12 +268,16 @@ class Front:
             return Reply(text)
         return await self._offer(visitor, text, progress.proposal, account.display_name)
 
-    async def _waiting(self, chat_id: int) -> tuple[str, ...]:
+    async def _waiting(self, visitor: Visitor) -> tuple[str, ...]:
         """The live button's lines, for Claude's note. Best effort: without them Claude only
         doesn't know what's waiting."""
         try:
             with anyio.fail_after(BOOKKEEPING_SECONDS):
-                return tuple(await self._actions.waiting_lines(chat_id))
+                return tuple(
+                    await self._actions.waiting_lines(
+                        chat_id=visitor.chat_id, user_id=visitor.user_id
+                    )
+                )
         except Exception as error:
             log.error("waiting not read: error=%s at %s", type(error).__name__, where(error))
             return ()

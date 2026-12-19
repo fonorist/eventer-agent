@@ -21,3 +21,8 @@ def test_stored_calls_keep_their_lines() -> None:
     assert _calls_of("delete_item", stored) == (
         TakenCall("delete_item", {"item_id": "itm_a"}, "Delete an item"),
     )
+
+
+def test_an_old_row_reads_in_its_own_language() -> None:
+    # Act + Assert
+    assert _calls_of("add_expense", {"amount": 5}, "ru")[0].line == "Добавить расход"
