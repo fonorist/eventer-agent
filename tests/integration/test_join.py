@@ -49,7 +49,7 @@ from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
 from eventer_agent.history_store import DbHistory
 from eventer_agent.usage import DbUsage
-from tests.fakes import NewUser, ScriptedClaude, calls, fails, message, says
+from tests.fakes import NewUser, ScriptedClaude, calls, fails, message, says, tool_use
 from tests.fakes import text as text_block
 
 pytestmark = pytest.mark.anyio
@@ -1318,7 +1318,7 @@ async def test_a_money_action_waits_for_confirm_and_runs_once(
         assert len(await _expenses(gateway, token, event_id)) == 1
     history = await desk.history.messages(OWNER)
     with check:
-        assert "(tapped Confirm: add_expense. Result:" in json.dumps(history[-2]["content"])
+        assert "(tapped Confirm. Results: add_expense -> " in json.dumps(history[-2]["content"])
 
 
 async def test_cancel_runs_nothing_and_the_button_is_used_up(
@@ -1659,3 +1659,100 @@ async def test_the_line_under_a_remove_button_names_the_guest(
 
     # Assert
     assert reply.text.endswith("\n\n➡️ Remove a guest: Dana") and reply.confirm_action is not None
+
+
+async def test_several_expenses_under_one_button_run_in_order(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """The soft-launch bug: "steaks for 20 and cheese for 800" recorded only the first."""
+    # Arrange - two expenses, plus one on an event that doesn't exist (refused at the tap)
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id = await _owner_with_event(desk, gateway)
+    desk.claude.steps = [
+        *desk.claude.steps,
+        lambda request: message(
+            tool_use("add_expense", event_id=event_id, amount=20, description="Steaks"),
+            tool_use("add_expense", event_id=event_id, amount=800, description="Cheese"),
+            tool_use("add_expense", event_id="evt_nope00", amount=5, description="Bread"),
+        ),
+        says("Add all three? Tap Confirm."),
+    ]
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "steaks 20, cheese 800, bread 5")
+    assert proposed.confirm_action is not None
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert - one line each under the button; ✅ / ❌ each after; both real ones saved
+    with check:
+        assert proposed.text.endswith(
+            '➡️ Add an expense: amount 20 · "Steaks"\n'
+            '➡️ Add an expense: amount 800 · "Cheese"\n'
+            '➡️ Add an expense: amount 5 · "Bread"'
+        )
+    lines = reply.text.split("\n")
+    with check:
+        assert lines[:2] == [
+            '✅ Add an expense: amount 20 · "Steaks"',
+            '✅ Add an expense: amount 800 · "Cheese"',
+        ]
+    with check:
+        assert lines[2].startswith('❌ Add an expense: amount 5 · "Bread": ')
+    with check:
+        assert sorted(e["amount"] for e in await _expenses(gateway, token, event_id)) == [
+            "₪20.00",
+            "₪800.00",
+        ]
+    with check:
+        assert _states(agent_db) == [("confirmed", "refused", True)]
+
+
+async def test_a_batch_that_breaks_off_says_what_did_and_didnt_happen(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange - three expenses; the second call breaks off
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    desk.claude.steps = [
+        *desk.claude.steps,
+        lambda request: message(
+            *(
+                tool_use("add_expense", event_id=event_id, amount=n, description="Snacks")
+                for n in (1, 2, 3)
+            )
+        ),
+        says("Add all three? Tap Confirm."),
+    ]
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "three expenses")
+    assert proposed.confirm_action is not None
+    real_connect = desk.front._gateway.connect  # pyright: ignore[reportPrivateUsage]
+
+    @asynccontextmanager
+    async def second_breaks(token: str) -> AsyncIterator[Any]:
+        async with real_connect(token) as mcp:
+            real_call, calls_made = mcp.call, []
+
+            async def call(name: str, arguments: dict[str, object]) -> Any:
+                calls_made.append(name)
+                if len(calls_made) == 2:
+                    raise httpx2.ReadTimeout("no answer")
+                return await real_call(name, arguments)
+
+            mcp.call = call  # type: ignore[method-assign]
+            yield mcp
+
+    monkeypatch.setattr(desk.front._gateway, "connect", second_breaks)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert - the first done, the second MAY have happened, the third wasn't run
+    assert reply.text.split("\n") == [
+        '✅ Add an expense: amount 1 · "Snacks"',
+        EN.maybe_done.format(doing=readable(["add_expense"], "en")),
+        EN.action_rest_not_done.format(rest=readable(["add_expense"], "en")),
+    ]

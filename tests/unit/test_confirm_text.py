@@ -3,7 +3,7 @@
 import pytest
 
 from eventer_agent.agent.confirm_text import MAX_TEXT, confirm_line
-from eventer_agent.agent.loop import Proposal
+from eventer_agent.agent.loop import Proposal, ProposedCall
 from eventer_agent.agent.texts import EN
 
 NAMES = {"usr_dana": "Dana", "usr_alex": "Alex", "itm_wine": "Red wine", "exp_meat": "Meat"}
@@ -79,7 +79,7 @@ UNKNOWN = "\n⚠️ I couldn't check which one - read the message above carefull
 def test_the_line_shows_the_stored_call_by_name(
     tool: str, arguments: dict[str, object], lang: str, line: str
 ) -> None:
-    assert confirm_line(Proposal(tool, arguments, NAMES), lang) == line  # type: ignore[arg-type]
+    assert confirm_line(Proposal((ProposedCall(tool, arguments),), NAMES), lang) == line  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -102,13 +102,14 @@ def test_the_line_shows_the_stored_call_by_name(
 )
 def test_an_id_without_a_name_says_so(tool: str, arguments: dict[str, object], line: str) -> None:
     """Never a silent "Remove a guest": a warning to read Claude's words carefully."""
-    assert confirm_line(Proposal(tool, arguments, NAMES), "en") == line + UNKNOWN
+    assert confirm_line(Proposal((ProposedCall(tool, arguments),), NAMES), "en") == line + UNKNOWN
 
 
 def test_ids_never_show_and_long_text_is_cut() -> None:
     line = confirm_line(
         Proposal(
-            "update_item", {"item_id": "itm_secret1", "name": "x" * 200}, {"itm_secret1": "Wine"}
+            (ProposedCall("update_item", {"item_id": "itm_secret1", "name": "x" * 200}),),
+            {"itm_secret1": "Wine"},
         ),
         "en",
     )
@@ -125,3 +126,25 @@ def test_every_language_has_every_label() -> None:
     assert {lang: set(labels) for lang, labels in LABELS.items()} == {
         lang: set(LABELS["en"]) for lang in LABELS
     } and EN is not None
+
+
+def test_several_actions_get_a_line_each_and_one_warning() -> None:
+    # Arrange - two expenses, the second for an unknown guest
+    proposal = Proposal(
+        (
+            ProposedCall(
+                "add_expense", {"event_id": "evt_a", "amount": 20, "description": "Steaks"}
+            ),
+            ProposedCall("record_payment", {"event_id": "evt_a", "amount": 5, "to_user": "usr_x"}),
+        ),
+        NAMES,
+    )
+
+    # Act
+    block = confirm_line(proposal, "en")
+
+    # Assert
+    assert block == (
+        '➡️ Add an expense: amount 20 · "Steaks"\n'
+        "➡️ Record a payment: amount 5 · you paid ?" + UNKNOWN
+    )

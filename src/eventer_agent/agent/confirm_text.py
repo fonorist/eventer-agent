@@ -9,9 +9,10 @@ couldn't be found adds a warning instead. Amounts are shown as given, in the eve
 currency.
 """
 
+from collections.abc import Mapping
 from typing import Any
 
-from eventer_agent.agent.loop import Proposal
+from eventer_agent.agent.loop import Proposal, ProposedCall
 from eventer_agent.agent.texts import Lang, tool_words
 
 MAX_TEXT = 60  # a quoted name or description longer than this is cut
@@ -104,9 +105,19 @@ def _plain(value: str) -> str:
 
 
 def confirm_line(proposal: Proposal, lang: Lang) -> str:
+    """The block under the button: one "➡️" line per call, and the warning once if any id
+    couldn't be checked."""
+    described = [call_line(call, proposal.names, lang) for call in proposal.calls]
+    block = "\n".join(f"➡️ {line}" for line, _ in described)
+    unknown = any(missing for _, missing in described)
+    return f"{block}\n{LABELS[lang]['unknown']}" if unknown else block
+
+
+def call_line(call: ProposedCall, names: Mapping[str, str], lang: Lang) -> tuple[str, bool]:
+    """One call in plain words (no arrow), and whether an id's name was missing. Also
+    kept with the stored action: the reply after the tap repeats it with ✅ / ❌."""
     labels = LABELS[lang]
-    args: dict[str, Any] = proposal.arguments
-    names = proposal.names
+    args: dict[str, Any] = call.arguments
     details: list[str] = []
     unknown = False
 
@@ -159,7 +170,6 @@ def confirm_line(proposal: Proposal, lang: Lang) -> str:
             details.append(labels[key].format(found if found is not None else "?"))
     if isinstance(args.get("take_part"), bool):
         details.append(labels["take_part" if args["take_part"] else "not_take_part"])
-    action = tool_words(proposal.tool, lang)
+    action = tool_words(call.tool, lang)
     action = action[:1].upper() + action[1:]
-    line = f"➡️ {action}: {' · '.join(details)}" if details else f"➡️ {action}"
-    return f"{line}\n{labels['unknown']}" if unknown else line
+    return (f"{action}: {' · '.join(details)}" if details else action), unknown

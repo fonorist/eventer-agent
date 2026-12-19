@@ -81,6 +81,7 @@ class Texts:
     action_failed: str  # {reason}: the server's own words
     action_expired: str  # an old, used or replaced Confirm button
     action_lost: str  # the button couldn't be stored
+    action_rest_not_done: str  # {rest}: calls after one that broke off, not run
     forgotten: str
     busy: str  # a third message while one is answered and one waits (bot/updates.py)
     daily_limit: str  # {limit}: today's messages used up (usage.py); Claude isn't asked
@@ -177,6 +178,7 @@ EN = Texts(
         "That button has expired or was already used - ask me again if you still want it."
     ),
     action_lost="(I couldn't show the Confirm button - please ask me again.)",
+    action_rest_not_done="Not done (I stopped before them): {rest}",
     forgotten="Done - I've deleted your messages and your account here.",
     busy="One moment - I'm still answering your previous messages. Send this again when I'm done.",
     daily_limit=(
@@ -264,6 +266,7 @@ HE = Texts(
     action_failed="זה לא הצליח: {reason}",
     action_expired="הכפתור הזה כבר לא בתוקף או שכבר נלחץ - בקשו ממני שוב אם עדיין רוצים.",
     action_lost="(לא הצלחתי להציג את כפתור האישור - בקשו ממני שוב.)",
+    action_rest_not_done="לא בוצע (עצרתי לפני כן): {rest}",
     forgotten="בוצע - מחקתי את ההודעות שלך ואת החשבון שלך כאן.",
     busy="רגע אחד - אני עוד עונה על ההודעות הקודמות שלך. שלחו את זה שוב כשאסיים.",
     daily_limit=(
@@ -365,6 +368,7 @@ RU = Texts(
     action_failed="Не получилось: {reason}",
     action_expired="Эта кнопка устарела или уже нажата - попроси меня ещё раз, если всё ещё нужно.",
     action_lost="(Не получилось показать кнопку подтверждения - попроси меня ещё раз.)",
+    action_rest_not_done="Не сделано (я остановился раньше): {rest}",
     forgotten="Готово - я удалил твои сообщения и аккаунт здесь.",
     daily_limit=(
         "Это уже {limit} сообщений за сегодня - мой лимит для одного человека в день. Напиши "

@@ -124,8 +124,8 @@ class PendingAction(AgentTable, table=True):
     telegram_user_id: int = Field(sa_column=Column(BigInteger, index=True, nullable=False))
     chat_id: int = Field(sa_column=Column(BigInteger, index=True, nullable=False))
     lang: str  # the person's language at the time (texts.Lang): for the startup note
-    tool: str
-    arguments: Any = Field(sa_column=Column(JSON, nullable=False))
+    tool: str  # the calls' names, comma-joined (actions.py)
+    arguments: Any = Field(sa_column=Column(JSON, nullable=False))  # [{tool, arguments, line}]
     state: str = "waiting"  # waiting -> confirmed | cancelled | replaced
     created_at: datetime = Field(default_factory=utcnow)
     decided_at: datetime | None = None

@@ -37,8 +37,8 @@ from weakref import WeakValueDictionary
 import anyio
 
 from eventer_agent.accounts import DbAccounts, PendingSignup
-from eventer_agent.actions import DbActions, Outcome
-from eventer_agent.agent.confirm_text import confirm_line
+from eventer_agent.actions import DbActions, Outcome, TakenCall
+from eventer_agent.agent.confirm_text import call_line, confirm_line
 from eventer_agent.agent.conversation import ANSWER_TIMEOUT_SECONDS, Conversation, Incoming
 from eventer_agent.agent.errors import failure_message, where
 from eventer_agent.agent.history import History
@@ -46,7 +46,7 @@ from eventer_agent.agent.loop import Progress, Proposal
 from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, user_turn
 from eventer_agent.agent.texts import TEXTS, Lang, readable
 from eventer_agent.gateway.admin import AdminClient, AdminError
-from eventer_agent.gateway.mcp_client import McpGateway
+from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
 from eventer_agent.usage import DAILY_MESSAGE_LIMIT, DbUsage
 
 # Writing things down after the fact (cost, tap notes, outcomes): the reply waits for it.
@@ -262,6 +262,7 @@ class Front:
     async def _offer(self, visitor: Visitor, text: str, proposal: Proposal, name: str) -> Reply:
         """Claude's words plus Confirm / Cancel. If the action can't be stored, the person is
         told to ask again - never a button that leads nowhere."""
+        lines = [call_line(call, proposal.names, visitor.lang)[0] for call in proposal.calls]
         try:
             with anyio.fail_after(self._timeout):
                 action_id = await self._actions.propose(
@@ -269,6 +270,7 @@ class Front:
                     chat_id=visitor.chat_id,
                     lang=visitor.lang,
                     proposal=proposal,
+                    lines=lines,
                 )
         except Exception as error:
             log.error("action not stored: error=%s at %s", type(error).__name__, where(error))
@@ -339,35 +341,52 @@ class Front:
             return self._failed("action", visitor, error)
         if action is None:
             return Reply(texts.action_expired)
-        log.info("action %s: tool=%s telegram_user=%s", decision, action.tool, visitor.user_id)
+        tools = ",".join(action.tools)
+        log.info("action %s: tools=%s telegram_user=%s", decision, tools, visitor.user_id)
         name = account.display_name
         if not confirm:
-            note = f"(tapped Cancel: {action.tool} was not done)"
+            note = f"(tapped Cancel: {tools} - nothing was done)"
             await self._note(visitor, name, note, texts.action_cancelled)
             return Reply(texts.action_cancelled)
-        try:  # from here on, it may have happened
+        done: list[tuple[TakenCall, ToolOutcome]] = []
+        current = action.calls[0]  # from the connection on, it may have happened
+        try:
             with anyio.fail_after(self._timeout):
                 async with self._gateway.connect(account.token) as mcp:
-                    outcome = await mcp.call(action.tool, action.arguments)
+                    for call in action.calls:  # in order: as the person saw them
+                        current = call
+                        done.append((call, await mcp.call(call.tool, call.arguments)))
         except Exception as error:
             log.error(
                 "confirmed action broke off: tool=%s error=%s at %s",
-                action.tool,
+                current.tool,
                 type(error).__name__,
                 where(error),
             )
-            text = texts.maybe_done.format(doing=readable([action.tool], visitor.lang))
-            note = f"(tapped Confirm: {action.tool} - the call broke off; it MAY have happened)"
+            rest = [call.tool for call in action.calls[len(done) + 1 :]]
+            lines = [
+                *_result_lines(done),
+                texts.maybe_done.format(doing=readable([current.tool], visitor.lang)),
+            ]
+            if rest:
+                lines.append(texts.action_rest_not_done.format(rest=readable(rest, visitor.lang)))
+            text = "\n".join(lines)
             await self._finish(action.id, "unknown")
-            await self._note(visitor, name, note, text)
+            broke = f"{current.tool} broke off - it MAY have happened"
+            await self._note(visitor, name, _tap_note(done, broke), text)
             return Reply(text)
-        if outcome.is_error:
-            text = texts.action_failed.format(reason=outcome.text)
+        refused = any(outcome.is_error for _, outcome in done)
+        if len(done) == 1:  # one action: the short form
+            outcome = done[0][1]
+            text = (
+                texts.action_failed.format(reason=outcome.text)
+                if outcome.is_error
+                else texts.action_done
+            )
         else:
-            text = texts.action_done
-        await self._finish(action.id, "refused" if outcome.is_error else "done")
-        note = f"(tapped Confirm: {action.tool}. Result: {outcome.text})"
-        await self._note(visitor, name, note, text)
+            text = "\n".join(_result_lines(done))
+        await self._finish(action.id, "refused" if refused else "done")
+        await self._note(visitor, name, _tap_note(done), text)
         return Reply(text)
 
     async def _note(self, visitor: Visitor, name: str, note: str, bot_text: str) -> None:
@@ -609,3 +628,18 @@ def _usable_name(text: str) -> str | None:
     if len(words) > DISPLAY_NAME_MAX_WORDS:
         return None
     return name
+
+
+def _result_lines(done: list[tuple[TakenCall, ToolOutcome]]) -> list[str]:
+    """One line per call that ran: ✅ the line the person saw, or ❌ it + the server's reason."""
+    return [
+        f"❌ {call.line}: {outcome.text}" if outcome.is_error else f"✅ {call.line}"
+        for call, outcome in done
+    ]
+
+
+def _tap_note(done: list[tuple[TakenCall, ToolOutcome]], broke: str | None = None) -> str:
+    """For Claude's next answer: what each confirmed call returned."""
+    results = "; ".join(f"{call.tool} -> {outcome.text}" for call, outcome in done)
+    tail = f"; {broke}" if broke else ""
+    return f"(tapped Confirm. Results: {results or '-'}{tail})"

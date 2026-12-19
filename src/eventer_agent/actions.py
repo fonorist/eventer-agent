@@ -1,6 +1,11 @@
 """Actions waiting for the person's tap (B4 confirmations), in the database: a free Render
 service sleeps and restarts, and the tap may come minutes later.
 
+One row = one button = the confirm-first calls of one step (up to loop.MAX_BATCH), run in
+order on the tap. `arguments` holds the list of calls, each with the bot's line for it
+(shown again with ✅ / ❌ after the tap); `tool` the comma-joined names (logs, the startup
+note). A row from before (a single call's arguments as a dict) still reads as one call.
+
 Only the newest proposal in a chat can be confirmed (a new one replaces the old: the
 conversation has moved on), for ACTION_BUTTON_SECONDS. `take` moves a row out of
 "waiting" in one UPDATE, so a double tap - or a tap racing a newer proposal - runs it at
@@ -24,17 +29,38 @@ Outcome = Literal["done", "refused", "unknown"]
 
 
 @dataclass(frozen=True)
-class TakenAction:
-    id: int
+class TakenCall:
     tool: str
     arguments: dict[str, Any]
+    line: str  # the bot's line the person saw for it
+
+
+@dataclass(frozen=True)
+class TakenAction:
+    id: int
+    calls: tuple[TakenCall, ...]
+
+    @property
+    def tools(self) -> list[str]:
+        return [call.tool for call in self.calls]
+
+
+def _calls_of(tool: str, stored: Any) -> tuple[TakenCall, ...]:
+    if isinstance(stored, dict):  # a row from before batches: one call
+        return (TakenCall(tool, dict(stored), tool),)
+    return tuple(
+        TakenCall(item["tool"], dict(item["arguments"]), item.get("line", item["tool"]))
+        for item in stored
+    )
 
 
 class DbActions:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    async def propose(self, *, user_id: int, chat_id: int, lang: Lang, proposal: Proposal) -> int:
+    async def propose(
+        self, *, user_id: int, chat_id: int, lang: Lang, proposal: Proposal, lines: list[str]
+    ) -> int:
         """Store the proposal; older waiting ones in this chat are replaced. Its id goes on
         the buttons."""
 
@@ -51,8 +77,11 @@ class DbActions:
                 telegram_user_id=user_id,
                 chat_id=chat_id,
                 lang=lang,
-                tool=proposal.tool,
-                arguments=proposal.arguments,
+                tool=",".join(proposal.tools),
+                arguments=[
+                    {"tool": call.tool, "arguments": call.arguments, "line": line}
+                    for call, line in zip(proposal.calls, lines, strict=True)
+                ],
             )
             session.add(row)
             session.flush()
@@ -83,7 +112,7 @@ class DbActions:
             row = session.exec(
                 select(PendingAction).where(col(PendingAction.id) == action_id)
             ).one()
-            return TakenAction(id=action_id, tool=row.tool, arguments=dict(row.arguments))
+            return TakenAction(id=action_id, calls=_calls_of(row.tool, row.arguments))
 
         return await run_in_session(self._engine, work)
 
