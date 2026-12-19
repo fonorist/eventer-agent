@@ -22,7 +22,7 @@ from anthropic.types import MessageParam
 
 from eventer_agent.agent.errors import failure_message, where
 from eventer_agent.agent.history import ChatHistory, History
-from eventer_agent.agent.loop import Agent, AgentReply, Progress
+from eventer_agent.agent.loop import Agent, AgentReply, Progress, Proposal
 from eventer_agent.agent.prompts import today_in_israel, user_turn
 from eventer_agent.agent.texts import TEXTS, Lang, readable
 
@@ -48,6 +48,8 @@ class Incoming:
     user_id: int
     text: str
     lang: Lang = "en"  # texts.lang_of: the message's script, else the Telegram app language
+    # The bot's lines of the actions still waiting for this chat's Confirm (front.py).
+    waiting: tuple[str, ...] = ()
 
 
 def _progress_note(progress: Progress, lang: Lang) -> str | None:
@@ -76,7 +78,12 @@ class Conversation:
         self._today = today
 
     async def reply_to(
-        self, incoming: Incoming, account: Account, *, progress: Progress | None = None
+        self,
+        incoming: Incoming,
+        account: Account,
+        *,
+        progress: Progress | None = None,
+        describe: Callable[[Proposal], str] | None = None,
     ) -> str:
         """The reply to send back (bot/render.py splits it for Telegram if needed). Pass a
         `progress` to read afterwards what the answer did and cost - also when it failed."""
@@ -90,6 +97,7 @@ class Conversation:
                     today=self._today(),
                     chat="private",
                     text=incoming.text,
+                    waiting=incoming.waiting,
                 )
                 reply = await self._agent.answer(
                     token=account.token,
@@ -105,6 +113,10 @@ class Conversation:
             # missing - no button.
             progress.proposal = None
         text = reply.text or texts.empty
+        if progress.proposal is not None and describe is not None:
+            # The bot's own lines under the button, IN the history too: Claude's words no
+            # longer repeat the details, and the next answer must know what was proposed.
+            text = f"{text}\n\n{describe(progress.proposal)}"
         note = _progress_note(progress, incoming.lang)
         if note and (reply.stop not in COMPLETE_STOPS or not reply.text):
             # Cut off, refused or empty after a change: the answer may not say what was done.

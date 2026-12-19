@@ -244,13 +244,16 @@ async def test_a_broken_body_is_refused(body: str) -> None:
     assert (response.status_code, application.update_queue.qsize()) == (400, 0)
 
 
-async def test_health_answers_without_telegram_or_a_database() -> None:
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_health_answers_without_telegram_or_a_database(method: str) -> None:
+    """POST too: the keep-alive job must POST - Render doesn't wake a sleeping free service
+    for a GET (it answers with its loading page), but holds a POST until it's up."""
     # Arrange
     web, _, _ = _app()
 
     # Act
     async with _running(web) as http:
-        response = await http.get("/health")
+        response = await http.request(method, "/health")
 
     # Assert
     assert (response.status_code, response.json()["status"]) == (200, "ok")

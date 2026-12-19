@@ -128,7 +128,10 @@ def build_web_app(
     return Starlette(
         routes=[
             Route(WEBHOOK_PATH, webhook, methods=["POST"]),
-            Route("/health", health, methods=["GET"]),
+            # POST too: Render answers a GET to a SLEEPING free service with its big
+            # "Application loading" page and doesn't wake it; a POST is held until the
+            # service is up (like Telegram's webhook). The keep-alive job pings with POST.
+            Route("/health", health, methods=["GET", "POST"]),
         ],
         lifespan=lifespan,
     )

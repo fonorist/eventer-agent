@@ -73,7 +73,7 @@ async def test_found_in_the_answer_means_no_lookup() -> None:
     server = FakeServer({})
 
     # Act
-    names = await names_for({"expense_id": "exp_meat"}, [EXPENSES], server.call)
+    names = await names_for([{"expense_id": "exp_meat"}], [EXPENSES], server.call)
 
     # Assert
     assert (names, server.calls) == ({"exp_meat": "Meat"}, [])
@@ -88,7 +88,7 @@ async def test_a_tool_level_lookup_failure_leaves_the_name_unknown() -> None:
     server = FakeServer({"list_guests": RuntimeError("lookup failed")})
 
     # Act
-    names = await names_for({"event_id": "evt_a", "user_id": "usr_x"}, [], server.call)
+    names = await names_for([{"event_id": "evt_a", "user_id": "usr_x"}], [], server.call)
 
     # Assert
     assert (names, server.calls) == ({}, [("list_guests", {"event_id": "evt_a"})])
@@ -106,7 +106,7 @@ async def test_without_an_event_the_persons_events_are_searched() -> None:
     )
 
     # Act
-    names = await names_for({"payment_id": "pay_1"}, [], server.call)
+    names = await names_for([{"payment_id": "pay_1"}], [], server.call)
 
     # Assert - found; at most 3 events searched
     assert (names, len(server.calls)) == ({"pay_1": "₪50.00 Alex → Dana"}, 4)
@@ -118,7 +118,24 @@ async def test_refused_lookups_and_unknown_kinds_find_nothing() -> None:
     server = FakeServer({"list_my_events": ToolOutcome(text="Error", is_error=True)})
 
     # Act
-    names = await names_for({"item_id": "itm_x", "user_id": "odd_id"}, [], server.call)
+    names = await names_for([{"item_id": "itm_x", "user_id": "odd_id"}], [], server.call)
 
     # Assert
     assert (names, server.calls) == ({}, [("list_my_events", {})])
+
+
+@pytest.mark.anyio
+async def test_several_calls_look_each_kind_up_once() -> None:
+    """Five splits on one event: one list_guests, not five (a cold server is slow)."""
+    # Arrange
+    guests = json.dumps(
+        {"guests": [{"user_id": f"usr_{n}", "display_name": f"G{n}"} for n in range(5)]}
+    )
+    server = FakeServer({"list_guests": ToolOutcome(text=guests, is_error=False)})
+    calls = [{"event_id": "evt_a", "split_among": [f"usr_{n}"]} for n in range(5)]
+
+    # Act
+    names = await names_for(calls, [], server.call)
+
+    # Assert
+    assert (len(names), server.calls) == (5, [("list_guests", {"event_id": "evt_a"})])

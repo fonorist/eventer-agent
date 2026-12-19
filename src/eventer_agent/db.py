@@ -129,7 +129,7 @@ class PendingAction(AgentTable, table=True):
     state: str = "waiting"  # waiting -> confirmed | cancelled | replaced
     created_at: datetime = Field(default_factory=utcnow)
     decided_at: datetime | None = None
-    # After a confirmed call: done | refused (the server said no) | unknown (broke off).
+    # After confirmed calls: done | partial (some refused) | refused (all) | unknown (broke off).
     outcome: str | None = None
     finished_at: datetime | None = None
 

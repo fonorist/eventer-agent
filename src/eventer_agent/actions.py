@@ -14,18 +14,18 @@ most once.
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
-from sqlalchemy import Engine, delete, update
+from sqlalchemy import Engine, delete, func, update
 from sqlmodel import Session, col, select
 
 from eventer_agent.agent.loop import Proposal
-from eventer_agent.agent.texts import Lang
+from eventer_agent.agent.texts import TEXTS, Lang, tool_words
 from eventer_agent.db import PendingAction, run_in_session, utcnow
 
 ACTION_BUTTON_SECONDS = 15 * 60
 Decision = Literal["confirmed", "cancelled"]
-Outcome = Literal["done", "refused", "unknown"]
+Outcome = Literal["done", "partial", "refused", "unknown"]  # partial: some refused
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,7 @@ class TakenCall:
 class TakenAction:
     id: int
     calls: tuple[TakenCall, ...]
+    lang: Lang  # the language its lines were written in: the reply after the tap uses it
 
     @property
     def tools(self) -> list[str]:
@@ -46,8 +47,9 @@ class TakenAction:
 
 
 def _calls_of(tool: str, stored: Any) -> tuple[TakenCall, ...]:
-    if isinstance(stored, dict):  # a row from before batches: one call
-        return (TakenCall(tool, dict(stored), tool),)
+    if isinstance(stored, dict):  # a row from before batches: one call (no stored line)
+        words = tool_words(tool, "en")
+        return (TakenCall(tool, dict(stored), words[:1].upper() + words[1:]),)
     return tuple(
         TakenCall(item["tool"], dict(item["arguments"]), item.get("line", item["tool"]))
         for item in stored
@@ -60,11 +62,21 @@ class DbActions:
 
     async def propose(
         self, *, user_id: int, chat_id: int, lang: Lang, proposal: Proposal, lines: list[str]
-    ) -> int:
-        """Store the proposal; older waiting ones in this chat are replaced. Its id goes on
-        the buttons."""
+    ) -> tuple[int, bool]:
+        """Store the proposal; older waiting ones in this chat are replaced. (Its id - goes
+        on the buttons -, and whether a still-live button was replaced.)"""
 
-        def work(session: Session) -> int:
+        def work(session: Session) -> tuple[int, bool]:
+            oldest = utcnow() - timedelta(seconds=ACTION_BUTTON_SECONDS)
+            live = session.exec(
+                select(func.count())
+                .select_from(PendingAction)
+                .where(
+                    col(PendingAction.chat_id) == chat_id,
+                    col(PendingAction.state) == "waiting",
+                    col(PendingAction.created_at) >= oldest,
+                )
+            ).one()
             session.exec(
                 update(PendingAction)
                 .where(
@@ -87,7 +99,7 @@ class DbActions:
             session.flush()
             if row.id is None:  # the database always gives one on flush
                 raise RuntimeError("the new action got no id")
-            return row.id
+            return row.id, live > 0
 
         return await run_in_session(self._engine, work)
 
@@ -112,7 +124,8 @@ class DbActions:
             row = session.exec(
                 select(PendingAction).where(col(PendingAction.id) == action_id)
             ).one()
-            return TakenAction(id=action_id, calls=_calls_of(row.tool, row.arguments))
+            lang = cast(Lang, row.lang) if row.lang in TEXTS else "en"
+            return TakenAction(action_id, _calls_of(row.tool, row.arguments), lang)
 
         return await run_in_session(self._engine, work)
 
@@ -128,6 +141,24 @@ class DbActions:
 
         # Abandoned on the caller's time limit: a late outcome write is harmless.
         await run_in_session(self._engine, work, abandon_on_cancel=True)
+
+    async def waiting_lines(self, chat_id: int) -> list[str]:
+        """The bot's lines of this chat's live button (none if there's none)."""
+
+        def work(session: Session) -> list[str]:
+            oldest = utcnow() - timedelta(seconds=ACTION_BUTTON_SECONDS)
+            row = session.exec(
+                select(PendingAction)
+                .where(
+                    col(PendingAction.chat_id) == chat_id,
+                    col(PendingAction.state) == "waiting",
+                    col(PendingAction.created_at) >= oldest,
+                )
+                .order_by(col(PendingAction.id).desc())
+            ).first()
+            return [] if row is None else [c.line for c in _calls_of(row.tool, row.arguments)]
+
+        return await run_in_session(self._engine, work)
 
     async def forget(self, user_id: int) -> None:
         """/forget: their proposals hold amounts and names."""

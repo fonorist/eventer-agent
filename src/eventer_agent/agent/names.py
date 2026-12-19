@@ -21,7 +21,7 @@ eventer-mcp adds a result type: a wrong pairing would show a wrong name without 
 """
 
 import json
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any
 
 from eventer_agent.gateway.mcp_client import ToolOutcome
@@ -93,10 +93,11 @@ def names_in(results: Iterable[str]) -> dict[str, str]:
 
 
 async def names_for(
-    arguments: dict[str, Any], earlier: Iterable[str], call: Call
+    arguments: Sequence[dict[str, Any]], earlier: Iterable[str], call: Call
 ) -> dict[str, str]:
-    """The names of the ids in `arguments` that could be found (see the module notes)."""
-    wanted = ids_in(arguments)
+    """The names of the ids in the calls' `arguments` that could be found (see the module
+    notes). All calls at once: each kind is looked up once per event, not once per call."""
+    wanted: set[str] = set().union(*(ids_in(args) for args in arguments))
     names = {key: name for key, name in names_in(earlier).items() if key in wanted}
     missing = wanted - names.keys()
     tools = sorted(
@@ -117,9 +118,10 @@ async def names_for(
     return names
 
 
-async def _events(arguments: dict[str, Any], call: Call) -> list[str]:
-    if isinstance(arguments.get("event_id"), str):
-        return [arguments["event_id"]]
+async def _events(arguments: Sequence[dict[str, Any]], call: Call) -> list[str]:
+    named = [a["event_id"] for a in arguments if isinstance(a.get("event_id"), str)]
+    if named:
+        return list(dict.fromkeys(named))[:MAX_EVENTS]
     outcome = await call("list_my_events", {})
     if outcome.is_error:
         return []

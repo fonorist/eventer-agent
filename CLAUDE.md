@@ -137,7 +137,7 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   statement, `db.connect_args`); `abandon_on_cancel=True` only for writes whose late success is
   harmless (cost rows), never for sign-up steps. Test a time limit through the REAL
   `run_in_session` with a really blocked database, not an async fake.
-- Confirm buttons (`actions.py`): a tap runs the STORED call; the person sees the bot's own line built from it (`agent/confirm_text.py`), never only Claude's words. After a confirmed call has run, decide the reply from what happened and write things down best effort (`Front._note` / `_finish`): an error there must never turn "done" into "something went wrong".
+- Confirm buttons (`actions.py`): a tap runs the STORED calls (up to 5 of one step, in order; a refusal doesn't stop the rest, a break-off does); the person sees the bot's own line for each, built from the call (`agent/confirm_text.py`) and saved in the history too, never only Claude's words. The reply after a tap uses the proposal's language (`TakenAction.lang`). After a confirmed call has run, decide the reply from what happened and write things down best effort (`Front._note` / `_finish`): an error there must never turn "done" into "something went wrong".
 - Logs: `cli.NoErrorText` is on the root handler - any record with an exception keeps the first
   line of its format string (placeholders blanked) plus the error's type and place; its
   arguments, text and traceback are dropped. Records WITHOUT an exception are not touched, so

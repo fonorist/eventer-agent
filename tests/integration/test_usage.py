@@ -149,14 +149,3 @@ def test_the_limit_query_has_its_own_index(agent_db: Engine) -> None:
 
     indexes = {tuple(i["column_names"]) for i in inspect(agent_db).get_indexes("answercost")}
     assert ("telegram_user_id", "day") in indexes
-
-
-def test_a_waiting_action_stored_before_batches_reads_as_one_call() -> None:
-    """Rows written before one button could hold several calls kept a single call's
-    arguments as a dict; they still read (no migration)."""
-    from eventer_agent.actions import TakenCall, _calls_of  # pyright: ignore[reportPrivateUsage]
-
-    # Act + Assert
-    assert _calls_of("add_expense", {"amount": 5}) == (
-        TakenCall("add_expense", {"amount": 5}, "add_expense"),
-    )

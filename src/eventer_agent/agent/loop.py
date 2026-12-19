@@ -65,7 +65,8 @@ AWAITING_TAP = (
 )
 TOO_MANY = (
     f"Not done: at most {MAX_BATCH} actions fit under one Confirm button. Tell the person "
-    "in one short line to send the rest after this."
+    "in one short line to send the rest AFTER tapping Confirm (a new request before the "
+    "tap replaces this button)."
 )
 
 
@@ -105,7 +106,7 @@ class Progress:
     # One per Claude call, also when the answer then fails: what it cost (the log line,
     # usage.py). The only place the tokens are kept.
     usage: list[Usage] = field(default_factory=list)
-    # The action waiting for a tap, if the answer proposed one (at most one per answer).
+    # The actions waiting for one tap, if the answer proposed any (one step's calls).
     # Only to be offered if the answer itself succeeded: the conversation clears it on
     # failure (no button without the words saying what it does).
     proposal: Proposal | None = None
@@ -245,9 +246,7 @@ class Agent:
                 if proposed:
                     # Names now, while the connection is open (read-only, best effort).
                     earlier = _result_texts(messages[len(history) + 1 :], results)
-                    names: dict[str, str] = {}
-                    for proposal_call in proposed:
-                        names.update(await names_for(proposal_call.arguments, earlier, mcp.call))
+                    names = await names_for([c.arguments for c in proposed], earlier, mcp.call)
                     progress.proposal = Proposal(tuple(proposed), names)
                 messages.append({"role": "user", "content": results})
 
