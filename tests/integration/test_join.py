@@ -48,6 +48,7 @@ from eventer_agent.front import (
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
 from eventer_agent.history_store import DbHistory
+from eventer_agent.notices import Notice
 from eventer_agent.usage import DbUsage
 from tests.fakes import NewUser, ScriptedClaude, calls, fails, message, says, tool_use
 from tests.fakes import text as text_block
@@ -1928,3 +1929,112 @@ async def test_waiting_actions_are_per_person_within_a_chat(agent_db: Engine) ->
         assert await actions.waiting_lines(chat_id=99, user_id=DANA) == ["B pays 5"]
     with check:
         assert await actions.take(a_id, user_id=OWNER, decision="cancelled") is not None
+
+
+# --- notices to the people involved (notices.py) ----------------------------------------
+
+
+async def _owner_and_dana(desk: Desk, gateway: McpGateway) -> tuple[str, str, str]:
+    """(owner token, event id, Dana's eventer id): Dana joined by link and wrote in Hebrew."""
+    token, event_id = await _owner_with_event(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        code = json.loads((await mcp.call("create_invite", {"event_id": event_id})).text)["code"]
+    await _sign_up(desk, DANA, "Dana", code)
+    desk.claude.steps = [*desk.claude.steps, says("שלום!")]
+    await desk.front.on_text(_visitor(DANA, lang="he"), "שלום")
+    return token, event_id, (await _guests(gateway, token, event_id))["Dana"]
+
+
+async def _tap(desk: Desk, step: Any) -> Reply:
+    """The owner asks, Claude proposes `step`'s calls, the owner confirms."""
+    desk.claude.steps = [*desk.claude.steps, step, says("Tap Confirm.")]
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "do it")
+    assert proposed.confirm_action is not None
+    return await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+
+async def test_an_expense_split_tells_the_others_their_share_in_their_language(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, new_user: NewUser
+) -> None:
+    # Arrange - split among the owner, Dana and someone with no account here
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id, dana_id = await _owner_and_dana(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        code = json.loads((await mcp.call("create_invite", {"event_id": event_id})).text)["code"]
+    stranger = await new_user("Maya")
+    async with gateway.connect(stranger) as mcp:
+        await mcp.call("join_event", {"invite_code": code})
+    maya_id = (await _guests(gateway, token, event_id))["Maya"]
+    owner_id = (await _guests(gateway, token, event_id))["George"]
+
+    # Act
+    reply = await _tap(
+        desk,
+        calls(
+            "add_expense",
+            event_id=event_id,
+            amount=90,
+            description="Wine",
+            split_among=[owner_id, dana_id, maya_id],
+        ),
+    )
+
+    # Assert - only Dana (the tapper is told by the reply; Maya has no account here)
+    with check:
+        assert reply.notices == (
+            Notice(
+                DANA,
+                HE.notice_share.format(who="George", what="Wine", amount="₪90.00", share="₪30.00"),
+            ),
+        )
+    history = await desk.history.messages(DANA)
+    with check:
+        assert HE.notice_share.split("{")[0] in json.dumps(history[-1], ensure_ascii=False)
+
+
+async def test_a_payment_tells_the_other_person(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id, dana_id = await _owner_and_dana(desk, gateway)
+
+    # Act - the owner paid Dana back
+    reply = await _tap(desk, calls("record_payment", event_id=event_id, amount=50, to_user=dana_id))
+
+    # Assert
+    assert reply.notices == (
+        Notice(DANA, HE.notice_paid_you.format(who="George", amount="₪50.00")),
+    )
+
+
+async def test_the_santa_draw_tells_every_other_guest_and_no_target(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - Santa set up for the owner and Dana
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id, _ = await _owner_and_dana(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        assert not (await mcp.call("santa_setup", {"event_id": event_id})).is_error
+
+    # Act
+    reply = await _tap(desk, calls("santa_draw", event_id=event_id))
+
+    # Assert
+    assert reply.notices == (Notice(DANA, HE.notice_santa),)
+
+
+async def test_a_refused_action_tells_nobody(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    await _owner_and_dana(desk, gateway)
+
+    # Act - an expense on an event that doesn't exist
+    reply = await _tap(desk, calls("add_expense", event_id="evt_nope00", amount=5, description="x"))
+
+    # Assert
+    assert reply.notices == ()

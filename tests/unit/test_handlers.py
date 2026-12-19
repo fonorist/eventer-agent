@@ -17,12 +17,13 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction
-from telegram.error import BadRequest, NetworkError
+from telegram.error import BadRequest, Forbidden, NetworkError
 from telegram.ext import ContextTypes
 
 from eventer_agent.agent.texts import EN, HE, RU
 from eventer_agent.bot import handlers
 from eventer_agent.front import Reply, Visitor
+from eventer_agent.notices import Notice
 
 pytestmark = pytest.mark.anyio
 
@@ -489,3 +490,27 @@ def test_the_tap_pattern_takes_the_action_buttons() -> None:
         True,
         False,
     ]
+
+
+async def test_notices_go_to_each_persons_private_chat_after_the_reply(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Arrange - two notices; Telegram refuses the first (they blocked the bot)
+    front = FakeFront(Reply("Done ✅", notices=(Notice(21, "to A"), Notice(22, "to B"))))
+    update, message = _update("hi")
+    bot = message.get_bot.return_value
+    bot.send_message = AsyncMock(side_effect=[Forbidden("blocked"), None])
+
+    # Act
+    await handlers.chat(update, _context(front)[0])
+
+    # Assert - the reply first; the second notice still sent; the refusal only logged
+    with check:
+        assert _sent(message)[0][0] == "Done ✅"
+    with check:
+        assert [c.kwargs for c in bot.send_message.await_args_list] == [
+            {"chat_id": 21, "text": "to A"},
+            {"chat_id": 22, "text": "to B"},
+        ]
+    with check:
+        assert "notice not sent: telegram_user=21 error=Forbidden" in caplog.text
