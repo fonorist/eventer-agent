@@ -39,7 +39,8 @@ class History(Protocol):
     ) -> None: ...
 
     async def add_many(self, turns: Sequence[NewTurn]) -> None:
-        """Several turns (in different chats) at once - one transaction in the database."""
+        """Several turns (in different chats) at once: all of them or none, where the store
+        can do that (the database store writes them in one transaction)."""
         ...
 
     async def forget_chat(self, chat_id: int) -> None:

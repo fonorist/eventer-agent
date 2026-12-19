@@ -18,6 +18,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx2
 import pytest
 from pytest_check import check
@@ -2237,7 +2238,7 @@ async def test_a_notice_failure_never_turns_done_into_a_failure(
         )
 
     # Assert
-    assert (reply, "notices not built: error=TypeError" in caplog.text) == (
+    assert (reply, "notices not worked out: error=TypeError" in caplog.text) == (
         Reply(EN.action_done),
         True,
     )
@@ -2301,6 +2302,79 @@ async def test_a_failing_history_write_still_sends_the_notices(
         raise RuntimeError("database gone")
 
     monkeypatch.setattr(desk.history, "add_many", broken)
+
+    # Act
+    reply = await _tap(desk, calls("record_payment", event_id=event_id, amount=50, to_user=dana_id))
+
+    # Assert
+    assert reply.notices == (
+        Notice(DANA, HE.notice_paid_you.format(who="George", amount="₪50.00")),
+    )
+
+
+async def test_a_slow_santa_lookup_costs_only_its_own_budget(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each stage has its own budget: the lookup takes most of one, the contacts read most
+    of another - neither is over ITS limit, so nothing is lost (one shared budget lost
+    the payment line too)."""
+    # Arrange - a draw and a payment to Dana in one tap
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id, dana_id = await _owner_and_dana(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        await mcp.call("santa_setup", {"event_id": event_id})
+    desk.claude.steps = [
+        *desk.claude.steps,
+        lambda request: message(
+            tool_use("santa_draw", event_id=event_id),
+            tool_use("record_payment", event_id=event_id, amount=50, to_user=dana_id),
+        ),
+        says("Tap Confirm."),
+    ]
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "draw and pay Dana")
+    assert proposed.confirm_action is not None
+    monkeypatch.setattr(front_module, "BOOKKEEPING_SECONDS", 1.0)
+    real_connect = desk.front._gateway.connect  # pyright: ignore[reportPrivateUsage]
+    real_contacts = desk.accounts.contacts
+    opened: list[str] = []
+
+    @asynccontextmanager
+    async def slow_second(token_: str) -> AsyncIterator[Any]:
+        opened.append(token_)
+        if len(opened) == 2:  # the lookup's own connection: 0.7 of its 1.0 s
+            await anyio.sleep(0.7)
+        async with real_connect(token_) as mcp:
+            yield mcp
+
+    async def slow_contacts(ids: Any) -> Any:  # 0.7 of its own 1.0 s
+        await anyio.sleep(0.7)
+        return await real_contacts(ids)
+
+    monkeypatch.setattr(desk.front._gateway, "connect", slow_second)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(desk.accounts, "contacts", slow_contacts)
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert - both lines, one message
+    paid = HE.notice_paid_you.format(who="George", amount="₪50.00")
+    assert reply.notices == (Notice(DANA, f"{paid}\n{HE.notice_santa}"),)
+
+
+async def test_a_slow_history_write_still_sends_the_notices(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange - the history write is over its limit
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id, dana_id = await _owner_and_dana(desk, gateway)
+    monkeypatch.setattr(front_module, "BOOKKEEPING_SECONDS", 0.2)
+
+    async def slow(turns: Any) -> None:
+        await anyio.sleep(5)
+
+    monkeypatch.setattr(desk.history, "add_many", slow)
 
     # Act
     reply = await _tap(desk, calls("record_payment", event_id=event_id, amount=50, to_user=dana_id))

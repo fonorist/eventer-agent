@@ -296,67 +296,58 @@ class Front:
     ) -> tuple[Notice, ...]:
         """Messages for the other people the successful calls involve (notices.py): ONE per
         person, one line per thing ("steaks" AND "cheese", two equal "beer ₪20" too), in
-        their own language, and into their own history (one transaction) so Claude can
-        explain it. Never the tapper; only people with an account here.
+        their own language, and into their own history so Claude can explain it. Never the
+        tapper; only people with an account here.
 
         NOTHING here may raise: the calls have run, and an error would turn "Done" into
-        "something went wrong" - a double booking (CLAUDE.md). Hence one try around ALL of
-        it, with its own short limit; a failure only loses notices, and is logged."""
+        "something went wrong" - a double booking (CLAUDE.md). Each stage with I/O has its
+        OWN limit and try, none nested in another: a slow stage costs only its own part
+        (a slow Santa lookup can't cost the payment line; a slow history write can't stop
+        the messages). Worst case before "Done": about 3 x BOOKKEEPING_SECONDS."""
+        try:  # no I/O
+            tells = [
+                tell
+                for call, outcome in done
+                if not outcome.is_error
+                for tell in who_to_tell(call.tool, outcome.text, tapper=account.display_name)
+            ]
+        except Exception as error:
+            log.error("notices not worked out: error=%s at %s", type(error).__name__, where(error))
+            return ()
+        ok_calls = [call for call, outcome in done if not outcome.is_error]
+        tells.extend(await self._santa_tells(account, ok_calls))  # its own limit and try
+        if not tells:
+            return ()
         try:
             with anyio.fail_after(BOOKKEEPING_SECONDS):
-                return await self._build_notices(visitor, account, done)
+                contacts = await self._accounts.contacts(t.eventer_user_id for t in tells)
+            notices, people = _group(tells, contacts, visitor.user_id)  # no I/O
         except Exception as error:
             log.error("notices not built: error=%s at %s", type(error).__name__, where(error))
             return ()
-
-    async def _build_notices(
-        self, visitor: Visitor, account: Account, done: list[tuple[TakenCall, ToolOutcome]]
-    ) -> tuple[Notice, ...]:
-        ok = [(call, outcome) for call, outcome in done if not outcome.is_error]
-        tells = [
-            tell
-            for call, outcome in ok
-            for tell in who_to_tell(call.tool, outcome.text, tapper=account.display_name)
-        ]
-        tells.extend(await self._santa_tells(account, [call for call, _ in ok]))
-        if not tells:
-            return ()
-        contacts = await self._accounts.contacts(t.eventer_user_id for t in tells)
-        lines: dict[int, list[str]] = {}
-        people: dict[int, Contact] = {}
-        for tell in tells:
-            contact = contacts.get(tell.eventer_user_id)
-            if contact is None or contact.telegram_user_id == visitor.user_id:
-                continue
-            text = getattr(TEXTS[contact.lang], tell.key).format(**tell.values)
-            mine = lines.setdefault(contact.telegram_user_id, [])
-            # Two equal expenses ARE two expenses; only a draw is the same news twice.
-            if tell.key != "notice_santa" or text not in mine:
-                mine.append(text)
-            people[contact.telegram_user_id] = contact
-        notices = [Notice(user_id, "\n".join(lines[user_id])) for user_id in people]
         # Insert-only into THEIR histories, without their chat locks (see CLAUDE.md), all in
         # one transaction: a draw for 20 guests is one round trip, not 20.
         try:
-            await self._history.add_many(
-                [
-                    NewTurn(
-                        notice.telegram_user_id,
-                        notice.telegram_user_id,
-                        user_turn(
-                            name=people[notice.telegram_user_id].display_name,
-                            today=self._today(),
-                            chat="private",
-                            text="(no message from you: the bot told you this on its own)",
-                        ),
-                        notice.text,
-                    )
-                    for notice in notices
-                ]
-            )
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                await self._history.add_many(
+                    [
+                        NewTurn(
+                            notice.telegram_user_id,
+                            notice.telegram_user_id,
+                            user_turn(
+                                name=people[notice.telegram_user_id].display_name,
+                                today=self._today(),
+                                chat="private",
+                                text="(no message from you: the bot told you this on its own)",
+                            ),
+                            notice.text,
+                        )
+                        for notice in notices
+                    ]
+                )
         except Exception as error:  # the messages still go; Claude just won't know
             log.error("notices not noted: error=%s at %s", type(error).__name__, where(error))
-        return tuple(notices)
+        return notices
 
     async def _santa_tells(self, account: Account, calls: list[TakenCall]) -> list[Tell]:
         """After a draw: the event's guests (the draw's result has only a count). Its own
@@ -567,13 +558,15 @@ class Front:
             log.error("cost not recorded: error=%s at %s", type(error).__name__, where(error))
 
     async def _on_forget_confirmed(self, visitor: Visitor) -> Reply:
+        # First, whatever happens next: once the language row may be gone, it must be
+        # written again (clearing too early costs one extra write at most).
+        self._langs.pop(visitor.user_id, None)
         try:
             with anyio.fail_after(self._timeout):
                 await self._accounts.forget(visitor.user_id)
                 await self._history.forget_person(visitor.user_id)
                 await self._usage.forget(visitor.user_id)
                 await self._actions.forget(visitor.user_id)
-                self._langs.pop(visitor.user_id, None)  # its row is gone: write it again
         except Exception as error:
             return self._failed("forget", visitor, error)
         log.info("forgotten: telegram_user=%s", visitor.user_id)
@@ -801,3 +794,22 @@ ID = re.compile(r"\b(?:evt|usr|itm|exp|pay|inv)_[a-z0-9]+\b")
 def without_ids(text: str) -> str:
     """A server message for a person: its ids (evt_..., usr_...) mean nothing to them."""
     return ID.sub("…", text)
+
+
+def _group(
+    tells: list[Tell], contacts: dict[str, Contact], tapper: int
+) -> tuple[tuple[Notice, ...], dict[int, Contact]]:
+    """Tells -> one Notice per person (a line per tell, in their language). Two equal
+    expenses ARE two expenses; only a draw is the same news twice."""
+    lines: dict[int, list[str]] = {}
+    people: dict[int, Contact] = {}
+    for tell in tells:
+        contact = contacts.get(tell.eventer_user_id)
+        if contact is None or contact.telegram_user_id == tapper:
+            continue
+        text = getattr(TEXTS[contact.lang], tell.key).format(**tell.values)
+        mine = lines.setdefault(contact.telegram_user_id, [])
+        if tell.key != "notice_santa" or text not in mine:
+            mine.append(text)
+        people[contact.telegram_user_id] = contact
+    return tuple(Notice(user_id, "\n".join(lines[user_id])) for user_id in people), people
