@@ -2,7 +2,8 @@
 
 import json
 
-from eventer_agent.notices import Tell, santa_tells, who_to_tell
+from eventer_agent.agent.texts import TEXTS
+from eventer_agent.notices import NOTICE_KEYS, Tell, santa_tells, who_to_tell
 
 PAYMENT = json.dumps(
     {
@@ -33,16 +34,17 @@ EXPENSE = json.dumps(
 
 
 def test_a_payment_tells_both_sides_from_their_side() -> None:
-    # Act + Assert - the tapper is dropped later (front.py), not here
-    assert who_to_tell("record_payment", PAYMENT) == [
+    # Act + Assert - `who` is the tapper (Dana recorded paying George); the tapper
+    # herself is dropped later (front.py), not here
+    assert who_to_tell("record_payment", PAYMENT, tapper="Dana") == [
         Tell("usr_george", "notice_paid_you", {"who": "Dana", "amount": "₪50.00"}),
-        Tell("usr_dana", "notice_you_paid", {"who": "George", "amount": "₪50.00"}),
+        Tell("usr_dana", "notice_you_paid", {"who": "Dana", "amount": "₪50.00"}),
     ]
 
 
 def test_an_expense_tells_everyone_with_a_share_their_share() -> None:
     # Act
-    tells = who_to_tell("add_expense", EXPENSE)
+    tells = who_to_tell("add_expense", EXPENSE, tapper="George")
 
     # Assert - one line, even if the description had a line break
     assert tells == [
@@ -55,17 +57,48 @@ def test_an_expense_tells_everyone_with_a_share_their_share() -> None:
     ]
 
 
-def test_a_changed_expense_says_changed() -> None:
-    assert {t.key for t in who_to_tell("update_expense", EXPENSE)} == {"notice_share_changed"}
+def test_a_changed_expense_names_who_changed_it_not_the_payer() -> None:
+    """The host may edit Dana's expense: "Dana changed it" would be false."""
+    # Act
+    tells = who_to_tell("update_expense", EXPENSE, tapper="Host")
+
+    # Assert
+    assert {(t.key, t.values["who"]) for t in tells} == {("notice_share_changed", "Host")}
+
+
+def test_the_payer_without_a_share_hears_their_expense_changed() -> None:
+    # Arrange - Dana paid; only George shares it
+    expense = json.dumps(
+        {
+            "expense": {
+                "description": "Wine",
+                "amount": "₪90.00",
+                "paid_by_id": "usr_dana",
+                "shares": [{"user_id": "usr_george", "amount": "₪90.00"}],
+            }
+        }
+    )
+
+    # Act
+    tells = who_to_tell("update_expense", expense, tapper="Host")
+
+    # Assert
+    assert [(t.eventer_user_id, t.key) for t in tells] == [
+        ("usr_george", "notice_share_changed"),
+        ("usr_dana", "notice_expense_changed"),
+    ]
 
 
 def test_other_tools_and_odd_results_tell_nobody() -> None:
     # Act + Assert
     assert (
-        who_to_tell("add_item", EXPENSE),
-        who_to_tell("add_expense", "Error: no such event"),
-        who_to_tell("record_payment", "[]"),
-    ) == ([], [], [])
+        who_to_tell("add_item", EXPENSE, tapper="G"),
+        who_to_tell("add_expense", "Error: no such event", tapper="G"),
+        who_to_tell("record_payment", "[]", tapper="G"),
+        # a renamed field tells nobody - it never breaks the tap
+        who_to_tell("record_payment", '{"payment": {"amount": "₪5"}}', tapper="G"),
+        who_to_tell("add_expense", '{"expense": {"shares": [{"uid": "x"}, 3]}}', tapper="G"),
+    ) == ([], [], [], [], [])
 
 
 def test_after_a_draw_every_guest_is_told_and_nothing_about_targets() -> None:
@@ -73,7 +106,9 @@ def test_after_a_draw_every_guest_is_told_and_nothing_about_targets() -> None:
     guests = json.dumps({"guests": [{"user_id": "usr_a"}, {"user_id": "usr_b"}, {"x": 1}]})
 
     # Act + Assert
-    assert santa_tells(guests) == [
-        Tell("usr_a", "notice_santa", {}),
-        Tell("usr_b", "notice_santa", {}),
-    ]
+    assert santa_tells(guests) == [Tell("usr_a", "notice_santa"), Tell("usr_b", "notice_santa")]
+
+
+def test_every_notice_has_a_text_in_every_language() -> None:
+    """The keys are looked up by name: a missing text would only show as a lost notice."""
+    assert [key for key in NOTICE_KEYS for texts in TEXTS.values() if not hasattr(texts, key)] == []

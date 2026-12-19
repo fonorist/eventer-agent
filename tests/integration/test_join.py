@@ -2038,3 +2038,176 @@ async def test_a_refused_action_tells_nobody(
 
     # Assert
     assert reply.notices == ()
+
+
+async def test_several_expenses_in_one_tap_reach_each_person_as_one_message(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review bug: Dana heard only about the steaks, not the cheese."""
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id, dana_id = await _owner_and_dana(desk, gateway)
+    owner_id = (await _guests(gateway, token, event_id))["George"]
+    split = [owner_id, dana_id]
+
+    # Act
+    reply = await _tap(
+        desk,
+        lambda request: message(
+            tool_use(
+                "add_expense", event_id=event_id, amount=20, description="Steaks", split_among=split
+            ),
+            tool_use(
+                "add_expense",
+                event_id=event_id,
+                amount=800,
+                description="Cheese",
+                split_among=split,
+            ),
+        ),
+    )
+
+    # Assert - one message, both lines
+    assert reply.notices == (
+        Notice(
+            DANA,
+            HE.notice_share.format(who="George", what="Steaks", amount="₪20.00", share="₪10.00")
+            + "\n"
+            + HE.notice_share.format(
+                who="George", what="Cheese", amount="₪800.00", share="₪400.00"
+            ),
+        ),
+    )
+
+
+async def test_the_host_changing_dana_s_expense_tells_her_who_changed_it(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Dana paid, only George shares it: she has no share but must hear the change."""
+    # Arrange - Dana's own expense, for George alone
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id, _ = await _owner_and_dana(desk, gateway)
+    owner_id = (await _guests(gateway, token, event_id))["George"]
+    dana = await desk.accounts.account_for(DANA)
+    assert dana is not None
+    async with gateway.connect(dana.token) as mcp:
+        added = await mcp.call(
+            "add_expense",
+            {"event_id": event_id, "amount": 90, "description": "Wine", "split_among": [owner_id]},
+        )
+    expense_id = json.loads(added.text)["expense"]["id"]
+
+    # Act - the host changes it
+    reply = await _tap(desk, calls("update_expense", expense_id=expense_id, amount=100))
+
+    # Assert
+    assert reply.notices == (
+        Notice(DANA, HE.notice_expense_changed.format(who="George", what="Wine", amount="₪100.00")),
+    )
+
+
+async def test_a_failing_santa_lookup_keeps_the_other_notices(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange - one tap: the draw and a payment to Dana; the guest lookup's connection fails
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id, dana_id = await _owner_and_dana(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        await mcp.call("santa_setup", {"event_id": event_id})
+    real_connect, opened = desk.front._gateway.connect, []  # pyright: ignore[reportPrivateUsage]
+
+    @asynccontextmanager
+    async def second_fails(token_: str) -> AsyncIterator[Any]:
+        opened.append(token_)
+        if len(opened) == 2:  # the lookup's own connection
+            raise httpx2.ConnectError("down")
+        async with real_connect(token_) as mcp:
+            yield mcp
+
+    # Act
+    desk.claude.steps = [
+        *desk.claude.steps,
+        lambda request: message(
+            tool_use("santa_draw", event_id=event_id),
+            tool_use("record_payment", event_id=event_id, amount=50, to_user=dana_id),
+        ),
+        says("Tap Confirm."),
+    ]
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "draw and pay Dana")
+    assert proposed.confirm_action is not None
+    monkeypatch.setattr(desk.front._gateway, "connect", second_fails)  # pyright: ignore[reportPrivateUsage]
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert - the payment notice still goes; only the Santa one is lost
+    assert reply.notices == (
+        Notice(DANA, HE.notice_paid_you.format(who="George", amount="₪50.00")),
+    )
+
+
+async def test_the_language_is_written_only_when_it_changes(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("1"), says("2"), says("3")]))
+    await _sign_up(desk, OWNER, "George")
+    real_set, written = desk.accounts.set_lang, []
+
+    async def counting(user_id: int, lang: Any) -> None:
+        written.append(lang)
+        await real_set(user_id, lang)
+
+    monkeypatch.setattr(desk.accounts, "set_lang", counting)
+
+    # Act - English, English, Russian
+    for lang in ("en", "en", "ru"):
+        await desk.front.on_text(_visitor(OWNER, "George", lang=lang), "hi")
+
+    # Assert - the first message saves it, the same again doesn't, a change does
+    assert written == ["en", "ru"]
+
+
+async def test_a_batch_break_off_still_tells_about_the_calls_that_ran(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange - two payments to Dana; the second call breaks off
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id, dana_id = await _owner_and_dana(desk, gateway)
+    desk.claude.steps = [
+        *desk.claude.steps,
+        lambda request: message(
+            tool_use("record_payment", event_id=event_id, amount=10, to_user=dana_id),
+            tool_use("record_payment", event_id=event_id, amount=20, to_user=dana_id),
+        ),
+        says("Tap Confirm."),
+    ]
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "paid Dana 10 and 20")
+    assert proposed.confirm_action is not None
+    real_connect = desk.front._gateway.connect  # pyright: ignore[reportPrivateUsage]
+
+    @asynccontextmanager
+    async def second_breaks(token: str) -> AsyncIterator[Any]:
+        async with real_connect(token) as mcp:
+            real_call, made = mcp.call, []
+
+            async def call(name: str, arguments: dict[str, object]) -> Any:
+                made.append(name)
+                if len(made) == 2:
+                    raise httpx2.ReadTimeout("no answer")
+                return await real_call(name, arguments)
+
+            mcp.call = call  # type: ignore[method-assign]
+            yield mcp
+
+    monkeypatch.setattr(desk.front._gateway, "connect", second_breaks)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert - Dana hears about the ₪10 that happened, not the ₪20 that may not have
+    assert reply.notices == (
+        Notice(DANA, HE.notice_paid_you.format(who="George", amount="₪10.00")),
+    )

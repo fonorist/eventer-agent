@@ -89,6 +89,7 @@ class Texts:
     notice_you_paid: str  # {who} {amount}
     notice_share: str  # {who} {what} {amount} {share}
     notice_share_changed: str  # {who} {what} {amount} {share}
+    notice_expense_changed: str  # {who} {what} {amount}: the payer, without a share
     notice_santa: str
     forgotten: str
     busy: str  # a third message while one is answered and one waits (bot/updates.py)
@@ -195,6 +196,7 @@ EN = Texts(
     notice_share_changed=(
         '🧾 {who} changed the expense "{what}" ({amount}). Your share now: {share}.'
     ),
+    notice_expense_changed='🧾 {who} changed your expense "{what}" ({amount}).',
     notice_santa=(
         '🎅 The Secret Santa draw is done! If you take part, ask me "who is my Santa target?"'
     ),
@@ -292,6 +294,7 @@ HE = Texts(
     notice_you_paid="💸 {who} רשם/ה ששילמת לו/לה {amount}. אם זה לא נכון, ספרו לי.",
     notice_share='🧾 {who} הוסיף/ה הוצאה: "{what}", {amount}. החלק שלך: {share}.',
     notice_share_changed='🧾 {who} שינה/תה את ההוצאה "{what}" ({amount}). החלק שלך עכשיו: {share}.',
+    notice_expense_changed='🧾 {who} שינה/תה את ההוצאה שלך "{what}" ({amount}).',
     notice_santa='🎅 ההגרלה של הסנטה הסודי בוצעה! אם אתם משתתפים, שאלו אותי "מי היעד שלי בסנטה?"',
     forgotten="בוצע - מחקתי את ההודעות שלך ואת החשבון שלך כאן.",
     busy="רגע אחד - אני עוד עונה על ההודעות הקודמות שלך. שלחו את זה שוב כשאסיים.",
@@ -405,6 +408,7 @@ RU = Texts(
     notice_share_changed=(
         "🧾 {who} изменил(а) расход «{what}» ({amount}). Твоя доля теперь: {share}."
     ),
+    notice_expense_changed="🧾 {who} изменил(а) твой расход «{what}» ({amount}).",
     notice_santa=(
         "🎅 Жеребьёвка Тайного Санты прошла! Если ты участвуешь, спроси меня «кто мой подопечный?»"
     ),
@@ -507,3 +511,8 @@ def readable(tool_names: list[str], lang: Lang) -> str:
         counts[name] = counts.get(name, 0) + 1
     parts = [tool_words(name, lang) + (f" (×{n})" if n > 1 else "") for name, n in counts.items()]
     return ", ".join(parts)
+
+
+def known_lang(stored: str) -> Lang:
+    """A language read back from the database; anything unknown is English."""
+    return stored if stored in TEXTS else "en"  # type: ignore[return-value]

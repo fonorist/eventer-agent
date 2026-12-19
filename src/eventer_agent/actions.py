@@ -14,13 +14,13 @@ most once.
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from sqlalchemy import Engine, delete, func, update
 from sqlmodel import Session, col, select
 
 from eventer_agent.agent.loop import Proposal
-from eventer_agent.agent.texts import TEXTS, Lang, tool_words
+from eventer_agent.agent.texts import Lang, known_lang, tool_words
 from eventer_agent.db import PendingAction, run_in_session, utcnow
 
 ACTION_BUTTON_SECONDS = 15 * 60
@@ -44,10 +44,6 @@ class TakenAction:
     @property
     def tools(self) -> list[str]:
         return [call.tool for call in self.calls]
-
-
-def _lang(stored: str) -> Lang:
-    return cast(Lang, stored) if stored in TEXTS else "en"
 
 
 def _calls_of(tool: str, stored: Any, lang: Lang = "en") -> tuple[TakenCall, ...]:
@@ -130,7 +126,7 @@ class DbActions:
             row = session.exec(
                 select(PendingAction).where(col(PendingAction.id) == action_id)
             ).one()
-            lang = _lang(row.lang)
+            lang = known_lang(row.lang)
             return TakenAction(action_id, _calls_of(row.tool, row.arguments, lang), lang)
 
         return await run_in_session(self._engine, work)
@@ -167,7 +163,7 @@ class DbActions:
             ).first()
             if row is None:
                 return []
-            return [c.line for c in _calls_of(row.tool, row.arguments, _lang(row.lang))]
+            return [c.line for c in _calls_of(row.tool, row.arguments, known_lang(row.lang))]
 
         return await run_in_session(self._engine, work)
 

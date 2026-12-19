@@ -28,7 +28,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from typing import Literal
@@ -36,10 +36,15 @@ from weakref import WeakValueDictionary
 
 import anyio
 
-from eventer_agent.accounts import DbAccounts, PendingSignup
+from eventer_agent.accounts import Contact, DbAccounts, PendingSignup
 from eventer_agent.actions import DbActions, Outcome, TakenCall
 from eventer_agent.agent.confirm_text import call_line, confirm_line
-from eventer_agent.agent.conversation import ANSWER_TIMEOUT_SECONDS, Conversation, Incoming
+from eventer_agent.agent.conversation import (
+    ANSWER_TIMEOUT_SECONDS,
+    Account,
+    Conversation,
+    Incoming,
+)
 from eventer_agent.agent.errors import failure_message, where
 from eventer_agent.agent.history import History
 from eventer_agent.agent.loop import Progress, Proposal
@@ -139,6 +144,8 @@ class Front:
         self._now = now
         # A lock lives while someone holds or waits for it; idle chats cost nothing.
         self._chat_locks: WeakValueDictionary[int, anyio.Lock] = WeakValueDictionary()
+        # The language last saved per person (in this process): saves a write per message.
+        self._langs: dict[int, Lang] = {}
 
     # --- entry points (bot/handlers.py) ---------------------------------------------------
     # Never two at once for the same chat: the sign-up steps read, change and write their row
@@ -273,45 +280,88 @@ class Front:
         return await self._offer(visitor, text, progress.proposal, account.display_name)
 
     async def _remember_lang(self, visitor: Visitor) -> None:
-        """For the bot's own messages to this person later (notices). Best effort."""
+        """For the bot's own messages to this person later (notices). Best effort, and only
+        when it changed since this process last wrote it (not a write per message)."""
+        if self._langs.get(visitor.user_id) == visitor.lang:
+            return
         try:
             with anyio.fail_after(BOOKKEEPING_SECONDS):
                 await self._accounts.set_lang(visitor.user_id, visitor.lang)
+            self._langs[visitor.user_id] = visitor.lang
         except Exception as error:
             log.error("language not saved: error=%s at %s", type(error).__name__, where(error))
 
-    async def _notices(self, visitor: Visitor, tells: list[Tell]) -> tuple[Notice, ...]:
-        """Tells -> messages for the people with an account here, never the tapper, one per
-        person and kind, each in their own language - and into their own history, so
-        Claude can explain it if they ask. Best effort: the action is done either way."""
+    async def _notices(
+        self, visitor: Visitor, account: Account, done: list[tuple[TakenCall, ToolOutcome]]
+    ) -> tuple[Notice, ...]:
+        """Messages for the other people the successful calls involve (notices.py): ONE per
+        person, one line per thing ("steaks" AND "cheese" - never only the first), in their
+        own language, and into their own history so Claude can explain it. Never the
+        tapper; only people with an account here. Best effort, with its own short limit:
+        the action is done either way, and "Done" mustn't wait on this for long."""
+        ok = [(call, outcome) for call, outcome in done if not outcome.is_error]
+        tells = [
+            tell
+            for call, outcome in ok
+            for tell in who_to_tell(call.tool, outcome.text, tapper=account.display_name)
+        ]
+        tells.extend(await self._santa_tells(account, [call for call, _ in ok]))
         if not tells:
             return ()
         notices: list[Notice] = []
         try:
             with anyio.fail_after(BOOKKEEPING_SECONDS):
                 contacts = await self._accounts.contacts(t.eventer_user_id for t in tells)
-                seen: set[tuple[int, str]] = set()
+                lines: dict[int, list[str]] = {}
+                people: dict[int, Contact] = {}
                 for tell in tells:
                     contact = contacts.get(tell.eventer_user_id)
                     if contact is None or contact.telegram_user_id == visitor.user_id:
                         continue
-                    if (contact.telegram_user_id, tell.key) in seen:
-                        continue
-                    seen.add((contact.telegram_user_id, tell.key))
                     text = getattr(TEXTS[contact.lang], tell.key).format(**tell.values)
-                    notices.append(Notice(contact.telegram_user_id, text))
+                    mine = lines.setdefault(contact.telegram_user_id, [])
+                    if text not in mine:  # the same draw twice in one batch: one line
+                        mine.append(text)
+                    people[contact.telegram_user_id] = contact
+                for user_id, contact in people.items():
+                    text = "\n".join(lines[user_id])
+                    notices.append(Notice(user_id, text))
+                    # Insert-only into THEIR history, without their chat lock (see CLAUDE.md).
                     turn = user_turn(
                         name=contact.display_name,
                         today=self._today(),
                         chat="private",
                         text="(no message from you: the bot told you this on its own)",
                     )
-                    await self._history.add(
-                        contact.telegram_user_id, contact.telegram_user_id, turn, text
-                    )
+                    await self._history.add(user_id, user_id, turn, text)
         except Exception as error:
             log.error("notices not built: error=%s at %s", type(error).__name__, where(error))
         return tuple(notices)
+
+    async def _santa_tells(self, account: Account, calls: list[TakenCall]) -> list[Tell]:
+        """After a draw: the event's guests (the draw's result has only a count). Its own
+        connection and limit: a slow or failing lookup costs only the Santa notices."""
+        events = list(
+            dict.fromkeys(
+                event_id
+                for call in calls
+                if call.tool == "santa_draw"
+                and isinstance(event_id := call.arguments.get("event_id"), str)
+            )
+        )
+        if not events:
+            return []
+        tells: list[Tell] = []
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                async with self._gateway.connect(account.token) as mcp:
+                    for event_id in events:
+                        guests = await mcp.call(GUESTS_LOOKUP, {"event_id": event_id})
+                        if not guests.is_error:
+                            tells.extend(santa_tells(guests.text))
+        except Exception as error:
+            log.error("santa guests not read: error=%s at %s", type(error).__name__, where(error))
+        return tells
 
     async def _waiting(self, visitor: Visitor) -> tuple[str, ...]:
         """The live button's lines, for Claude's note. Best effort: without them Claude only
@@ -420,13 +470,11 @@ class Front:
             await self._note(visitor, name, note, texts.action_cancelled)
             return Reply(texts.action_cancelled)
         done: list[tuple[TakenCall, ToolOutcome]] = []
-        tells: list[Tell] = []
         try:
             with anyio.fail_after(self._timeout):
                 async with self._gateway.connect(account.token) as mcp:
                     for call in action.calls:  # in order: as the person saw them
                         done.append((call, await mcp.call(call.tool, call.arguments)))
-                    tells = await _tells(done, mcp.call)
         except Exception as error:
             if len(done) < len(action.calls):  # else every result is known: a normal finish
                 broken = action.calls[len(done)]  # sent (or about to be): may have happened
@@ -447,7 +495,8 @@ class Front:
                 await self._finish(action.id, "unknown")
                 note = _tap_note(done, f"{broken.tool} broke off - it MAY have happened")
                 await self._note(visitor, name, note, text)
-                return Reply(text)
+                # The calls before the break did happen: their people are told.
+                return Reply(text, notices=await self._notices(visitor, account, done))
             log.error(
                 "confirmed action closed badly (all calls answered): error=%s at %s",
                 type(error).__name__,
@@ -466,7 +515,7 @@ class Front:
         result: Outcome = "refused" if all(refused) else "partial" if any(refused) else "done"
         await self._finish(action.id, result)
         await self._note(visitor, name, _tap_note(done), text)
-        return Reply(text, notices=await self._notices(visitor, tells))
+        return Reply(text, notices=await self._notices(visitor, account, done))
 
     async def _note(self, visitor: Visitor, name: str, note: str, bot_text: str) -> None:
         """A tap's outcome in the history, as a turn: Claude reads it next time. Best
@@ -731,22 +780,3 @@ ID = re.compile(r"\b(?:evt|usr|itm|exp|pay|inv)_[a-z0-9]+\b")
 def without_ids(text: str) -> str:
     """A server message for a person: its ids (evt_..., usr_...) mean nothing to them."""
     return ID.sub("…", text)
-
-
-async def _tells(
-    done: list[tuple[TakenCall, ToolOutcome]],
-    call: Callable[[str, dict[str, object]], Awaitable[ToolOutcome]],
-) -> list[Tell]:
-    """Who the successful calls involve (notices.py). After a draw, the guests are read in
-    the same connection; a lookup that fails only tells nobody about the draw."""
-    tells: list[Tell] = []
-    for taken, outcome in done:
-        if outcome.is_error:
-            continue
-        tells.extend(who_to_tell(taken.tool, outcome.text))
-        event_id = taken.arguments.get("event_id")
-        if taken.tool == "santa_draw" and isinstance(event_id, str):
-            guests = await call(GUESTS_LOOKUP, {"event_id": event_id})
-            if not guests.is_error:
-                tells.extend(santa_tells(guests.text))
-    return tells

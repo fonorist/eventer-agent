@@ -85,6 +85,10 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   the person's id. Group chats (B3) need a per-person lock as well. Waiting Confirm actions are
   already per PERSON within a chat (`actions.py`: chat + user): keep it so in groups - A's waiting
   payment must never reach B's note or be replaced by B's proposal.
+  One exception to "take the chat's lock": a notice (`notices.py`) is INSERTED into the
+  recipient's history without their lock - taking it inside the tapper's would break "never inside
+  another", and Turn rows are independent (at worst the notice sorts before a question that was
+  being answered).
 - Inline "Yes" buttons carry a number (the name proposal, or when /forget was asked): an old
   button must never confirm something newer, and a /forget button expires. The handler only
   accepts the patterns in `handlers.TAPS`.

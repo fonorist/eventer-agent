@@ -12,7 +12,7 @@ from sqlalchemy import Engine
 from sqlmodel import Session, col, delete, select
 
 from eventer_agent.agent.conversation import Account
-from eventer_agent.agent.texts import TEXTS, Lang
+from eventer_agent.agent.texts import Lang, known_lang
 from eventer_agent.crypto import TokenBox
 from eventer_agent.db import Person, PersonLang, Signup, run_in_session, utcnow
 
@@ -89,7 +89,7 @@ class DbAccounts:
                 person.eventer_user_id: Contact(
                     person.telegram_user_id,
                     person.display_name,
-                    _lang(langs.get(person.telegram_user_id, "en")),
+                    known_lang(langs.get(person.telegram_user_id, "en")),
                 )
                 for person in people
             }
@@ -198,7 +198,3 @@ class DbAccounts:
             session.exec(delete(PersonLang).where(col(PersonLang.telegram_user_id) == user_id))
 
         await run_in_session(self._engine, remove)
-
-
-def _lang(stored: str) -> Lang:
-    return stored if stored in TEXTS else "en"  # type: ignore[return-value]
