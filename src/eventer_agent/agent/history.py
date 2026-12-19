@@ -12,11 +12,21 @@ the bot uses the database version (eventer_agent/history_store.py), same format.
 """
 
 from collections import deque
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 from anthropic.types import MessageParam
 
 MAX_TURNS = 10  # one turn = the person's message + the bot's answer
+
+
+@dataclass(frozen=True)
+class NewTurn:
+    chat_id: int
+    user_id: int
+    user_turn: MessageParam
+    bot_text: str
 
 
 class History(Protocol):
@@ -27,6 +37,10 @@ class History(Protocol):
     async def add(
         self, chat_id: int, user_id: int, user_turn: MessageParam, bot_text: str
     ) -> None: ...
+
+    async def add_many(self, turns: Sequence[NewTurn]) -> None:
+        """Several turns (in different chats) at once - one transaction in the database."""
+        ...
 
     async def forget_chat(self, chat_id: int) -> None:
         """/reset: start this chat over."""
@@ -52,6 +66,10 @@ class ChatHistory:
     async def add(self, chat_id: int, user_id: int, user_turn: MessageParam, bot_text: str) -> None:
         turns = self._chats.setdefault(chat_id, deque(maxlen=self._max_turns))
         turns.append((user_id, user_turn, bot_text))
+
+    async def add_many(self, turns: Sequence[NewTurn]) -> None:
+        for turn in turns:
+            await self.add(turn.chat_id, turn.user_id, turn.user_turn, turn.bot_text)
 
     async def forget_chat(self, chat_id: int) -> None:
         self._chats.pop(chat_id, None)

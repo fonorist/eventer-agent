@@ -2211,3 +2211,101 @@ async def test_a_batch_break_off_still_tells_about_the_calls_that_ran(
     assert reply.notices == (
         Notice(DANA, HE.notice_paid_you.format(who="George", amount="₪10.00")),
     )
+
+
+async def test_a_notice_failure_never_turns_done_into_a_failure(
+    agent_db: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The payment ran: "something went wrong" now = they ask again = paid twice."""
+    # Arrange - working out who to tell blows up
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id, dana_id = await _owner_and_dana(desk, gateway)
+
+    def broken(*args: Any, **kwargs: Any) -> list[Any]:
+        raise TypeError("odd result")
+
+    monkeypatch.setattr(front_module, "who_to_tell", broken)
+
+    # Act
+    with caplog.at_level(logging.ERROR):
+        reply = await _tap(
+            desk, calls("record_payment", event_id=event_id, amount=50, to_user=dana_id)
+        )
+
+    # Assert
+    assert (reply, "notices not built: error=TypeError" in caplog.text) == (
+        Reply(EN.action_done),
+        True,
+    )
+
+
+async def test_two_equal_expenses_are_two_lines(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Two runs to the shop for beer at ₪20: two shares, not one."""
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id, dana_id = await _owner_and_dana(desk, gateway)
+    split = [(await _guests(gateway, token, event_id))["George"], dana_id]
+    beer = {"event_id": event_id, "amount": 20, "description": "Beer", "split_among": split}
+
+    # Act
+    reply = await _tap(
+        desk,
+        lambda request: message(tool_use("add_expense", **beer), tool_use("add_expense", **beer)),
+    )
+
+    # Assert
+    line = HE.notice_share.format(who="George", what="Beer", amount="₪20.00", share="₪10.00")
+    assert reply.notices == (Notice(DANA, f"{line}\n{line}"),)
+
+
+async def test_after_forget_and_joining_again_notices_are_in_her_language_again(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - Dana writes in Russian, forgets, and joins again (Russian Telegram)
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id = await _owner_with_event(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        code = json.loads((await mcp.call("create_invite", {"event_id": event_id})).text)["code"]
+    await _sign_up(desk, DANA, "Dana", code)
+    desk.claude.steps = [*desk.claude.steps, says("Привет!")]
+    await desk.front.on_text(_visitor(DANA, lang="ru"), "привет")
+    asked = desk.front.on_forget(_visitor(DANA, lang="ru"))
+    await desk.front.on_forget_confirmed(_visitor(DANA, lang="ru"), asked.confirm_forget or 0)
+    await desk.front.on_start(_visitor(DANA, lang="ru"), code)
+    await desk.front.on_text(_visitor(DANA, lang="ru"), "Dana")
+    dana_id = (await _guests(gateway, token, event_id))["Dana"]
+
+    # Act - the owner pays her
+    reply = await _tap(desk, calls("record_payment", event_id=event_id, amount=50, to_user=dana_id))
+
+    # Assert
+    assert reply.notices == (
+        Notice(DANA, RU.notice_paid_you.format(who="George", amount="₪50.00")),
+    )
+
+
+async def test_a_failing_history_write_still_sends_the_notices(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id, dana_id = await _owner_and_dana(desk, gateway)
+
+    async def broken(turns: Any) -> None:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(desk.history, "add_many", broken)
+
+    # Act
+    reply = await _tap(desk, calls("record_payment", event_id=event_id, amount=50, to_user=dana_id))
+
+    # Assert
+    assert reply.notices == (
+        Notice(DANA, HE.notice_paid_you.format(who="George", amount="₪50.00")),
+    )

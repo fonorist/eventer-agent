@@ -112,3 +112,31 @@ def test_after_a_draw_every_guest_is_told_and_nothing_about_targets() -> None:
 def test_every_notice_has_a_text_in_every_language() -> None:
     """The keys are looked up by name: a missing text would only show as a lost notice."""
     assert [key for key in NOTICE_KEYS for texts in TEXTS.values() if not hasattr(texts, key)] == []
+
+
+def test_null_fields_tell_nobody_or_stay_empty_never_raise() -> None:
+    """An odd result must never break the tap (front.py runs this after the calls)."""
+    # Act
+    no_shares = who_to_tell("add_expense", '{"expense": {"shares": null}}', tapper="G")
+    a_number = who_to_tell("add_expense", '{"expense": {"shares": 3}}', tapper="G")
+    no_amount = who_to_tell(
+        "add_expense",
+        '{"expense": {"amount": null, "shares": [{"user_id": "usr_a", "amount": null}]}}',
+        tapper="G",
+    )
+    no_guests = santa_tells('{"guests": null}')
+
+    # Assert - "None" never shows up in a message
+    assert (
+        no_shares,
+        a_number,
+        no_guests,
+        no_amount[0].values["amount"],
+        no_amount[0].values["share"],
+    ) == (
+        [],
+        [],
+        [],
+        "",
+        "",
+    )

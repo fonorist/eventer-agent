@@ -21,7 +21,7 @@ when it changes (as names.py).
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 NoticeKey = Literal[
     "notice_paid_you",
@@ -31,14 +31,7 @@ NoticeKey = Literal[
     "notice_expense_changed",
     "notice_santa",
 ]
-NOTICE_KEYS: tuple[NoticeKey, ...] = (
-    "notice_paid_you",
-    "notice_you_paid",
-    "notice_share",
-    "notice_share_changed",
-    "notice_expense_changed",
-    "notice_santa",
-)
+NOTICE_KEYS: tuple[NoticeKey, ...] = get_args(NoticeKey)
 GUESTS_LOOKUP = "list_guests"  # after santa_draw
 MAX_FIELD = 60
 
@@ -61,7 +54,7 @@ class Notice:
 
 
 def _short(value: object) -> str:
-    text = " ".join(str(value).split())
+    text = "" if value is None else " ".join(str(value).split())
     return text[:MAX_FIELD] + "…" if len(text) > MAX_FIELD else text
 
 
@@ -84,7 +77,7 @@ def who_to_tell(tool: str, result_text: str, *, tapper: str) -> list[Tell]:
     who = _short(tapper)
     payment = result.get("payment")
     if tool == "record_payment" and isinstance(payment, dict):
-        amount = _short(payment.get("amount", ""))
+        amount = _short(payment.get("amount"))
         tells = []
         if receiver := _id(payment.get("to_user_id")):
             tells.append(Tell(receiver, "notice_paid_you", {"who": who, "amount": amount}))
@@ -95,13 +88,14 @@ def who_to_tell(tool: str, result_text: str, *, tapper: str) -> list[Tell]:
     if tool in ("add_expense", "update_expense") and isinstance(expense, dict):
         values = {
             "who": who,
-            "what": _short(expense.get("description", "")),
-            "amount": _short(expense.get("amount", "")),
+            "what": _short(expense.get("description")),
+            "amount": _short(expense.get("amount")),
         }
         key: NoticeKey = "notice_share" if tool == "add_expense" else "notice_share_changed"
+        shares = expense.get("shares")
         tells = [
-            Tell(user, key, {**values, "share": _short(share.get("amount", ""))})
-            for share in expense.get("shares", [])
+            Tell(user, key, {**values, "share": _short(share.get("amount"))})
+            for share in (shares if isinstance(shares, list) else [])
             if isinstance(share, dict) and (user := _id(share.get("user_id")))
         ]
         payer = _id(expense.get("paid_by_id"))
@@ -113,7 +107,9 @@ def who_to_tell(tool: str, result_text: str, *, tapper: str) -> list[Tell]:
 
 def santa_tells(guests_text: str) -> list[Tell]:
     """Everyone in the event, after a draw (the draw's result has only a count)."""
-    guests = _json(guests_text).get("guests", [])
+    guests = _json(guests_text).get("guests")
+    if not isinstance(guests, list):
+        return []
     return [
         Tell(user, "notice_santa")
         for guest in guests
