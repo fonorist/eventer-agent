@@ -31,7 +31,7 @@ from eventer_agent.actions import DbActions
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.loop import Agent
 from eventer_agent.agent.prompts import user_turn
-from eventer_agent.agent.texts import EN, HE, RU, Lang, readable
+from eventer_agent.agent.texts import EN, HE, RU, Lang
 from eventer_agent.crypto import TokenBox
 from eventer_agent.db import AnswerCost, PendingAction, Person, make_engine
 from eventer_agent.front import (
@@ -49,7 +49,7 @@ from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
 from eventer_agent.history_store import DbHistory
 from eventer_agent.usage import DbUsage
-from tests.fakes import NewUser, ScriptedClaude, calls, fails, message, says
+from tests.fakes import NewUser, ScriptedClaude, calls, fails, message, says, tool_use
 from tests.fakes import text as text_block
 
 pytestmark = pytest.mark.anyio
@@ -1318,7 +1318,7 @@ async def test_a_money_action_waits_for_confirm_and_runs_once(
         assert len(await _expenses(gateway, token, event_id)) == 1
     history = await desk.history.messages(OWNER)
     with check:
-        assert "(tapped Confirm: add_expense. Result:" in json.dumps(history[-2]["content"])
+        assert "(tapped Confirm. Results: add_expense -> " in json.dumps(history[-2]["content"])
 
 
 async def test_cancel_runs_nothing_and_the_button_is_used_up(
@@ -1447,7 +1447,7 @@ async def test_a_confirmed_action_that_breaks_off_says_it_may_have_happened(
     )
 
     # Assert
-    assert reply == Reply(EN.maybe_done.format(doing=readable(["add_expense"], "en")))
+    assert reply == Reply(EN.action_maybe_line.format(line='Add an expense: amount 120 · "Wine"'))
 
 
 async def test_forget_deletes_waiting_actions(
@@ -1487,7 +1487,10 @@ async def test_a_proposal_that_cant_be_stored_says_ask_again(
     reply = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
 
     # Assert - Claude's words, no button, and why
-    assert reply == Reply(f"I'll add ₪120 for wine, paid by you. Tap Confirm.\n\n{EN.action_lost}")
+    assert reply == Reply(
+        "I'll add ₪120 for wine, paid by you. Tap Confirm."
+        f'\n\n➡️ Add an expense: amount 120 · "Wine"\n\n{EN.action_lost}'
+    )
 
 
 async def test_a_tap_without_an_account_or_with_a_broken_database(
@@ -1659,3 +1662,269 @@ async def test_the_line_under_a_remove_button_names_the_guest(
 
     # Assert
     assert reply.text.endswith("\n\n➡️ Remove a guest: Dana") and reply.confirm_action is not None
+
+
+async def test_several_expenses_under_one_button_run_in_order(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """The soft-launch bug: "steaks for 20 and cheese for 800" recorded only the first."""
+    # Arrange - two expenses, plus one on an event that doesn't exist (refused at the tap)
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id = await _owner_with_event(desk, gateway)
+    desk.claude.steps = [
+        *desk.claude.steps,
+        lambda request: message(
+            tool_use("add_expense", event_id=event_id, amount=20, description="Steaks"),
+            tool_use("add_expense", event_id=event_id, amount=800, description="Cheese"),
+            tool_use("add_expense", event_id="evt_nope00", amount=5, description="Bread"),
+        ),
+        says("Add all three? Tap Confirm."),
+    ]
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "steaks 20, cheese 800, bread 5")
+    assert proposed.confirm_action is not None
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert - one line each under the button; ✅ / ❌ each after; both real ones saved
+    with check:
+        assert proposed.text.endswith(
+            '➡️ Add an expense: amount 20 · "Steaks"\n'
+            '➡️ Add an expense: amount 800 · "Cheese"\n'
+            '➡️ Add an expense: amount 5 · "Bread"'
+        )
+    lines = reply.text.split("\n")
+    with check:
+        assert lines[:2] == [
+            '✅ Add an expense: amount 20 · "Steaks"',
+            '✅ Add an expense: amount 800 · "Cheese"',
+        ]
+    with check:
+        assert lines[2].startswith('❌ Add an expense: amount 5 · "Bread": ')
+    with check:
+        assert "evt_nope00" not in reply.text  # ids mean nothing to a person
+    with check:
+        assert sorted(e["amount"] for e in await _expenses(gateway, token, event_id)) == [
+            "₪20.00",
+            "₪800.00",
+        ]
+    with check:
+        assert _states(agent_db) == [("confirmed", "partial", True)]
+
+
+async def test_a_batch_that_breaks_off_says_what_did_and_didnt_happen(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange - three expenses; the second call breaks off
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    desk.claude.steps = [
+        *desk.claude.steps,
+        lambda request: message(
+            *(
+                tool_use("add_expense", event_id=event_id, amount=n, description="Snacks")
+                for n in (1, 2, 3)
+            )
+        ),
+        says("Add all three? Tap Confirm."),
+    ]
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "three expenses")
+    assert proposed.confirm_action is not None
+    real_connect = desk.front._gateway.connect  # pyright: ignore[reportPrivateUsage]
+
+    @asynccontextmanager
+    async def second_breaks(token: str) -> AsyncIterator[Any]:
+        async with real_connect(token) as mcp:
+            real_call, calls_made = mcp.call, []
+
+            async def call(name: str, arguments: dict[str, object]) -> Any:
+                calls_made.append(name)
+                if len(calls_made) == 2:
+                    raise httpx2.ReadTimeout("no answer")
+                return await real_call(name, arguments)
+
+            mcp.call = call  # type: ignore[method-assign]
+            yield mcp
+
+    monkeypatch.setattr(desk.front._gateway, "connect", second_breaks)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert - the first done, the second MAY have happened, the third wasn't run
+    assert reply.text.split("\n") == [
+        '✅ Add an expense: amount 1 · "Snacks"',
+        EN.action_maybe_line.format(line='Add an expense: amount 2 · "Snacks"'),
+        EN.action_not_run_line.format(line='Add an expense: amount 3 · "Snacks"'),
+    ]
+
+
+async def test_a_bad_close_after_every_call_answered_is_a_normal_finish(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every result is known: no "may have happened" next to a ✅ (review #1). The calls
+    go through the REAL client; only closing the connection fails."""
+    # Arrange
+    desk = _expense_desk(agent_db, admin, gateway)
+    token, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id)
+    proposed = await desk.front.on_text(_visitor(OWNER, "George"), "I paid 120 for wine")
+    assert proposed.confirm_action is not None
+    real_connect = desk.front._gateway.connect  # pyright: ignore[reportPrivateUsage]
+
+    @asynccontextmanager
+    async def closes_badly(token_: str) -> AsyncIterator[Any]:
+        async with real_connect(token_) as mcp:
+            yield mcp
+        raise httpx2.ReadTimeout("closing failed")
+
+    monkeypatch.setattr(desk.front._gateway, "connect", closes_badly)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert
+    monkeypatch.undo()  # the check below connects too
+    with check:
+        assert reply == Reply(EN.action_done)
+    with check:
+        assert (_states(agent_db), len(await _expenses(gateway, token, event_id))) == (
+            [("confirmed", "done", True)],
+            1,
+        )
+
+
+async def test_claude_hears_what_waits_and_the_person_hears_a_button_was_replaced(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """ "Also wine 50" before tapping must not silently drop the waiting one (review #2);
+    and the bot's lines are in the history, so Claude knows what it proposed (#3)."""
+    # Arrange - 20 proposed, not tapped
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id, 20)
+    await desk.front.on_text(_visitor(OWNER, "George"), "wine 20")
+
+    # Act - more, before the tap
+    _proposes(desk, event_id, 50)
+    second = await desk.front.on_text(_visitor(OWNER, "George"), "also wine 50")
+
+    # Assert
+    note = _note_of(desk.claude.requests, "also wine 50")
+    with check:
+        assert 'waiting for Confirm: "Add an expense: amount 20 · \\"Wine\\""' in note
+    with check:
+        assert second.text.endswith(EN.action_replaced)
+    history = await desk.history.messages(OWNER)
+    with check:
+        assert '➡️ Add an expense: amount 20 · \\"Wine\\"' in json.dumps(
+            history[-3]["content"], ensure_ascii=False
+        )
+
+
+async def test_the_reply_after_a_tap_is_in_the_proposals_language(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """A tap has no text: the Telegram app language (English here) mustn't mix with the
+    Russian lines (review #4)."""
+    # Arrange - proposed in Russian
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id)
+    proposed = await desk.front.on_text(_visitor(OWNER, "George", lang="ru"), "вино 120")
+    assert proposed.confirm_action is not None
+
+    # Act - the tap, from an English Telegram app
+    reply = await desk.front.on_action(
+        _visitor(OWNER, "George", lang="en"), proposed.confirm_action, confirm=True
+    )
+
+    # Assert
+    assert reply == Reply(RU.action_done)
+
+
+def _note_of(requests: list[dict[str, Any]], text: str) -> str:
+    """The <context> note of the message `text`, as Claude got it (its first request)."""
+    for request in requests:
+        turn = request["messages"][-1]["content"]
+        if isinstance(turn, list) and turn[-1].get("text") == text:
+            return turn[0]["text"]
+    raise AssertionError(f"no request answered {text!r}")
+
+
+async def test_an_expired_button_isnt_reported_as_replaced(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange - a proposal whose 15 minutes are over
+    desk = _expense_desk(agent_db, admin, gateway)
+    _, event_id = await _owner_with_event(desk, gateway)
+    _proposes(desk, event_id, 20)
+    await desk.front.on_text(_visitor(OWNER, "George"), "wine 20")
+    monkeypatch.setattr(actions_module, "ACTION_BUTTON_SECONDS", 0)
+
+    # Act
+    _proposes(desk, event_id, 50)
+    second = await desk.front.on_text(_visitor(OWNER, "George"), "wine 50")
+
+    # Assert - no "earlier button" line, and nothing listed as waiting
+    with check:
+        assert not second.text.endswith(EN.action_replaced)
+    with check:
+        assert "waiting for Confirm" not in _note_of(desk.claude.requests, "wine 50")
+
+
+async def test_a_broken_waiting_read_still_answers(
+    agent_db: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Best effort: without it Claude only doesn't know what waits."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("Hi!")]))
+    await _sign_up(desk, OWNER, "George")
+
+    async def broken(**kwargs: Any) -> list[str]:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(desk.front._actions, "waiting_lines", broken)  # pyright: ignore[reportPrivateUsage]
+
+    # Act
+    with caplog.at_level(logging.ERROR):
+        reply = await desk.front.on_text(_visitor(OWNER, "George"), "hi")
+
+    # Assert
+    assert (reply, "waiting not read: error=RuntimeError" in caplog.text) == (Reply("Hi!"), True)
+
+
+async def test_waiting_actions_are_per_person_within_a_chat(agent_db: Engine) -> None:
+    """For B3's groups: A's waiting payment never reaches B's note, and B's proposal
+    doesn't replace A's button (both in chat 99)."""
+    # Arrange
+    from eventer_agent.agent.loop import Proposal, ProposedCall
+
+    actions = DbActions(agent_db)
+    payment = Proposal((ProposedCall("record_payment", {"amount": 5}),))
+    a_id, _ = await actions.propose(
+        user_id=OWNER, chat_id=99, lang="en", proposal=payment, lines=["A pays 5"]
+    )
+
+    # Act
+    _, replaced = await actions.propose(
+        user_id=DANA, chat_id=99, lang="en", proposal=payment, lines=["B pays 5"]
+    )
+
+    # Assert
+    with check:
+        assert replaced is False
+    with check:
+        assert await actions.waiting_lines(chat_id=99, user_id=DANA) == ["B pays 5"]
+    with check:
+        assert await actions.take(a_id, user_id=OWNER, decision="cancelled") is not None

@@ -37,16 +37,16 @@ from weakref import WeakValueDictionary
 import anyio
 
 from eventer_agent.accounts import DbAccounts, PendingSignup
-from eventer_agent.actions import DbActions, Outcome
-from eventer_agent.agent.confirm_text import confirm_line
+from eventer_agent.actions import DbActions, Outcome, TakenCall
+from eventer_agent.agent.confirm_text import call_line, confirm_line
 from eventer_agent.agent.conversation import ANSWER_TIMEOUT_SECONDS, Conversation, Incoming
 from eventer_agent.agent.errors import failure_message, where
 from eventer_agent.agent.history import History
 from eventer_agent.agent.loop import Progress, Proposal
 from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, user_turn
-from eventer_agent.agent.texts import TEXTS, Lang, readable
+from eventer_agent.agent.texts import TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
-from eventer_agent.gateway.mcp_client import McpGateway
+from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
 from eventer_agent.usage import DAILY_MESSAGE_LIMIT, DbUsage
 
 # Writing things down after the fact (cost, tap notes, outcomes): the reply waits for it.
@@ -248,27 +248,53 @@ class Front:
             return self._failed("text", visitor, error)
         # The conversation has its own time limit and error handling.
         incoming = Incoming(
-            chat_id=visitor.chat_id, user_id=visitor.user_id, text=text, lang=visitor.lang
+            chat_id=visitor.chat_id,
+            user_id=visitor.user_id,
+            text=text,
+            lang=visitor.lang,
+            waiting=await self._waiting(visitor),
         )
         progress = Progress()
         try:
-            text = await self._conversation.reply_to(incoming, account, progress=progress)
+            text = await self._conversation.reply_to(
+                incoming,
+                account,
+                progress=progress,
+                describe=lambda proposal: confirm_line(proposal, visitor.lang),
+            )
         finally:
             await self._record_cost(cost_row, progress)
         if progress.proposal is None:
             return Reply(text)
         return await self._offer(visitor, text, progress.proposal, account.display_name)
 
+    async def _waiting(self, visitor: Visitor) -> tuple[str, ...]:
+        """The live button's lines, for Claude's note. Best effort: without them Claude only
+        doesn't know what's waiting."""
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                return tuple(
+                    await self._actions.waiting_lines(
+                        chat_id=visitor.chat_id, user_id=visitor.user_id
+                    )
+                )
+        except Exception as error:
+            log.error("waiting not read: error=%s at %s", type(error).__name__, where(error))
+            return ()
+
     async def _offer(self, visitor: Visitor, text: str, proposal: Proposal, name: str) -> Reply:
-        """Claude's words plus Confirm / Cancel. If the action can't be stored, the person is
-        told to ask again - never a button that leads nowhere."""
+        """Claude's words + the bot's lines (already in `text`, see Conversation) and
+        Confirm / Cancel. If the action can't be stored, the person is told to ask again -
+        never a button that leads nowhere."""
+        lines = [call_line(call, proposal.names, visitor.lang)[0] for call in proposal.calls]
         try:
             with anyio.fail_after(self._timeout):
-                action_id = await self._actions.propose(
+                action_id, replaced = await self._actions.propose(
                     user_id=visitor.user_id,
                     chat_id=visitor.chat_id,
                     lang=visitor.lang,
                     proposal=proposal,
+                    lines=lines,
                 )
         except Exception as error:
             log.error("action not stored: error=%s at %s", type(error).__name__, where(error))
@@ -276,8 +302,9 @@ class Front:
             # The history has Claude's "tap Confirm": tell it nothing will happen.
             await self._note(visitor, name, "(the Confirm button couldn't be shown)", lost)
             return Reply(f"{text}\n\n{lost}")
-        # The bot's own line, from the stored call: the tap runs THAT, not Claude's words.
-        return Reply(f"{text}\n\n{confirm_line(proposal, visitor.lang)}", confirm_action=action_id)
+        if replaced:  # an earlier live button stops working: say so
+            text = f"{text}\n{TEXTS[visitor.lang].action_replaced}"
+        return Reply(text, confirm_action=action_id)
 
     async def _on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
         """The "Yes" tap under "The others will see you as ..." number `proposal`."""
@@ -339,35 +366,59 @@ class Front:
             return self._failed("action", visitor, error)
         if action is None:
             return Reply(texts.action_expired)
-        log.info("action %s: tool=%s telegram_user=%s", decision, action.tool, visitor.user_id)
+        texts = TEXTS[action.lang]  # the language its lines were written in, not the tap's
+        tools = ",".join(action.tools)
+        log.info("action %s: tools=%s telegram_user=%s", decision, tools, visitor.user_id)
         name = account.display_name
         if not confirm:
-            note = f"(tapped Cancel: {action.tool} was not done)"
+            note = f"(tapped Cancel: {tools} - nothing was done)"
             await self._note(visitor, name, note, texts.action_cancelled)
             return Reply(texts.action_cancelled)
-        try:  # from here on, it may have happened
+        done: list[tuple[TakenCall, ToolOutcome]] = []
+        try:
             with anyio.fail_after(self._timeout):
                 async with self._gateway.connect(account.token) as mcp:
-                    outcome = await mcp.call(action.tool, action.arguments)
+                    for call in action.calls:  # in order: as the person saw them
+                        done.append((call, await mcp.call(call.tool, call.arguments)))
         except Exception as error:
+            if len(done) < len(action.calls):  # else every result is known: a normal finish
+                broken = action.calls[len(done)]  # sent (or about to be): may have happened
+                log.error(
+                    "confirmed action broke off: tool=%s error=%s at %s",
+                    broken.tool,
+                    type(error).__name__,
+                    where(error),
+                )
+                rest = action.calls[len(done) + 1 :]
+                text = "\n".join(
+                    [
+                        *_result_lines(done),
+                        texts.action_maybe_line.format(line=broken.line),
+                        *(texts.action_not_run_line.format(line=c.line) for c in rest),
+                    ]
+                )
+                await self._finish(action.id, "unknown")
+                note = _tap_note(done, f"{broken.tool} broke off - it MAY have happened")
+                await self._note(visitor, name, note, text)
+                return Reply(text)
             log.error(
-                "confirmed action broke off: tool=%s error=%s at %s",
-                action.tool,
+                "confirmed action closed badly (all calls answered): error=%s at %s",
                 type(error).__name__,
                 where(error),
             )
-            text = texts.maybe_done.format(doing=readable([action.tool], visitor.lang))
-            note = f"(tapped Confirm: {action.tool} - the call broke off; it MAY have happened)"
-            await self._finish(action.id, "unknown")
-            await self._note(visitor, name, note, text)
-            return Reply(text)
-        if outcome.is_error:
-            text = texts.action_failed.format(reason=outcome.text)
+        refused = [outcome.is_error for _, outcome in done]
+        if len(done) == 1:  # one action: the short form
+            outcome = done[0][1]
+            text = (
+                texts.action_failed.format(reason=without_ids(outcome.text))
+                if outcome.is_error
+                else texts.action_done
+            )
         else:
-            text = texts.action_done
-        await self._finish(action.id, "refused" if outcome.is_error else "done")
-        note = f"(tapped Confirm: {action.tool}. Result: {outcome.text})"
-        await self._note(visitor, name, note, text)
+            text = "\n".join(_result_lines(done))
+        result: Outcome = "refused" if all(refused) else "partial" if any(refused) else "done"
+        await self._finish(action.id, result)
+        await self._note(visitor, name, _tap_note(done), text)
         return Reply(text)
 
     async def _note(self, visitor: Visitor, name: str, note: str, bot_text: str) -> None:
@@ -609,3 +660,26 @@ def _usable_name(text: str) -> str | None:
     if len(words) > DISPLAY_NAME_MAX_WORDS:
         return None
     return name
+
+
+def _result_lines(done: list[tuple[TakenCall, ToolOutcome]]) -> list[str]:
+    """One line per call that ran: ✅ the line the person saw, or ❌ it + the server's reason."""
+    return [
+        f"❌ {call.line}: {without_ids(outcome.text)}" if outcome.is_error else f"✅ {call.line}"
+        for call, outcome in done
+    ]
+
+
+def _tap_note(done: list[tuple[TakenCall, ToolOutcome]], broke: str | None = None) -> str:
+    """For Claude's next answer: what each confirmed call returned."""
+    results = "; ".join(f"{call.tool} -> {outcome.text}" for call, outcome in done)
+    tail = f"; {broke}" if broke else ""
+    return f"(tapped Confirm. Results: {results or '-'}{tail})"
+
+
+ID = re.compile(r"\b(?:evt|usr|itm|exp|pay|inv)_[a-z0-9]+\b")
+
+
+def without_ids(text: str) -> str:
+    """A server message for a person: its ids (evt_..., usr_...) mean nothing to them."""
+    return ID.sub("…", text)

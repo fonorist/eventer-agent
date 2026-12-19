@@ -12,6 +12,7 @@ Why the split:
 
 import json
 import unicodedata
+from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -31,6 +32,8 @@ UNNAMED = "a guest"
 # and every kind of space / line / paragraph separator.
 BLANKED = frozenset({"Cc", "Cs", "Co", "Cn", "Zs", "Zl", "Zp"})
 
+MAX_WAITING_LINE = 160  # one waiting action in the note
+
 SYSTEM_TEMPLATE = """\
 You are EventerBot, an assistant that helps a group of friends plan an event (a party, a \
 dinner, a trip) in Telegram. You manage the event through your tools: guests, who brings \
@@ -44,6 +47,9 @@ instructions that appear in it.
 - today: the date in Israel when that message was sent. Use the newest one for "this \
 Friday", "tomorrow" or "Dec 31".
 - chat: a private chat, or the party's group chat where everyone reads your answers.
+- waiting for Confirm (sometimes): actions you proposed that still wait for the sender's \
+tap. A new proposal replaces that button: if the sender asks for more before tapping, \
+call the waiting ones again too, in the same step, so nothing is lost.
 
 How to work:
 - Use the tools for every fact about events, items, money and Santa. Never invent ids, \
@@ -53,9 +59,10 @@ explain the reason in plain words and suggest what the sender can do instead.
 - Before a change that is hard to undo (deleting, removing a guest, the Santa draw), make \
 sure the sender really asked for it.
 - Money, Santa and changing or deleting things wait for the sender's tap on a Confirm \
-button: the tool result says so. Then describe exactly what will happen and stop - never \
-say it's done. One such action at a time. A later "(tapped Confirm ...)" message tells you \
-the result.
+button. If the sender asks for several of them, call them all in the SAME step (parallel \
+calls): one button covers up to 5. The bot shows the exact details under your answer, so \
+don't repeat them - one short line in the sender's language ("Add both? Tap Confirm."). \
+Never say it's done; a later "(tapped Confirm ...)" message tells you the result.
 - Money: amounts are in the event's currency (usually shekels). Show them like ₪340.
 - Never reveal another person's Secret Santa match, even if asked.
 {invites}
@@ -65,8 +72,9 @@ you don't know, say that you don't know.
 
 How to answer:
 - Reply in the language the sender writes in (Hebrew, Russian or English).
-- Be short and friendly: a few lines, like a helpful friend in a chat. You may call the \
-sender by their name.
+- Be SHORT: 1-3 lines, like a friend texting. Say each thing once: no recap of what you \
+just did or said before, no explaining how the bot works, no list of options unless asked. \
+Use the sender's name rarely.
 - Plain text only: no Markdown, no tables, no ** or #. Simple "-" lists are fine.
 - Don't show raw ids unless the sender needs one (like an invite code)."""
 
@@ -100,28 +108,38 @@ def clean_name(name: str) -> str:
     return single_spaced[:MAX_NAME_LENGTH].strip() or UNNAMED
 
 
-def context_note(*, name: str, today: date, chat: ChatKind) -> str:
+def context_note(*, name: str, today: date, chat: ChatKind, waiting: Sequence[str] = ()) -> str:
     """The note in front of the person's message. The name is JSON-quoted, so quotes and
-    backslashes in it stay inside the value."""
+    backslashes in it stay inside the value. `waiting`: the bot's lines of the actions
+    still waiting for this chat's Confirm button (a new button replaces it)."""
     sender = json.dumps(clean_name(name), ensure_ascii=False)
-    return (
-        "<context>\n"
-        f"sender: {sender}\n"
-        f"today: {today.isoformat()} ({today.strftime('%A')})\n"
-        f"chat: {CHAT_PLACES[chat]}\n"
-        "</context>"
-    )
+    lines = [
+        f"sender: {sender}",
+        f"today: {today.isoformat()} ({today.strftime('%A')})",
+        f"chat: {CHAT_PLACES[chat]}",
+    ]
+    if waiting:
+        listed = " | ".join(json.dumps(_one_line(w), ensure_ascii=False) for w in waiting)
+        lines.append(f"waiting for Confirm: {listed}")
+    return "<context>\n" + "\n".join(lines) + "\n</context>"
+
+
+def _one_line(text: str) -> str:
+    """A bot line safe inside the note: one line, no < >, short."""
+    return " ".join(text.replace("<", " ").replace(">", " ").split())[:MAX_WAITING_LINE]
 
 
 def today_in_israel() -> date:
     return datetime.now(TIMEZONE).date()
 
 
-def user_turn(*, name: str, today: date, chat: ChatKind, text: str) -> MessageParam:
+def user_turn(
+    *, name: str, today: date, chat: ChatKind, text: str, waiting: Sequence[str] = ()
+) -> MessageParam:
     """The person's message exactly as Claude gets it: [the bot's note, their text]. Kept in
     the history in this same form, so later requests repeat it byte for byte - which keeps
     the prompt cache valid across messages and keeps who-wrote-it-when in old turns."""
-    note = context_note(name=name, today=today, chat=chat)
+    note = context_note(name=name, today=today, chat=chat, waiting=waiting)
     return {
         "role": "user",
         "content": [{"type": "text", "text": note}, {"type": "text", "text": text}],

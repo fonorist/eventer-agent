@@ -82,7 +82,9 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   its own; a new entry point that reads or changes state must take it too, and never inside
   another one (not re-entrant). A handler that only sends a fixed text (`not_text`) needs none.
   Locks are per CHAT; account changes (sign-up, /forget) happen only in private chats, whose id is
-  the person's id. Group chats (B3) need a per-person lock as well.
+  the person's id. Group chats (B3) need a per-person lock as well. Waiting Confirm actions are
+  already per PERSON within a chat (`actions.py`: chat + user): keep it so in groups - A's waiting
+  payment must never reach B's note or be replaced by B's proposal.
 - Inline "Yes" buttons carry a number (the name proposal, or when /forget was asked): an old
   button must never confirm something newer, and a /forget button expires. The handler only
   accepts the patterns in `handlers.TAPS`.
@@ -137,7 +139,7 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   statement, `db.connect_args`); `abandon_on_cancel=True` only for writes whose late success is
   harmless (cost rows), never for sign-up steps. Test a time limit through the REAL
   `run_in_session` with a really blocked database, not an async fake.
-- Confirm buttons (`actions.py`): a tap runs the STORED call; the person sees the bot's own line built from it (`agent/confirm_text.py`), never only Claude's words. After a confirmed call has run, decide the reply from what happened and write things down best effort (`Front._note` / `_finish`): an error there must never turn "done" into "something went wrong".
+- Confirm buttons (`actions.py`): a tap runs the STORED calls (up to 5 of one step, in order; a refusal doesn't stop the rest, a break-off does); the person sees the bot's own line for each, built from the call (`agent/confirm_text.py`) and saved in the history too, never only Claude's words. The reply after a tap uses the proposal's language (`TakenAction.lang`). After a confirmed call has run, decide the reply from what happened and write things down best effort (`Front._note` / `_finish`): an error there must never turn "done" into "something went wrong".
 - Logs: `cli.NoErrorText` is on the root handler - any record with an exception keeps the first
   line of its format string (placeholders blanked) plus the error's type and place; its
   arguments, text and traceback are dropped. Records WITHOUT an exception are not touched, so

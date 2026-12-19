@@ -13,7 +13,7 @@ from mcp import MCPError
 from pytest_check import check
 
 from eventer_agent.agent.conversation import Account, Conversation, Incoming
-from eventer_agent.agent.loop import Agent, AgentReply, Progress, Proposal
+from eventer_agent.agent.loop import Agent, AgentReply, Progress, Proposal, ProposedCall
 from eventer_agent.agent.prompts import user_turn
 from eventer_agent.agent.texts import EN, HE, RU, Lang
 
@@ -313,7 +313,7 @@ async def test_a_failed_answer_offers_no_button() -> None:
     # Arrange - the agent proposed an action, then the answer failed
     class ProposesThenFails(FakeAgent):
         async def answer(self, *, progress: Progress, **kwargs: Any) -> AgentReply:
-            progress.proposal = Proposal("add_expense", {"amount": 120})
+            progress.proposal = Proposal((ProposedCall("add_expense", {"amount": 120}),))
             raise RuntimeError("boom")
 
     progress = Progress()

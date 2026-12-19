@@ -34,7 +34,7 @@ from eventer_agent.agent.names import names_for
 from eventer_agent.agent.policy import confirm_names
 from eventer_agent.agent.prompts import system_prompt
 from eventer_agent.agent.tools import to_claude_tools
-from eventer_agent.gateway.mcp_client import McpGateway, McpSession
+from eventer_agent.gateway.mcp_client import McpGateway
 
 MAX_STEPS = 8  # Claude calls per message; a normal request needs 2-4
 MAX_TOKENS = 1024  # per Claude call; answers are a few chat lines
@@ -57,27 +57,39 @@ class MessagesApi(Protocol):
 
 
 # What Claude gets instead of a confirm-first tool's result (agent/policy.py).
+MAX_BATCH = 5  # confirm-first calls under one button
 AWAITING_TAP = (
-    "Not done yet: this action waits for the person's tap. A Confirm / Cancel button is "
-    "shown under your answer. In one or two lines, say exactly what will happen (amounts, "
-    "names, items) and ask them to tap Confirm. Don't say it's done."
+    "Not done yet: waits for the person's tap on ONE Confirm button (it covers every such "
+    "action of this step). The bot shows the exact details under your answer - don't "
+    'repeat them. Write one short line, e.g. "Add both? Tap Confirm." Never say it\'s done.'
 )
-ONE_AT_A_TIME = (
-    "Not done: only one action can wait for a tap at a time, and another one is waiting. "
-    "Tell the person to ask for this one again after they've answered the first."
+TOO_MANY = (
+    f"Not done: at most {MAX_BATCH} actions fit under one Confirm button. Tell the person "
+    "in one short line to send the rest AFTER tapping Confirm (a new request before the "
+    "tap replaces this button)."
 )
 
 
 @dataclass(frozen=True)
-class Proposal:
-    """A confirm-first tool call Claude asked for, NOT run: it waits for the person's tap
-    (front.py stores it; the tap runs exactly this call, with the person's token)."""
-
+class ProposedCall:
     tool: str
     arguments: dict[str, Any]
-    # id -> name for the ids in `arguments` that could be found (agent/names.py), for the
-    # bot's own line under the button. Not stored: the line is built before storing.
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """The confirm-first tool calls Claude asked for in one step, NOT run: they wait for
+    the person's tap on one button (front.py stores them; the tap runs exactly these
+    calls, in order, with the person's token)."""
+
+    calls: tuple[ProposedCall, ...]
+    # id -> name for the ids in the calls that could be found (agent/names.py), for the
+    # bot's own lines under the button.
     names: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def tools(self) -> list[str]:
+        return [call.tool for call in self.calls]
 
 
 @dataclass
@@ -94,7 +106,7 @@ class Progress:
     # One per Claude call, also when the answer then fails: what it cost (the log line,
     # usage.py). The only place the tokens are kept.
     usage: list[Usage] = field(default_factory=list)
-    # The action waiting for a tap, if the answer proposed one (at most one per answer).
+    # The actions waiting for one tap, if the answer proposed any (one step's calls).
     # Only to be offered if the answer itself succeeded: the conversation clears it on
     # failure (no button without the words saying what it does).
     proposal: Proposal | None = None
@@ -206,14 +218,10 @@ class Agent:
                     return reply
 
                 results: list[ToolResultBlockParam] = []
+                proposed: list[ProposedCall] = []
                 for call in calls:
                     if call.name in confirm_first:
-                        earlier = _result_texts(messages[len(history) + 1 :], results)
-                        results.append(
-                            await self._propose(
-                                call.id, call.name, call.input, progress, earlier, mcp
-                            )
-                        )
+                        results.append(_wait_for_tap(call.id, call.name, call.input, proposed))
                         continue
                     progress.tool_calls.append(call.name)
                     changing = call.name not in read_only
@@ -235,33 +243,29 @@ class Agent:
                             "is_error": outcome.is_error,
                         }
                     )
+                if proposed:
+                    # Names now, while the connection is open (read-only, best effort).
+                    earlier = _result_texts(messages[len(history) + 1 :], results)
+                    names = await names_for([c.arguments for c in proposed], earlier, mcp.call)
+                    progress.proposal = Proposal(tuple(proposed), names)
                 messages.append({"role": "user", "content": results})
 
         raise AssertionError("unreachable: the last step always returns")  # pragma: no cover
 
-    @staticmethod
-    async def _propose(
-        call_id: str,
-        name: str,
-        arguments: object,
-        progress: Progress,
-        earlier: list[str],
-        mcp: McpSession,
-    ) -> ToolResultBlockParam:
-        """A confirm-first call: not run. The first one waits for the tap; a second one in
-        the same answer is refused (one button at a time). The names of the ids it uses are
-        looked up now, while the connection is open (read-only, best effort)."""
-        if progress.proposal is not None:
-            return {
-                "type": "tool_result",
-                "tool_use_id": call_id,
-                "content": ONE_AT_A_TIME,
-                "is_error": True,
-            }
-        args = dict(cast(dict[str, Any], arguments))
-        names = await names_for(args, earlier, mcp.call)
-        progress.proposal = Proposal(name, args, names)
-        return {"type": "tool_result", "tool_use_id": call_id, "content": AWAITING_TAP}
+
+def _wait_for_tap(
+    call_id: str, name: str, arguments: object, proposed: list[ProposedCall]
+) -> ToolResultBlockParam:
+    """A confirm-first call: not run. Up to MAX_BATCH of one step wait under one button."""
+    if len(proposed) >= MAX_BATCH:
+        return {
+            "type": "tool_result",
+            "tool_use_id": call_id,
+            "content": TOO_MANY,
+            "is_error": True,
+        }
+    proposed.append(ProposedCall(name, dict(cast(dict[str, Any], arguments))))
+    return {"type": "tool_result", "tool_use_id": call_id, "content": AWAITING_TAP}
 
 
 def _result_texts(

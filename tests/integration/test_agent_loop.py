@@ -17,10 +17,12 @@ from starlette.applications import Starlette
 from eventer_agent.agent.conversation import Account, Conversation, Incoming
 from eventer_agent.agent.loop import (
     AWAITING_TAP,
-    ONE_AT_A_TIME,
+    MAX_BATCH,
+    TOO_MANY,
     Agent,
     Progress,
     Proposal,
+    ProposedCall,
     read_only_names,
 )
 from eventer_agent.agent.prompts import SYSTEM_PROMPT, system_prompt, user_turn
@@ -592,7 +594,11 @@ async def test_a_confirm_first_call_is_not_run_but_proposed(
     # Assert - not run; Claude heard it waits; the wording call can't ask for more tools
     with check:
         assert progress.proposal == Proposal(
-            "add_expense", {"event_id": event_id, "amount": 120, "description": "Wine"}
+            (
+                ProposedCall(
+                    "add_expense", {"event_id": event_id, "amount": 120, "description": "Wine"}
+                ),
+            )
         )
     with check:
         assert last_tool_results(claude.requests[1])[0]["content"] == AWAITING_TAP
@@ -608,35 +614,62 @@ async def test_a_confirm_first_call_is_not_run_but_proposed(
         assert await _expense_count(gateway, george, event_id) == 0
 
 
-async def test_only_one_action_waits_at_a_time(gateway: McpGateway, new_user: NewUser) -> None:
-    # Arrange - two confirm-first calls in one response
+async def test_several_actions_of_one_step_wait_under_one_button(
+    gateway: McpGateway, new_user: NewUser
+) -> None:
+    """ "Steaks for 20 and cheese for 800": both, one tap (none run before it)."""
+    # Arrange
     george = await new_user("George")
     event_id = await _create_event(gateway, george)
     claude = ScriptedClaude(
         [
             lambda request: message(
-                tool_use("add_expense", event_id=event_id, amount=120),
-                tool_use("add_expense", event_id=event_id, amount=80),
+                tool_use("add_expense", event_id=event_id, amount=20),
+                tool_use("add_expense", event_id=event_id, amount=800),
             ),
-            says("First the ₪120 - tap Confirm."),
+            says("Add both? Tap Confirm."),
         ]
     )
 
     # Act
     _, progress = await _answer(_agent(claude, gateway), george)
 
-    # Assert - the first waits, the second is refused (and not run either)
-    first, second = last_tool_results(claude.requests[1])
+    # Assert
     with check:
-        assert (first["content"], second["content"], second["is_error"]) == (
-            AWAITING_TAP,
-            ONE_AT_A_TIME,
-            True,
-        )
+        assert [r["content"] for r in last_tool_results(claude.requests[1])] == [AWAITING_TAP] * 2
     with check:
-        assert progress.proposal is not None and progress.proposal.arguments["amount"] == 120
+        assert progress.proposal is not None and [
+            call.arguments["amount"] for call in progress.proposal.calls
+        ] == [20, 800]
     with check:
         assert await _expense_count(gateway, george, event_id) == 0
+
+
+async def test_more_than_a_button_holds_are_refused(gateway: McpGateway, new_user: NewUser) -> None:
+    # Arrange - one more than fits
+    george = await new_user("George")
+    event_id = await _create_event(gateway, george)
+    amounts = range(1, MAX_BATCH + 2)
+    claude = ScriptedClaude(
+        [
+            lambda request: message(
+                *(tool_use("add_expense", event_id=event_id, amount=n) for n in amounts)
+            ),
+            says("The first five - tap Confirm; send the last one after."),
+        ]
+    )
+
+    # Act
+    _, progress = await _answer(_agent(claude, gateway), george)
+
+    # Assert - the last is refused, not run
+    *waiting, refused = last_tool_results(claude.requests[1])
+    with check:
+        assert (refused["content"], refused["is_error"]) == (TOO_MANY, True)
+    with check:
+        assert progress.proposal is not None and len(progress.proposal.calls) == MAX_BATCH
+    with check:
+        assert len(waiting) == MAX_BATCH
 
 
 async def _create_event(gateway: McpGateway, token: str) -> str:
