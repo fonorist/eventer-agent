@@ -311,7 +311,7 @@ async def test_someone_with_an_account_joins_another_event_at_once(
 
     # Assert
     with check:
-        assert reply == Reply(EN.joined.format(name="Dana", title="New Year party"), menu=True)
+        assert reply == Reply(EN.joined_more.format(name="Dana", title="New Year party"), menu=True)
     with check:
         assert list(await _guests(gateway, host, second_id)) == ["Host", "Dana"]
 
@@ -2592,4 +2592,91 @@ async def test_a_join_finished_after_a_lost_answer_doesnt_tell_the_host(
         assert (retried.text, retried.notices) == (
             EN.joined.format(name="Dana", title="New Year party"),
             (),
+        )
+
+
+async def test_the_host_hears_when_the_newcomer_confirms_a_typed_name(
+    desk: Desk, gateway: McpGateway
+) -> None:
+    """The commonest path: a typed name, then the "Yes" tap creates, joins and tells."""
+    # Arrange
+    _, _, code = await _owner_party_with_invite(desk, gateway)
+    await desk.front.on_start(_visitor(DANA), code)
+    confirm = await desk.front.on_text(_visitor(DANA), "Dana K")
+    assert confirm.confirm_name is not None
+
+    # Act
+    joined = await desk.front.on_name_confirmed(_visitor(DANA), confirm.confirm_name)
+
+    # Assert
+    assert (joined.text, joined.notices) == (
+        EN.joined.format(name="Dana K", title="New Year party"),
+        (Notice(OWNER, EN.notice_joined.format(who="Dana K", title="New Year party")),),
+    )
+
+
+class GuestListHangs(McpGateway):
+    """The join works; the connection after it (the host lookup) never answers."""
+
+    def __init__(self, real: McpGateway) -> None:
+        self._real = real
+        self.connections = 0
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[McpSession]:
+        self.connections += 1
+        if self.connections > 1:
+            await anyio.sleep_forever()
+        async with self._real.connect(token) as session:
+            yield session
+
+
+async def test_a_slow_host_lookup_costs_only_the_hosts_message(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Arrange
+    monkeypatch.setattr(front_module, "BOOKKEEPING_SECONDS", 0.3)
+    owner_desk = _desk(agent_db, admin, gateway)
+    _, _, code = await _owner_party_with_invite(owner_desk, gateway)
+    desk = _desk(agent_db, admin, gateway, join_gateway=GuestListHangs(gateway))
+
+    # Act - well within the sign-up's own limit
+    with anyio.fail_after(5):
+        joined = await _sign_up(desk, DANA, "Dana", code)
+
+    # Assert
+    assert (joined.text, joined.menu, joined.notices) == (
+        EN.joined.format(name="Dana", title="New Year party"),
+        True,
+        (),
+    )
+
+
+async def test_a_failed_welcome_note_still_welcomes_the_newcomer(
+    desk: Desk, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """She HAS joined: "something went wrong" would mean no welcome, no buttons."""
+    # Arrange
+    _, _, code = await _owner_party_with_invite(desk, gateway)
+    real_add_many = desk.history.add_many
+
+    async def broken_for_dana(turns: Any) -> None:
+        if any(turn.chat_id == DANA for turn in turns):
+            raise RuntimeError("database gone")
+        await real_add_many(turns)
+
+    monkeypatch.setattr(desk.history, "add_many", broken_for_dana)
+
+    # Act
+    joined = await _sign_up(desk, DANA, "Dana", code)
+
+    # Assert - welcomed with the buttons; the host is still told
+    with check:
+        assert (joined.text, joined.menu) == (
+            EN.joined.format(name="Dana", title="New Year party"),
+            True,
+        )
+    with check:
+        assert joined.notices == (
+            Notice(OWNER, EN.notice_joined.format(who="Dana", title="New Year party")),
         )

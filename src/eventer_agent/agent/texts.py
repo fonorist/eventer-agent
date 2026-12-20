@@ -62,7 +62,8 @@ class Texts:
     name_change: str
     old_button: str  # a "Yes" / "Change" under an older question
     ask_name_short: str  # after "Change"
-    joined: str  # {name}, {title}
+    joined: str  # {name}, {title}: the first party - explains the bot
+    joined_more: str  # {name}, {title}: another party, for someone who knows the bot
     bad_invite: str
     invite_removed: str  # the host removed them from that event
     invite_too_many: str  # too many wrong codes: wait
@@ -167,6 +168,7 @@ EN = Texts(
         "deleting things wait for your tap on ✅ Confirm.\n\n"
         "First: is there anything you don't eat or drink?"
     ),
+    joined_more="Welcome to {title}, {name}! 🎉 Is there anything you don't eat or drink?",
     bad_invite=(
         "That invite link didn't work (the code is wrong, expired or used up). "
         "Ask the host for a new one."
@@ -298,6 +300,7 @@ HE = Texts(
         "מחכים ללחיצה שלכם על ✅ לאשר.\n\n"
         "קודם כל: יש משהו שאתם לא אוכלים או שותים?"
     ),
+    joined_more='ברוכים הבאים ל"{title}", {name}! 🎉 יש משהו שאתם לא אוכלים או שותים?',
     bad_invite="קישור ההזמנה הזה לא עבד (הקוד שגוי, פג תוקפו או נוצל). בקשו מהמארח קישור חדש.",
     invite_removed="המארח הסיר אותך מהאירוע הזה, לכן אי אפשר להצטרף אליו שוב.",
     invite_too_many=(
@@ -427,6 +430,9 @@ RU = Texts(
         "Кнопки внизу показывают список, долги, твоего Санту и гостей. Деньги, Санта и "
         "удаление ждут, пока ты нажмёшь ✅ Подтвердить.\n\n"
         "Для начала: есть что-то, что ты не ешь или не пьёшь?"
+    ),
+    joined_more=(
+        "Добро пожаловать на «{title}», {name}! 🎉 Есть что-то, что ты не ешь или не пьёшь?"
     ),
     bad_invite=(
         "Эта ссылка-приглашение не сработала (код неверный, устарел или уже использован). "

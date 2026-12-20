@@ -458,6 +458,18 @@ async def test_the_name_taps_go_to_the_front_desk(
     assert (front.calls, _sent(message)) == ([call], expected)
 
 
+async def test_the_name_yes_shows_typing_while_the_account_is_made() -> None:
+    # Arrange - creating the account and joining can take seconds
+    update, _, _ = _tap(f"{handlers.NAME_YES}:4")
+    context, send_action = _context(FakeFront())
+
+    # Act
+    await handlers.tapped(update, context)
+
+    # Assert
+    send_action.assert_awaited_with(chat_id=10, action=ChatAction.TYPING)
+
+
 async def test_a_typed_name_gets_yes_and_change_buttons() -> None:
     # Arrange
     update, message = _update("Dana K")

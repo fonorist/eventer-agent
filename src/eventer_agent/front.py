@@ -700,7 +700,9 @@ class Front:
             log.info("join refused: telegram_user=%s reason=%s", visitor.user_id, outcome)
             return self._refused(visitor, outcome)
         log.info("joined: telegram_user=%s", visitor.user_id)
-        return await self._welcome(visitor, name, title, tell_host=(token, event_id))
+        return await self._welcome(
+            visitor, name, title, tell_host=(token, event_id), key="joined_more"
+        )
 
     async def _attempt_join(self, token: str, code: str) -> tuple[JoinOutcome, str, str]:
         """(what happened, the event's title, its id). Network errors are raised: nothing
@@ -717,15 +719,29 @@ class Front:
         return joined, event["title"], str(event.get("id") or "")
 
     async def _welcome(
-        self, visitor: Visitor, name: str, title: str, *, tell_host: tuple[str, str] | None
+        self,
+        visitor: Visitor,
+        name: str,
+        title: str,
+        *,
+        tell_host: tuple[str, str] | None,
+        key: Literal["joined", "joined_more"] = "joined",
     ) -> Reply:
-        """The welcome (how to use the bot) and, for a NEW member, a message to the host.
-        `tell_host`: (the newcomer's token, the event's id)."""
-        welcome = TEXTS[visitor.lang].joined.format(name=name, title=title)
-        await self._remember_lang(visitor)
+        """The welcome (the first party explains the bot) and, for a NEW member, a message
+        to the host. `tell_host`: (the newcomer's token, the event's id). The join has
+        HAPPENED: nothing here may turn it into "something went wrong" (no welcome, no menu,
+        and the next message would go to Claude) - every step after it is best effort."""
+        welcome = getattr(TEXTS[visitor.lang], key).format(name=name, title=title)
+        await self._remember_lang(visitor)  # best effort itself
         # Saved as a normal turn, so Claude's next answer knows what just happened.
         turn = user_turn(name=name, today=self._today(), chat="private", text=JOIN_TURN_TEXT)
-        await self._history.add(visitor.chat_id, visitor.user_id, turn, welcome)
+        try:  # add_many: an insert abandoned at its limit (its late finish is harmless)
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                await self._history.add_many(
+                    [NewTurn(visitor.chat_id, visitor.user_id, turn, welcome)]
+                )
+        except Exception as error:  # Claude just won't know they were welcomed
+            log.error("welcome not noted: error=%s at %s", type(error).__name__, where(error))
         notices = await self._tell_host(visitor, *tell_host, name, title) if tell_host else ()
         return Reply(welcome, menu=True, notices=notices)
 
