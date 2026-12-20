@@ -99,18 +99,19 @@ class Texts:
     cmd_help: str
     cmd_reset: str
     cmd_forget: str
-    # The menu buttons under the input field in a private chat (bot/handlers.py). The
-    # first four go to Claude as typed text; "add expense" and "help" answer at once.
+    # The menu buttons under the input field in a private chat (bot/handlers.py): only
+    # buttons that are complete by themselves (a tap always SENDS its text - Telegram can't
+    # put it into the input field). Short, so a label never wraps under its emoji. The
+    # first four go to Claude as typed text; "help" is answered at once.
     # Changing a label: Telegram keeps each person's OLD keyboard until it's replaced, so
     # keep the old label in MENU_LABELS / LOCAL_BUTTONS until everyone has the new one
-    # (/start) - else an old ➕ / ❓ tap goes to Claude (works, but costs a message).
+    # (/start) - else an old label goes to Claude as plain text (works, costs a message).
     menu_list: str
     menu_money: str
     menu_santa: str
     menu_guests: str
-    menu_expense: str
     menu_help: str
-    expense_hint: str  # the answer to "add expense": how to write one
+    menu_placeholder: str  # grey hint in the empty input field, at most 64 characters
     # The bot's profile, set at startup (bot/application.py)
     about: str  # the short text on the bot's profile, at most 120 characters
     description: str  # what people see before they press Start, at most 512 characters
@@ -233,19 +234,12 @@ EN = Texts(
     cmd_help="What I can do",
     cmd_reset="Forget our recent conversation",
     cmd_forget="Delete your messages and account here",
-    menu_list="🛒 Shopping list",
-    menu_money="💰 Who owes whom",
-    menu_santa="🎅 My Santa",
+    menu_list="🛒 List",
+    menu_money="💰 Debts",
+    menu_santa="🎅 Santa",
     menu_guests="👥 Guests",
-    menu_expense="➕ Add expense",
     menu_help="❓ Help",
-    expense_hint=(
-        "Write what was paid and who shares it, for example:\n"
-        "• pizza 200, split with everyone\n"
-        "• I paid 150 for wine, split with Dana and Max\n"
-        "• I paid Max back 50\n"
-        "I'll show it with a ✅ Confirm button first."
-    ),
+    menu_placeholder="e.g. add milk · pizza 200 for all",
     about="Party planner: who brings what, the shopping list, shared expenses, Secret Santa.",
     description=(
         "I help friends plan a party: who brings what, the shopping list, shared expenses "
@@ -353,19 +347,12 @@ HE = Texts(
     cmd_help="מה אני יודע לעשות",
     cmd_reset="לשכוח את השיחה האחרונה שלנו",
     cmd_forget="למחוק את ההודעות והחשבון שלך כאן",
-    menu_list="🛒 רשימת קניות",
-    menu_money="💰 מי חייב למי",
-    menu_santa="🎅 הסנטה שלי",
+    menu_list="🛒 רשימה",
+    menu_money="💰 חובות",
+    menu_santa="🎅 סנטה",
     menu_guests="👥 אורחים",
-    menu_expense="➕ הוספת הוצאה",
     menu_help="❓ עזרה",
-    expense_hint=(
-        "כתבו מה שולם ועם מי מתחלקים, למשל:\n"
-        "• פיצה 200, לחלק בין כולם\n"
-        "• שילמתי 150 על יין, לחלק עם דנה ומקס\n"
-        "• החזרתי למקס 50\n"
-        "קודם אראה את זה עם כפתור ✅ לאשר."
-    ),
+    menu_placeholder="למשל: תוסיף חלב · פיצה 200 לכולם",
     about="מתכנן מסיבות: מי מביא מה, רשימת קניות, הוצאות משותפות, סנטה סודי.",
     description=(
         "אני עוזר לחברים לתכנן מסיבה: מי מביא מה, רשימת הקניות, הוצאות משותפות ומי חייב "
@@ -496,19 +483,12 @@ RU = Texts(
     cmd_help="Что я умею",
     cmd_reset="Забыть наш недавний разговор",
     cmd_forget="Удалить твои сообщения и аккаунт здесь",
-    menu_list="🛒 Список покупок",
-    menu_money="💰 Кто кому должен",
-    menu_santa="🎅 Мой Санта",
+    menu_list="🛒 Список",
+    menu_money="💰 Долги",
+    menu_santa="🎅 Санта",
     menu_guests="👥 Гости",
-    menu_expense="➕ Добавить расход",
     menu_help="❓ Помощь",
-    expense_hint=(
-        "Напиши, за что заплатили и с кем делим, например:\n"
-        "• пицца 200, делим на всех\n"
-        "• я заплатил(а) 150 за вино, делим с Даной и Максом\n"
-        "• я вернул(а) Максу 50\n"
-        "Сначала я покажу это с кнопкой ✅ Подтвердить."
-    ),
+    menu_placeholder="напр. добавь молоко · пицца 200 на всех",
     about="Планировщик вечеринок: кто что приносит, список покупок, общие расходы, Тайный Санта.",
     description=(
         "Помогаю друзьям планировать вечеринку: кто что приносит, список покупок, общие "
@@ -523,15 +503,8 @@ TEXTS: dict[Lang, Texts] = {"en": EN, "he": HE, "ru": RU}
 
 
 def menu_labels(texts: Texts) -> tuple[str, ...]:
-    """The six menu buttons, in keyboard order (two rows of three)."""
-    return (
-        texts.menu_list,
-        texts.menu_money,
-        texts.menu_santa,
-        texts.menu_guests,
-        texts.menu_expense,
-        texts.menu_help,
-    )
+    """The five menu buttons, in keyboard order (three, then two)."""
+    return (texts.menu_list, texts.menu_money, texts.menu_santa, texts.menu_guests, texts.menu_help)
 
 
 # Every menu button's text in every language: never a name (front.py), and the ones

@@ -20,7 +20,7 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest, Forbidden, NetworkError
 from telegram.ext import ContextTypes
 
-from eventer_agent.agent.texts import EN, HE, MENU_LABELS, RU
+from eventer_agent.agent.texts import EN, HE, MENU_LABELS, RU, menu_labels
 from eventer_agent.bot import handlers
 from eventer_agent.front import Reply, Visitor
 from eventer_agent.notices import Notice
@@ -231,7 +231,7 @@ def _menu(texts: Any) -> Any:
         "keyboard",
         [
             [texts.menu_list, texts.menu_money, texts.menu_santa],
-            [texts.menu_guests, texts.menu_expense, texts.menu_help],
+            [texts.menu_guests, texts.menu_help],
         ],
         (True, None),
     )
@@ -287,8 +287,7 @@ async def test_the_menu_stays_under_the_input_field() -> None:
     ("label", "answer"),
     [
         (EN.menu_help, EN.help),
-        (HE.menu_expense, HE.expense_hint),
-        (RU.menu_expense, RU.expense_hint),
+        (HE.menu_help, HE.help),
         (RU.menu_help, RU.help),
     ],
 )
@@ -326,21 +325,33 @@ def test_every_button_answered_here_is_a_menu_button() -> None:
     assert set(handlers.LOCAL_BUTTONS) <= MENU_LABELS
 
 
-def test_every_language_has_six_different_menu_buttons() -> None:
-    labels = [
-        getattr(texts, field)
-        for texts in (EN, HE, RU)
-        for field in (
-            "menu_list",
-            "menu_money",
-            "menu_santa",
-            "menu_guests",
-            "menu_expense",
-            "menu_help",
-        )
-    ]
+@pytest.mark.parametrize("texts", [EN, HE, RU], ids=["en", "he", "ru"])
+def test_the_menu_labels_are_short_and_the_hint_fits(texts: Any) -> None:
+    # A long label wraps on a phone and its emoji jumps onto a line of its own. Characters
+    # are a rough proxy for width (wide letters, or an emoji of several code points like
+    # 👨‍👩‍👧, count differently): check a new label on a phone.
+    with check:
+        assert all(len(label) <= 10 for label in menu_labels(texts))
+    with check:  # Telegram's limit for the input field's placeholder
+        assert 1 <= len(texts.menu_placeholder) <= 64
+
+
+async def test_the_empty_input_field_shows_how_to_add_things() -> None:
+    # Arrange
+    update, message = _update()
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(Reply("ok", menu=True)))[0])
+
+    # Assert
+    markup = message.reply_text.await_args.kwargs["reply_markup"]
+    assert markup.input_field_placeholder == EN.menu_placeholder
+
+
+def test_every_language_has_five_different_menu_buttons() -> None:
+    labels = [label for texts in (EN, HE, RU) for label in menu_labels(texts)]
     # Different everywhere, so a tap is never read as another button
-    assert len(set(labels)) == len(labels)
+    assert len(labels) == 15 and len(set(labels)) == len(labels)
 
 
 async def test_a_voice_message_gets_the_text_only_reply_without_the_front_desk() -> None:

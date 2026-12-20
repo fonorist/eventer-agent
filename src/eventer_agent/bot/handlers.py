@@ -45,11 +45,15 @@ Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 
 def menu_keyboard(texts: Texts) -> ReplyKeyboardMarkup:
     """The menu buttons under the input field. A tap sends the button's text as a message:
-    the first four go to Claude like typed text (the prompt says what they ask for); "add
-    expense" and "help" are answered here at once (LOCAL_BUTTONS)."""
+    the first four go to Claude like typed text (the prompt says what they ask for); "help"
+    is answered here at once (LOCAL_BUTTONS). Adding things is typing - the grey
+    placeholder in the empty input field shows how."""
     labels = menu_labels(texts)
     return ReplyKeyboardMarkup(
-        [list(labels[:3]), list(labels[3:])], resize_keyboard=True, is_persistent=True
+        [list(labels[:3]), list(labels[3:])],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder=texts.menu_placeholder,
     )
 
 
@@ -59,11 +63,7 @@ def menu_keyboard(texts: Texts) -> ReplyKeyboardMarkup:
 # replies; /help instead goes by the app's language - there's no label to go by).
 # The answer brings no keyboard: whoever has the menu keeps it (it's persistent), and
 # someone without an account who types a label exactly doesn't get one.
-LOCAL_BUTTONS: dict[str, str] = {
-    label: answer
-    for texts in TEXTS.values()
-    for label, answer in ((texts.menu_expense, texts.expense_hint), (texts.menu_help, texts.help))
-}
+LOCAL_BUTTONS: dict[str, str] = {texts.menu_help: texts.help for texts in TEXTS.values()}
 
 
 def _front(context: ContextTypes.DEFAULT_TYPE) -> Front:
