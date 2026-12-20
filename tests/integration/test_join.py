@@ -2366,20 +2366,35 @@ async def test_a_slow_santa_lookup_costs_only_its_own_budget(
 async def test_a_slow_history_write_still_sends_the_notices(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Arrange - the history write is over its limit
+    """Through the REAL run_in_session with the database really stuck (CLAUDE.md): another
+    connection holds the write lock right before the history write. The stage's limit
+    must really stop waiting - SQLite alone would wait 5 s - and the messages still go."""
+    # Arrange
     desk = _expense_desk(agent_db, admin, gateway)
     _, event_id, dana_id = await _owner_and_dana(desk, gateway)
-    monkeypatch.setattr(front_module, "BOOKKEEPING_SECONDS", 0.2)
+    monkeypatch.setattr(front_module, "BOOKKEEPING_SECONDS", 0.3)
+    blocker = agent_db.raw_connection()
+    real_add_many = desk.history.add_many
 
-    async def slow(turns: Any) -> None:
-        await anyio.sleep(5)
+    async def add_while_locked(turns: Any) -> None:
+        blocker.cursor().execute("BEGIN IMMEDIATE")
+        await real_add_many(turns)
 
-    monkeypatch.setattr(desk.history, "add_many", slow)
+    monkeypatch.setattr(desk.history, "add_many", add_while_locked)
 
     # Act
-    reply = await _tap(desk, calls("record_payment", event_id=event_id, amount=50, to_user=dana_id))
+    try:
+        started = time.monotonic()
+        reply = await _tap(
+            desk, calls("record_payment", event_id=event_id, amount=50, to_user=dana_id)
+        )
+        waited = time.monotonic() - started
+    finally:
+        blocker.rollback()
+        blocker.close()
 
     # Assert
-    assert reply.notices == (
-        Notice(DANA, HE.notice_paid_you.format(who="George", amount="₪50.00")),
+    assert (reply.notices, waited < 3) == (
+        (Notice(DANA, HE.notice_paid_you.format(who="George", amount="₪50.00")),),
+        True,
     )

@@ -55,7 +55,11 @@ class DbHistory:
             )
             for turn in turns
         ]
-        await run_in_session(self._engine, lambda session: session.add_all(rows))
+        # Abandoned at the caller's limit: notice turns are inserts that already skip the
+        # recipients' locks; landing a moment late is harmless (CLAUDE.md).
+        await run_in_session(
+            self._engine, lambda session: session.add_all(rows), abandon_on_cancel=True
+        )
 
     async def forget_chat(self, chat_id: int) -> None:
         """/reset: Claude starts over; the rows stay (eval material, deleted after Jan 31)."""

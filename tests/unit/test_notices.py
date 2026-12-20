@@ -140,3 +140,35 @@ def test_null_fields_tell_nobody_or_stay_empty_never_raise() -> None:
         "",
         "",
     )
+
+
+def test_grouping_one_message_per_person_never_the_tapper() -> None:
+    """front._group: no I/O, so it's tested on its own."""
+    # Arrange
+    from eventer_agent.accounts import Contact
+    from eventer_agent.front import _group  # pyright: ignore[reportPrivateUsage]
+    from eventer_agent.notices import Notice
+
+    contacts = {
+        "usr_dana": Contact(2, "Dana", "ru"),
+        "usr_george": Contact(1, "George", "en"),
+    }
+    beer = {"who": "George", "what": "Beer", "amount": "₪20", "share": "₪10"}
+    tells = [
+        Tell("usr_dana", "notice_share", beer),
+        Tell("usr_dana", "notice_share", beer),  # a second, equal expense
+        Tell("usr_dana", "notice_santa"),
+        Tell("usr_dana", "notice_santa"),  # the same draw twice
+        Tell("usr_george", "notice_share", beer),  # the tapper
+        Tell("usr_nobody", "notice_santa"),  # no account here
+    ]
+
+    # Act
+    notices, people = _group(tells, contacts, tapper=1)
+
+    # Assert
+    share = TEXTS["ru"].notice_share.format(**beer)
+    assert (notices, list(people)) == (
+        (Notice(2, f"{share}\n{share}\n{TEXTS['ru'].notice_santa}"),),
+        [2],
+    )

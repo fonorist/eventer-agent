@@ -94,7 +94,8 @@ class DbAccounts:
                 for person in people
             }
 
-        return await run_in_session(self._engine, read)
+        # A pure read: stopping at the caller's limit is always harmless (notices.py).
+        return await run_in_session(self._engine, read, abandon_on_cancel=True)
 
     # --- sign-up steps ---------------------------------------------------------------------
 
