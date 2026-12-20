@@ -1,0 +1,38 @@
+# Wakes the hosted bot every morning, before the keep-alive pings start (cron-job.org,
+# every 10 min from 08:00 Israel time). Those pings can't WAKE a sleeping Render free
+# service: Render answers them with its big "Application loading" page, cron-job.org cuts
+# it off ("output too large") and the service never starts (found 2026-12-17..20). curl
+# reads the whole answer and asks again until the bot itself answers - like a browser.
+#
+# The bot's address is a repository VARIABLE (Settings -> Secrets and variables ->
+# Actions -> Variables: BOT_HEALTH_URL = https://<the bot>/health), not in the repo: a
+# public address invites strangers to burn the free hours.
+# GitHub may start a scheduled run late (minutes, at busy times up to an hour): fine here.
+name: Wake the bot
+
+on:
+  schedule:
+    - cron: "30 5 * * *" # 07:30 Israel in winter (UTC+2)
+  workflow_dispatch: # "Run workflow" button, to wake it by hand
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Ask until the bot answers
+        env:
+          URL: ${{ vars.BOT_HEALTH_URL }}
+        run: |
+          if [ -z "$URL" ]; then echo "BOT_HEALTH_URL is not set"; exit 1; fi
+          for try in $(seq 1 30); do
+            code=$(curl -s -o body.txt -w '%{http_code}' --max-time 90 "$URL" || true)
+            if [ "$code" = "200" ] && grep -q '"status"' body.txt; then
+              echo "awake after $try tries"
+              exit 0
+            fi
+            echo "try $try: HTTP $code"
+            sleep 15
+          done
+          echo "the bot didn't wake up in time"
+          exit 1
