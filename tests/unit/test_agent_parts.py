@@ -1,6 +1,7 @@
 """Small agent pieces: tool conversion, prompt + context note, bot texts, chat history,
 gateway helpers."""
 
+import re
 from dataclasses import fields
 from datetime import date
 from string import Formatter
@@ -29,7 +30,7 @@ from eventer_agent.agent.prompts import (
     today_in_israel,
     user_turn,
 )
-from eventer_agent.agent.texts import TEXTS, lang_of, readable
+from eventer_agent.agent.texts import MENU_LABELS, TEXTS, lang_of, readable
 from eventer_agent.agent.tools import to_claude_tools
 from eventer_agent.gateway.mcp_client import (
     REQUEST_TIMEOUT_SECONDS,
@@ -375,3 +376,21 @@ def test_the_system_prompt_gives_the_invite_link_format_when_the_bot_is_known() 
         assert "t.me" not in unknown and "send the code in a private chat" in unknown
     with check:  # no placeholder left, and the made-up "name comes from Telegram" is ruled out
         assert "{" not in known and "can't be changed yet" in known
+
+
+def test_the_prompts_menu_button_examples_are_real_button_texts() -> None:
+    """The prompt quotes button texts by hand (it's byte-stable): a renamed label must
+    show up here, not quietly leave Claude with stale examples."""
+    # Arrange - the menu line, up to the next rule
+    line = SYSTEM_PROMPT.split("- Menu buttons:", 1)[1].split("\n- ", 1)[0]
+    buttons, normal = line.split("Anything more", 1)
+
+    # Act
+    examples = re.findall(r'"([^"]+)"', buttons)
+    counter_examples = re.findall(r'"([^"]+)"', normal)
+
+    # Assert - one example per language at least, and the "normal message" isn't a label
+    with check:
+        assert examples and set(examples) <= MENU_LABELS
+    with check:
+        assert counter_examples and not set(counter_examples) & MENU_LABELS

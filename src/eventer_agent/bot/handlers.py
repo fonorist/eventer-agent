@@ -22,7 +22,7 @@ from telegram.constants import ChatAction, ChatType
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
-from eventer_agent.agent.texts import MENU_LABELS, TEXTS, Texts, lang_of, menu_labels
+from eventer_agent.agent.texts import TEXTS, Texts, lang_of, menu_labels
 from eventer_agent.bot.render import split_for_telegram
 from eventer_agent.front import Front, Reply, Visitor
 
@@ -57,13 +57,13 @@ def menu_keyboard(texts: Texts) -> ReplyKeyboardMarkup:
 # read or changed). Matched by their exact text in every language, and answered in the
 # BUTTON's language (the keyboard the person sees is in the language of their account's
 # replies; /help instead goes by the app's language - there's no label to go by).
-# label -> (the keyboard's texts, the answer)
-LOCAL_BUTTONS: dict[str, tuple[Texts, str]] = {
-    label: (texts, answer)
+# The answer brings no keyboard: whoever has the menu keeps it (it's persistent), and
+# someone without an account who types a label exactly doesn't get one.
+LOCAL_BUTTONS: dict[str, str] = {
+    label: answer
     for texts in TEXTS.values()
     for label, answer in ((texts.menu_expense, texts.expense_hint), (texts.menu_help, texts.help))
 }
-assert set(LOCAL_BUTTONS) <= MENU_LABELS
 
 
 def _front(context: ContextTypes.DEFAULT_TYPE) -> Front:
@@ -258,9 +258,8 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message, user = update.effective_message, update.effective_user
     if message is None or user is None or not message.text:
         return
-    if (local := LOCAL_BUTTONS.get(message.text.strip())) is not None:
-        texts, answer = local
-        await message.reply_text(answer, reply_markup=menu_keyboard(texts))
+    if (answer := LOCAL_BUTTONS.get(message.text.strip())) is not None:
+        await message.reply_text(answer)
         return
     visitor = _visitor(message, user, message.text)
     async with keep_typing(context.bot, message.chat_id):

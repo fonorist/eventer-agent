@@ -20,7 +20,7 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest, Forbidden, NetworkError
 from telegram.ext import ContextTypes
 
-from eventer_agent.agent.texts import EN, HE, RU
+from eventer_agent.agent.texts import EN, HE, MENU_LABELS, RU
 from eventer_agent.bot import handlers
 from eventer_agent.front import Reply, Visitor
 from eventer_agent.notices import Notice
@@ -284,16 +284,16 @@ async def test_the_menu_stays_under_the_input_field() -> None:
 
 
 @pytest.mark.parametrize(
-    ("label", "answer", "texts"),
+    ("label", "answer"),
     [
-        (EN.menu_help, EN.help, EN),
-        (HE.menu_expense, HE.expense_hint, HE),
-        (RU.menu_expense, RU.expense_hint, RU),
-        (RU.menu_help, RU.help, RU),
+        (EN.menu_help, EN.help),
+        (HE.menu_expense, HE.expense_hint),
+        (RU.menu_expense, RU.expense_hint),
+        (RU.menu_help, RU.help),
     ],
 )
 async def test_the_help_and_add_expense_buttons_answer_at_once_without_claude(
-    label: str, answer: str, texts: Any
+    label: str, answer: str
 ) -> None:
     # Arrange - the keyboard's language, not the app's
     front = FakeFront()
@@ -305,8 +305,8 @@ async def test_the_help_and_add_expense_buttons_answer_at_once_without_claude(
     # Assert
     with check:
         assert front.calls == []
-    with check:
-        assert _sent(message) == [(answer, _menu(texts))]
+    with check:  # no keyboard: a member keeps theirs, a stranger typing a label gets none
+        message.reply_text.assert_awaited_once_with(answer)
 
 
 @pytest.mark.parametrize("label", [EN.menu_list, HE.menu_money, RU.menu_santa, EN.menu_guests])
@@ -320,6 +320,10 @@ async def test_the_other_menu_buttons_go_to_claude_like_typed_text(label: str) -
 
     # Assert
     assert [(kind, args[1]) for kind, args in front.calls] == [("text", label)]
+
+
+def test_every_button_answered_here_is_a_menu_button() -> None:
+    assert set(handlers.LOCAL_BUTTONS) <= MENU_LABELS
 
 
 def test_every_language_has_six_different_menu_buttons() -> None:
