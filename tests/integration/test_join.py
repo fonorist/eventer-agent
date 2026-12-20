@@ -146,7 +146,7 @@ async def test_the_owner_signs_up_without_an_invite_and_can_create_an_event(
     with check:
         assert asked == Reply(EN.ask_name, suggest_name="George")
     with check:
-        assert welcomed == Reply(EN.welcome_owner.format(name="George"), remove_keyboard=True)
+        assert welcomed == Reply(EN.welcome_owner.format(name="George"), menu=True)
     account = await desk.accounts.account_for(OWNER)
     assert account is not None
     event_id, _ = await _party_with_invite(gateway, account.token)
@@ -170,7 +170,7 @@ async def test_start_again_with_an_account_just_says_hello(desk: Desk) -> None:
     reply = await desk.front.on_start(_visitor(OWNER, "George"), None)
 
     # Assert
-    assert reply == Reply(EN.hello.format(name="George"))
+    assert reply == Reply(EN.hello.format(name="George"), menu=True)
 
 
 async def test_a_stranger_without_an_invite_gets_no_account(desk: Desk) -> None:
@@ -226,7 +226,7 @@ async def test_a_guest_joins_by_link_as_their_own_eventer_user(
     with check:
         assert confirm.text == EN.confirm_name.format(name="Dana K")
     with check:
-        assert joined == Reply(welcome, remove_keyboard=True)
+        assert joined == Reply(welcome, menu=True)
     with check:  # the host sees her, under the name she chose
         assert list(await _guests(gateway, host, event_id)) == ["George", "Dana K"]
     with check:  # the welcome is in her history; the invite code isn't repeated there
@@ -275,9 +275,7 @@ async def test_someone_with_an_account_joins_another_event_at_once(
 
     # Assert
     with check:
-        assert reply == Reply(
-            EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
-        )
+        assert reply == Reply(EN.joined.format(name="Dana", title="New Year party"), menu=True)
     with check:
         assert list(await _guests(gateway, host, second_id)) == ["Host", "Dana"]
 
@@ -295,7 +293,7 @@ async def test_opening_a_link_again_just_says_already_in(
 
     # Assert - no second food question, no duplicate history turn
     assert (reply, len(await desk.history.messages(DANA))) == (
-        Reply(EN.already_joined.format(title="New Year party")),
+        Reply(EN.already_joined.format(title="New Year party"), menu=True),
         turns_before,
     )
 
@@ -386,9 +384,7 @@ async def test_after_a_refused_code_a_real_link_joins_without_asking_the_name_ag
 
     # Assert - joined with the SAME eventer user (retries never pile up users)
     with check:
-        assert reply == Reply(
-            EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
-        )
+        assert reply == Reply(EN.joined.format(name="Dana", title="New Year party"), menu=True)
     with check:
         assert (await _guests(gateway, host, event_id))["Dana"] == first_user
 
@@ -434,7 +430,7 @@ async def test_change_asks_again_and_disables_the_old_yes(desk: Desk) -> None:
     with check:
         assert old_yes == Reply(EN.old_button)
     with check:
-        assert welcomed == Reply(EN.welcome_owner.format(name="Georgy"), remove_keyboard=True)
+        assert welcomed == Reply(EN.welcome_owner.format(name="Georgy"), menu=True)
 
 
 async def test_a_typed_name_is_not_saved_until_yes(desk: Desk) -> None:
@@ -465,7 +461,7 @@ async def test_yes_tapped_twice_doesnt_sign_up_twice(desk: Desk) -> None:
     again = await desk.front.on_name_confirmed(_visitor(OWNER, "George"), asked.confirm_name or 0)
 
     # Assert
-    assert again == Reply(EN.hello.format(name="Georgy"))
+    assert again == Reply(EN.hello.format(name="Georgy"), menu=True)
 
 
 async def test_yes_or_change_without_a_sign_up_is_an_old_button(desk: Desk) -> None:
@@ -530,9 +526,7 @@ async def test_a_join_that_fails_is_tried_again_with_the_next_message(
     with check:
         assert failed == Reply(EN.planner_trouble)
     with check:
-        assert retried == Reply(
-            EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
-        )
+        assert retried == Reply(EN.joined.format(name="Dana", title="New Year party"), menu=True)
     with check:
         assert "Dana" in await _guests(gateway, host, event_id)
     with check:
@@ -850,9 +844,7 @@ async def test_a_server_hiccup_during_the_first_join_keeps_the_invite(
     with check:
         assert kept is not None and kept.invite_code == code
     with check:
-        assert retried == Reply(
-            EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
-        )
+        assert retried == Reply(EN.joined.format(name="Dana", title="New Year party"), menu=True)
     with check:
         assert "Dana" in await _guests(gateway, host, event_id)
 
@@ -1015,9 +1007,7 @@ async def test_a_typed_code_after_a_refused_one_joins_with_the_kept_eventer_user
     reply = await desk.front.on_text(_visitor(DANA), f"here: {code}")
 
     # Assert - no name question, straight in
-    assert reply == Reply(
-        EN.joined.format(name="Dana", title="New Year party"), remove_keyboard=True
-    )
+    assert reply == Reply(EN.joined.format(name="Dana", title="New Year party"), menu=True)
 
 
 @pytest.mark.parametrize(

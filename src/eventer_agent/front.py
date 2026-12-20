@@ -93,6 +93,9 @@ class Reply:
     text: str
     suggest_name: str | None = None  # a one-tap keyboard button that sends this name
     remove_keyboard: bool = False  # the name keyboard is no longer needed
+    # The menu buttons under the input field (they replace the name keyboard): shown to
+    # people who can use the bot - after joining, on /start and /help
+    menu: bool = False
     confirm_name: int | None = None  # "Yes" / "Change" buttons for proposal number N
     confirm_forget: int | None = None  # a "Yes, delete" button, asked at this unix time
     confirm_action: int | None = None  # Confirm / Cancel for this waiting action (actions.py)
@@ -209,7 +212,7 @@ class Front:
                 account = await self._accounts.account_for(visitor.user_id)
                 if account is not None:
                     if payload is None:
-                        return self._text(visitor, "hello", name=account.display_name)
+                        return self._hello(visitor, account.display_name)
                     return await self._join_more(
                         visitor, account.token, account.display_name, payload
                     )
@@ -419,7 +422,7 @@ class Front:
             with anyio.fail_after(self._timeout):
                 account = await self._accounts.account_for(visitor.user_id)
                 if account is not None:  # tapped twice
-                    return self._text(visitor, "hello", name=account.display_name)
+                    return self._hello(visitor, account.display_name)
                 signup = await self._accounts.signup_of(visitor.user_id)
                 if (
                     signup is None
@@ -651,7 +654,7 @@ class Front:
         log.info("owner signed up: telegram_user=%s", visitor.user_id)
         return Reply(
             TEXTS[visitor.lang].welcome_owner.format(name=account.display_name),
-            remove_keyboard=True,
+            menu=True,
         )
 
     # --- joining ----------------------------------------------------------------------------
@@ -660,7 +663,7 @@ class Front:
         """Someone with an account opened another invite link."""
         outcome, title = await self._attempt_join(token, code)
         if outcome == "already":
-            return self._text(visitor, "already_joined", title=title)
+            return replace(self._text(visitor, "already_joined", title=title), menu=True)
         if outcome == "trouble":
             log.warning("join failed on the server: telegram_user=%s", visitor.user_id)
             return self._text(visitor, "planner_trouble")
@@ -688,7 +691,7 @@ class Front:
         # Saved as a normal turn, so Claude's next answer knows what just happened.
         turn = user_turn(name=name, today=self._today(), chat="private", text=JOIN_TURN_TEXT)
         await self._history.add(visitor.chat_id, visitor.user_id, turn, welcome)
-        return Reply(welcome, remove_keyboard=True)
+        return Reply(welcome, menu=True)
 
     # --- small helpers ----------------------------------------------------------------------
 
@@ -698,6 +701,9 @@ class Front:
     def _ask_name(self, visitor: Visitor, key: Literal["ask_name", "ask_name_short"]) -> Reply:
         text = getattr(TEXTS[visitor.lang], key)
         return Reply(text, suggest_name=_usable_name(visitor.telegram_name))
+
+    def _hello(self, visitor: Visitor, name: str) -> Reply:
+        return Reply(TEXTS[visitor.lang].hello.format(name=name), menu=True)
 
     def _not_open(self, visitor: Visitor) -> Reply:
         return Reply(TEXTS[visitor.lang].not_open.format(user_id=visitor.user_id))

@@ -222,15 +222,100 @@ async def test_chat_ignores_a_message_without_text() -> None:
     assert (front.calls, message.reply_text.await_count) == ([], 0)
 
 
-async def test_help_is_in_the_persons_language() -> None:
+def _menu(texts: Any) -> Any:
+    return (
+        "keyboard",
+        [
+            [texts.menu_list, texts.menu_money, texts.menu_santa],
+            [texts.menu_guests, texts.menu_expense, texts.menu_help],
+        ],
+        (True, None),
+    )
+
+
+@pytest.mark.parametrize(("chat_type", "menu"), [("private", True), ("group", False)])
+async def test_help_is_in_the_persons_language_with_the_menu_in_a_private_chat(
+    chat_type: str, menu: bool
+) -> None:
     # Arrange
     update, message = _update("/help", language_code="he")
+    message.chat = SimpleNamespace(type=chat_type)
 
     # Act
     await handlers.help_command(update, _context(FakeFront())[0])
 
     # Assert
-    message.reply_text.assert_awaited_once_with(HE.help)
+    assert _sent(message) == [(HE.help, _menu(HE) if menu else None)]
+
+
+async def test_the_menu_stays_under_the_input_field() -> None:
+    # Arrange
+    update, message = _update()
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(Reply("Welcome!", menu=True)))[0])
+
+    # Assert
+    with check:
+        assert _sent(message) == [("Welcome!", _menu(EN))]
+    with check:
+        assert message.reply_text.await_args.kwargs["reply_markup"].is_persistent is True
+
+
+@pytest.mark.parametrize(
+    ("label", "answer", "texts"),
+    [
+        (EN.menu_help, EN.help, EN),
+        (HE.menu_expense, HE.expense_hint, HE),
+        (RU.menu_expense, RU.expense_hint, RU),
+        (RU.menu_help, RU.help, RU),
+    ],
+)
+async def test_the_help_and_add_expense_buttons_answer_at_once_without_claude(
+    label: str, answer: str, texts: Any
+) -> None:
+    # Arrange - the keyboard's language, not the app's
+    front = FakeFront()
+    update, message = _update(label, language_code="en")
+
+    # Act
+    await handlers.chat(update, _context(front)[0])
+
+    # Assert
+    with check:
+        assert front.calls == []
+    with check:
+        assert _sent(message) == [(answer, _menu(texts))]
+
+
+@pytest.mark.parametrize("label", [EN.menu_list, HE.menu_money, RU.menu_santa, EN.menu_guests])
+async def test_the_other_menu_buttons_go_to_claude_like_typed_text(label: str) -> None:
+    # Arrange
+    front = FakeFront()
+    update, _ = _update(label)
+
+    # Act
+    await handlers.chat(update, _context(front)[0])
+
+    # Assert
+    assert [(kind, args[1]) for kind, args in front.calls] == [("text", label)]
+
+
+def test_every_language_has_six_different_menu_buttons() -> None:
+    labels = [
+        getattr(texts, field)
+        for texts in (EN, HE, RU)
+        for field in (
+            "menu_list",
+            "menu_money",
+            "menu_santa",
+            "menu_guests",
+            "menu_expense",
+            "menu_help",
+        )
+    ]
+    # Different everywhere, so a tap is never read as another button
+    assert len(set(labels)) == len(labels)
 
 
 async def test_a_voice_message_gets_the_text_only_reply_without_the_front_desk() -> None:

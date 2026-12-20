@@ -43,14 +43,22 @@ def menu_commands(lang: Lang) -> list[BotCommand]:
 
 
 async def set_menu(app: Application) -> None:
-    """At startup: the command menu in each language (English for every other one).
-    A failure only costs the menu, never the bot."""
+    """At startup: the command menu and the bot's profile texts in each language (English
+    for every other one). A failure only costs that part, never the bot."""
     try:
         await app.bot.set_my_commands(menu_commands("en"))
         for lang in ("he", "ru"):
             await app.bot.set_my_commands(menu_commands(lang), language_code=lang)
     except TelegramError as error:
         log.warning("command menu not set: error=%s", type(error).__name__)
+    try:
+        profiles: tuple[tuple[Lang, str | None], ...] = (("en", None), ("he", "he"), ("ru", "ru"))
+        for lang, code in profiles:
+            texts = TEXTS[lang]
+            await app.bot.set_my_description(texts.description, language_code=code)
+            await app.bot.set_my_short_description(texts.about, language_code=code)
+    except TelegramError as error:
+        log.warning("bot profile not set: error=%s", type(error).__name__)
 
 
 def acted_on(app: Application, update: object) -> bool:

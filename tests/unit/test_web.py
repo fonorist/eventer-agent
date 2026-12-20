@@ -56,6 +56,12 @@ class FakeBot:
     async def set_my_commands(self, commands: Any, language_code: str | None = None) -> None:
         self.menus += 1
 
+    async def set_my_description(self, text: str, language_code: str | None = None) -> None:
+        pass
+
+    async def set_my_short_description(self, text: str, language_code: str | None = None) -> None:
+        pass
+
 
 class FakeApplication:
     """What web.py uses of python-telegram-bot's Application."""

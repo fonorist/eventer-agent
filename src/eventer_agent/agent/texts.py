@@ -99,6 +99,18 @@ class Texts:
     cmd_help: str
     cmd_reset: str
     cmd_forget: str
+    # The menu buttons under the input field in a private chat (bot/handlers.py). The
+    # first four go to Claude as typed text; "add expense" and "help" answer at once.
+    menu_list: str
+    menu_money: str
+    menu_santa: str
+    menu_guests: str
+    menu_expense: str
+    menu_help: str
+    expense_hint: str  # the answer to "add expense": how to write one
+    # The bot's profile, set at startup (bot/application.py)
+    about: str  # the short text on the bot's profile, at most 120 characters
+    description: str  # what people see before they press Start, at most 512 characters
 
 
 EN = Texts(
@@ -161,10 +173,15 @@ EN = Texts(
     ),
     hello="Hi {name}! Just write to me in plain words. /help shows what I can do.",
     help=(
-        "I'm EventerBot. I help plan the party: who brings what, the shopping list, shared "
-        "expenses and a Secret Santa. Just write to me in plain words.\n\n"
-        "Commands:\n"
-        "/help - this message\n"
+        "I'm EventerBot, I help plan the party. Write to me in plain words (English, Hebrew "
+        "or Russian), or tap the buttons below. For example:\n"
+        "• what should I bring?\n"
+        "• I'll bring 2 bottles of wine\n"
+        "• add chips and cola to the list\n"
+        "• pizza 200, split with everyone\n"
+        "• who owes whom?\n"
+        "• who is my Santa target?\n\n"
+        "Money, Santa and deleting things wait for your tap on ✅ Confirm.\n\n"
         "/reset - forget our recent conversation\n"
         "/forget - delete your messages and your account here\n\n"
         "I send your messages to Claude (Anthropic's AI) to answer them, and keep them until "
@@ -213,6 +230,26 @@ EN = Texts(
     cmd_help="What I can do",
     cmd_reset="Forget our recent conversation",
     cmd_forget="Delete your messages and account here",
+    menu_list="🛒 Shopping list",
+    menu_money="💰 Who owes whom",
+    menu_santa="🎅 My Santa",
+    menu_guests="👥 Guests",
+    menu_expense="➕ Add expense",
+    menu_help="❓ Help",
+    expense_hint=(
+        "Write what was paid and who shares it, for example:\n"
+        "• pizza 200, split with everyone\n"
+        "• I paid 150 for wine, split with Dana and Max\n"
+        "• I paid Max back 50\n"
+        "I'll show it with a ✅ Confirm button first."
+    ),
+    about="Party planner: who brings what, the shopping list, shared expenses, Secret Santa.",
+    description=(
+        "I help friends plan a party: who brings what, the shopping list, shared expenses "
+        "and who owes whom, and a private Secret Santa. To join, open the invite link from "
+        "the party's host.\n\n"
+        "Messages go to Claude (Anthropic's AI) to answer them and are kept until Jan 31."
+    ),
 )
 
 HE = Texts(
@@ -263,10 +300,15 @@ HE = Texts(
     ),
     hello="היי {name}! פשוט כתבו לי במילים רגילות. ‎/help מראה מה אני יודע לעשות.",
     help=(
-        "אני EventerBot. אני עוזר לתכנן את המסיבה: מי מביא מה, רשימת הקניות, הוצאות משותפות "
-        "וסנטה סודי. פשוט כתבו לי במילים רגילות.\n\n"
-        "פקודות:\n"
-        "/help - ההודעה הזו\n"
+        "אני EventerBot, אני עוזר לתכנן את המסיבה. כתבו לי במילים רגילות (עברית, רוסית או "
+        "אנגלית), או לחצו על הכפתורים למטה. למשל:\n"
+        "• מה כדאי לי להביא?\n"
+        "• אביא 2 בקבוקי יין\n"
+        "• תוסיף צ'יפס וקולה לרשימה\n"
+        "• פיצה 200, לחלק בין כולם\n"
+        "• מי חייב למי?\n"
+        "• למי אני הסנטה הסודי?\n\n"
+        "כסף, סנטה ומחיקות מחכים ללחיצה שלכם על ✅ לאשר.\n\n"
         "/reset - לשכוח את השיחה האחרונה שלנו\n"
         "/forget - למחוק את ההודעות והחשבון שלך כאן\n\n"
         "אני שולח את ההודעות שלך ל-Claude (הבינה המלאכותית של Anthropic) כדי לענות עליהן, "
@@ -308,6 +350,26 @@ HE = Texts(
     cmd_help="מה אני יודע לעשות",
     cmd_reset="לשכוח את השיחה האחרונה שלנו",
     cmd_forget="למחוק את ההודעות והחשבון שלך כאן",
+    menu_list="🛒 רשימת קניות",
+    menu_money="💰 מי חייב למי",
+    menu_santa="🎅 הסנטה שלי",
+    menu_guests="👥 אורחים",
+    menu_expense="➕ הוספת הוצאה",
+    menu_help="❓ עזרה",
+    expense_hint=(
+        "כתבו מה שולם ועם מי מתחלקים, למשל:\n"
+        "• פיצה 200, לחלק בין כולם\n"
+        "• שילמתי 150 על יין, לחלק עם דנה ומקס\n"
+        "• החזרתי למקס 50\n"
+        "קודם אראה את זה עם כפתור ✅ לאשר."
+    ),
+    about="מתכנן מסיבות: מי מביא מה, רשימת קניות, הוצאות משותפות, סנטה סודי.",
+    description=(
+        "אני עוזר לחברים לתכנן מסיבה: מי מביא מה, רשימת הקניות, הוצאות משותפות ומי חייב "
+        "למי, וסנטה סודי פרטי. כדי להצטרף, פתחו את קישור ההזמנה ממארח המסיבה.\n\n"
+        "ההודעות נשלחות ל-Claude (הבינה המלאכותית של Anthropic) כדי לענות עליהן, ונשמרות עד "
+        "31 בינואר."
+    ),
 )
 
 RU = Texts(
@@ -373,10 +435,15 @@ RU = Texts(
     ),
     hello="Привет, {name}! Просто пиши мне обычными словами. /help покажет, что я умею.",
     help=(
-        "Я EventerBot. Помогаю планировать вечеринку: кто что приносит, список покупок, общие "
-        "расходы и Тайный Санта. Просто пиши мне обычными словами.\n\n"
-        "Команды:\n"
-        "/help - это сообщение\n"
+        "Я EventerBot, помогаю планировать вечеринку. Пиши мне обычными словами (по-русски, "
+        "на иврите или по-английски) или жми кнопки внизу. Например:\n"
+        "• что мне принести?\n"
+        "• я принесу 2 бутылки вина\n"
+        "• добавь чипсы и колу в список\n"
+        "• пицца 200, делим на всех\n"
+        "• кто кому должен?\n"
+        "• кому я Тайный Санта?\n\n"
+        "Деньги, Санта и удаление ждут, пока ты нажмёшь ✅ Подтвердить.\n\n"
         "/reset - забыть наш недавний разговор\n"
         "/forget - удалить твои сообщения и аккаунт здесь\n\n"
         "Я отправляю твои сообщения Claude (ИИ от Anthropic), чтобы ответить на них, и храню "
@@ -426,6 +493,27 @@ RU = Texts(
     cmd_help="Что я умею",
     cmd_reset="Забыть наш недавний разговор",
     cmd_forget="Удалить твои сообщения и аккаунт здесь",
+    menu_list="🛒 Список покупок",
+    menu_money="💰 Кто кому должен",
+    menu_santa="🎅 Мой Санта",
+    menu_guests="👥 Гости",
+    menu_expense="➕ Добавить расход",
+    menu_help="❓ Помощь",
+    expense_hint=(
+        "Напиши, за что заплатили и с кем делим, например:\n"
+        "• пицца 200, делим на всех\n"
+        "• я заплатил(а) 150 за вино, делим с Даной и Максом\n"
+        "• я вернул(а) Максу 50\n"
+        "Сначала я покажу это с кнопкой ✅ Подтвердить."
+    ),
+    about="Планировщик вечеринок: кто что приносит, список покупок, общие расходы, Тайный Санта.",
+    description=(
+        "Помогаю друзьям планировать вечеринку: кто что приносит, список покупок, общие "
+        "расходы и кто кому должен, и Тайный Санта. Чтобы присоединиться, открой ссылку-"
+        "приглашение от организатора.\n\n"
+        "Сообщения отправляются Claude (ИИ от Anthropic), чтобы ответить на них, и хранятся "
+        "до 31 января."
+    ),
 )
 
 TEXTS: dict[Lang, Texts] = {"en": EN, "he": HE, "ru": RU}
