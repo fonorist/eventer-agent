@@ -49,7 +49,7 @@ from eventer_agent.agent.errors import failure_message, where
 from eventer_agent.agent.history import History, NewTurn
 from eventer_agent.agent.loop import Progress, Proposal
 from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, user_turn
-from eventer_agent.agent.texts import TEXTS, Lang
+from eventer_agent.agent.texts import MENU_LABELS, TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
 from eventer_agent.notices import GUESTS_LOOKUP, Notice, Tell, santa_tells, who_to_tell
@@ -174,6 +174,20 @@ class Front:
     async def on_text(self, visitor: Visitor, text: str) -> Reply:
         async with self._serial(visitor.chat_id):
             return await self._on_text(visitor, text)
+
+    async def on_help(self, visitor: Visitor) -> Reply:
+        """/help in a private chat: the help, with the menu buttons only for someone with an
+        account - in the middle of signing up a button's text would be taken as the name,
+        and without an account every button only says "open the invite link"."""
+        async with self._serial(visitor.chat_id):
+            texts = TEXTS[visitor.lang]
+            try:
+                with anyio.fail_after(self._timeout):
+                    account = await self._accounts.account_for(visitor.user_id)
+            except Exception as error:  # noqa: BLE001 - the help itself never fails
+                log.warning("help without menu: error=%s at %s", type(error).__name__, where(error))
+                return Reply(texts.help)
+            return Reply(texts.help, menu=account is not None)
 
     async def on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
         async with self._serial(visitor.chat_id):
@@ -767,9 +781,10 @@ def invite_code_in(text: str) -> str | None:
 
 def _usable_name(text: str) -> str | None:
     """A display name from what the person typed (or their Telegram name), or None if it
-    can't be one: a command, empty, too long, or a sentence (asked again rather than cut)."""
-    if text.strip().startswith("/"):
-        return None
+    can't be one: a command, a menu button, empty, too long, or a sentence (asked again
+    rather than cut)."""
+    if text.strip().startswith("/") or text.strip() in MENU_LABELS:
+        return None  # a command, or a menu button tapped instead of typing a name
     name = clean_name(text)
     words = text.split()
     if name == UNNAMED or len(" ".join(words)) > DISPLAY_NAME_MAX:

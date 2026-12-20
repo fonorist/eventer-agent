@@ -22,7 +22,7 @@ from telegram.constants import ChatAction, ChatType
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
-from eventer_agent.agent.texts import TEXTS, Lang, Texts, lang_of
+from eventer_agent.agent.texts import MENU_LABELS, TEXTS, Texts, lang_of, menu_labels
 from eventer_agent.bot.render import split_for_telegram
 from eventer_agent.front import Front, Reply, Visitor
 
@@ -47,24 +47,23 @@ def menu_keyboard(texts: Texts) -> ReplyKeyboardMarkup:
     """The menu buttons under the input field. A tap sends the button's text as a message:
     the first four go to Claude like typed text (the prompt says what they ask for); "add
     expense" and "help" are answered here at once (LOCAL_BUTTONS)."""
+    labels = menu_labels(texts)
     return ReplyKeyboardMarkup(
-        [
-            [texts.menu_list, texts.menu_money, texts.menu_santa],
-            [texts.menu_guests, texts.menu_expense, texts.menu_help],
-        ],
-        resize_keyboard=True,
-        is_persistent=True,
+        [list(labels[:3]), list(labels[3:])], resize_keyboard=True, is_persistent=True
     )
 
 
 # The menu buttons answered without Claude: nothing is counted, no chat lock (nothing is
-# read or changed). Matched by their exact text in every language - the keyboard a person
-# sees may be in another language than their last message.
-LOCAL_BUTTONS: dict[str, tuple[Lang, str]] = {
-    label: (lang, answer)
-    for lang, texts in TEXTS.items()
-    for label, answer in ((texts.menu_expense, "expense_hint"), (texts.menu_help, "help"))
+# read or changed). Matched by their exact text in every language, and answered in the
+# BUTTON's language (the keyboard the person sees is in the language of their account's
+# replies; /help instead goes by the app's language - there's no label to go by).
+# label -> (the keyboard's texts, the answer)
+LOCAL_BUTTONS: dict[str, tuple[Texts, str]] = {
+    label: (texts, answer)
+    for texts in TEXTS.values()
+    for label, answer in ((texts.menu_expense, texts.expense_hint), (texts.menu_help, texts.help))
 }
+assert set(LOCAL_BUTTONS) <= MENU_LABELS
 
 
 def _front(context: ContextTypes.DEFAULT_TYPE) -> Front:
@@ -179,12 +178,15 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     message, user = update.effective_message, update.effective_user
     if message is None:
         return
+    # In a private chat the front desk decides: the menu buttons only for people with an
+    # account (someone signing up would send a button's text as their name). Never in a
+    # group: the buttons would show for everyone there.
+    if message.chat.type == ChatType.PRIVATE and user is not None:
+        visitor = _visitor(message, user)
+        await _send(message, await _front(context).on_help(visitor), visitor)
+        return
     lang = lang_of(user.language_code if user else None)
-    # The menu buttons come with it in a private chat (never in a group: they'd show for
-    # everyone there).
-    private = message.chat.type == ChatType.PRIVATE
-    markup = menu_keyboard(TEXTS[lang]) if private else None
-    await message.reply_text(TEXTS[lang].help, reply_markup=markup)
+    await message.reply_text(TEXTS[lang].help)
 
 
 async def not_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -257,9 +259,8 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message is None or user is None or not message.text:
         return
     if (local := LOCAL_BUTTONS.get(message.text.strip())) is not None:
-        lang, answer = local
-        texts = TEXTS[lang]
-        await message.reply_text(getattr(texts, answer), reply_markup=menu_keyboard(texts))
+        texts, answer = local
+        await message.reply_text(answer, reply_markup=menu_keyboard(texts))
         return
     visitor = _visitor(message, user, message.text)
     async with keep_typing(context.bot, message.chat_id):

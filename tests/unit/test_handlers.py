@@ -51,6 +51,10 @@ class FakeFront:
         self.calls.append(("forget_confirmed", (visitor, asked_at)))
         return Reply(EN.forgotten, remove_keyboard=True)
 
+    async def on_help(self, visitor: Visitor) -> Reply:
+        self.calls.append(("help", visitor))
+        return self.reply
+
     async def on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
         self.calls.append(("name_confirmed", (visitor, proposal)))
         return Reply("Welcome!", remove_keyboard=True)
@@ -233,19 +237,36 @@ def _menu(texts: Any) -> Any:
     )
 
 
-@pytest.mark.parametrize(("chat_type", "menu"), [("private", True), ("group", False)])
-async def test_help_is_in_the_persons_language_with_the_menu_in_a_private_chat(
-    chat_type: str, menu: bool
-) -> None:
+async def test_help_in_a_private_chat_asks_the_front_desk_about_the_menu() -> None:
     # Arrange
+    front = FakeFront(Reply(HE.help, menu=True))
     update, message = _update("/help", language_code="he")
-    message.chat = SimpleNamespace(type=chat_type)
+    message.chat = SimpleNamespace(type="private")
 
     # Act
-    await handlers.help_command(update, _context(FakeFront())[0])
+    await handlers.help_command(update, _context(front)[0])
 
     # Assert
-    assert _sent(message) == [(HE.help, _menu(HE) if menu else None)]
+    with check:
+        assert [(kind, visitor.lang) for kind, visitor in front.calls] == [("help", "he")]
+    with check:
+        assert _sent(message) == [(HE.help, _menu(HE))]
+
+
+async def test_help_in_a_group_is_the_plain_help_without_buttons() -> None:
+    # Arrange
+    front = FakeFront()
+    update, message = _update("/help", language_code="he")
+    message.chat = SimpleNamespace(type="group")
+
+    # Act
+    await handlers.help_command(update, _context(front)[0])
+
+    # Assert
+    with check:
+        assert front.calls == []
+    with check:
+        message.reply_text.assert_awaited_once_with(HE.help)
 
 
 async def test_the_menu_stays_under_the_input_field() -> None:

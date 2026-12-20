@@ -101,6 +101,9 @@ class Texts:
     cmd_forget: str
     # The menu buttons under the input field in a private chat (bot/handlers.py). The
     # first four go to Claude as typed text; "add expense" and "help" answer at once.
+    # Changing a label: Telegram keeps each person's OLD keyboard until it's replaced, so
+    # keep the old label in MENU_LABELS / LOCAL_BUTTONS until everyone has the new one
+    # (/start) - else an old ➕ / ❓ tap goes to Claude (works, but costs a message).
     menu_list: str
     menu_money: str
     menu_santa: str
@@ -174,7 +177,7 @@ EN = Texts(
     hello="Hi {name}! Just write to me in plain words. /help shows what I can do.",
     help=(
         "I'm EventerBot, I help plan the party. Write to me in plain words (English, Hebrew "
-        "or Russian), or tap the buttons below. For example:\n"
+        "or Russian). For example:\n"
         "• what should I bring?\n"
         "• I'll bring 2 bottles of wine\n"
         "• add chips and cola to the list\n"
@@ -301,7 +304,7 @@ HE = Texts(
     hello="היי {name}! פשוט כתבו לי במילים רגילות. ‎/help מראה מה אני יודע לעשות.",
     help=(
         "אני EventerBot, אני עוזר לתכנן את המסיבה. כתבו לי במילים רגילות (עברית, רוסית או "
-        "אנגלית), או לחצו על הכפתורים למטה. למשל:\n"
+        "אנגלית). למשל:\n"
         "• מה כדאי לי להביא?\n"
         "• אביא 2 בקבוקי יין\n"
         "• תוסיף צ'יפס וקולה לרשימה\n"
@@ -436,7 +439,7 @@ RU = Texts(
     hello="Привет, {name}! Просто пиши мне обычными словами. /help покажет, что я умею.",
     help=(
         "Я EventerBot, помогаю планировать вечеринку. Пиши мне обычными словами (по-русски, "
-        "на иврите или по-английски) или жми кнопки внизу. Например:\n"
+        "на иврите или по-английски). Например:\n"
         "• что мне принести?\n"
         "• я принесу 2 бутылки вина\n"
         "• добавь чипсы и колу в список\n"
@@ -517,6 +520,25 @@ RU = Texts(
 )
 
 TEXTS: dict[Lang, Texts] = {"en": EN, "he": HE, "ru": RU}
+
+
+def menu_labels(texts: Texts) -> tuple[str, ...]:
+    """The six menu buttons, in keyboard order (two rows of three)."""
+    return (
+        texts.menu_list,
+        texts.menu_money,
+        texts.menu_santa,
+        texts.menu_guests,
+        texts.menu_expense,
+        texts.menu_help,
+    )
+
+
+# Every menu button's text in every language: never a name (front.py), and the ones
+# answered without Claude are found by it (bot/handlers.py).
+MENU_LABELS: frozenset[str] = frozenset(
+    label for texts in TEXTS.values() for label in menu_labels(texts)
+)
 
 # Tools that change data, in plain words (for "I had already done this: ..."). Read-only
 # tools are never shown. A test checks every changing tool of the real server is here.

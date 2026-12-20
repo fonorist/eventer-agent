@@ -69,6 +69,15 @@ class RecentUpdates:
         return False
 
 
+async def _set_menu_quietly(application: Application) -> None:
+    """set_menu already logs Telegram's refusals; anything else is logged here by type and
+    place - a background task's error would otherwise only show at shutdown."""
+    try:
+        await set_menu(application)
+    except Exception as error:  # noqa: BLE001 - the menu never stops the bot
+        log.warning("menu not set: error=%s at %s", type(error).__name__, where(error))
+
+
 def build_web_app(
     application: Application, *, public_url: str, secret: str, keep_warm: KeepWarm
 ) -> Starlette:
@@ -100,7 +109,6 @@ def build_web_app(
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         try:
             await application.initialize()  # getMe: a checked token
-            await set_menu(application)  # post_init only runs under run_polling / run_webhook
             await application.bot.set_webhook(
                 url=public_url.rstrip("/") + WEBHOOK_PATH,
                 secret_token=secret,
@@ -115,13 +123,19 @@ def build_web_app(
         log.info("webhook set; answering at %s%s", public_url.rstrip("/"), WEBHOOK_PATH)
         # A plain background task, not a task group: yielding inside a task group from an
         # async generator is fragile (the lifespan is one).
-        warm = asyncio.get_running_loop().create_task(keep_warm.run())
+        loop = asyncio.get_running_loop()
+        warm = loop.create_task(keep_warm.run())
+        # The command menu and the profile texts (post_init only runs under run_polling /
+        # run_webhook): in the background, AFTER updates are taken - 9 Telegram calls that
+        # change only with a deploy must not delay the first answer after a wake-up.
+        menu = loop.create_task(_set_menu_quietly(application))
         try:
             yield
         finally:
-            warm.cancel()
-            with suppress(asyncio.CancelledError):
-                await warm
+            for task in (menu, warm):
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
             await application.stop()
             await application.shutdown()
 

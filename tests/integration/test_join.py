@@ -173,6 +173,42 @@ async def test_start_again_with_an_account_just_says_hello(desk: Desk) -> None:
     assert reply == Reply(EN.hello.format(name="George"), menu=True)
 
 
+async def test_help_shows_the_menu_only_to_someone_with_an_account(desk: Desk) -> None:
+    """Someone signing up would send a menu button's text as their name; a stranger's
+    buttons would all say "open the invite link"."""
+    # Arrange - Dana is asked for her name; George has an account
+    await desk.front.on_start(_visitor(DANA), None)
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    signing_up = await desk.front.on_help(_visitor(DANA))
+    stranger = await desk.front.on_help(_visitor(STRANGER))
+    george = await desk.front.on_help(_visitor(OWNER, "George"))
+
+    # Assert
+    assert (signing_up, stranger, george) == (
+        Reply(EN.help),
+        Reply(EN.help),
+        Reply(EN.help, menu=True),
+    )
+
+
+async def test_help_without_the_database_is_still_the_help(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange
+    desk = _desk(agent_db, admin, gateway)
+    agent_db.dispose()
+    with agent_db.begin() as connection:
+        connection.exec_driver_sql("DROP TABLE person")
+
+    # Act
+    reply = await desk.front.on_help(_visitor(OWNER))
+
+    # Assert
+    assert reply == Reply(EN.help)
+
+
 async def test_a_stranger_without_an_invite_gets_no_account(desk: Desk) -> None:
     """Nobody but the owner may sign up without an invite: protects the API credit."""
     # Act
@@ -473,8 +509,8 @@ async def test_yes_or_change_without_a_sign_up_is_an_old_button(desk: Desk) -> N
 
 @pytest.mark.parametrize(
     "bad_name",
-    ["/help", "   ", "x" * (DISPLAY_NAME_MAX + 1), "Create a party on Dec 31"],
-    ids=["command", "blank", "long", "sentence"],
+    ["/help", "   ", "x" * (DISPLAY_NAME_MAX + 1), "Create a party on Dec 31", RU.menu_list],
+    ids=["command", "blank", "long", "sentence", "menu button"],
 )
 async def test_a_name_that_cant_be_used_is_asked_again(desk: Desk, bad_name: str) -> None:
     # Arrange
