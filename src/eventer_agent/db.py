@@ -79,6 +79,18 @@ class Turn(AgentTable, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class PersonLang(AgentTable, table=True):
+    """The language a person last wrote in (texts.Lang), for messages the bot sends them
+    on its own (B4c: "Dana recorded that she paid you"). Its own table: Person is already
+    in production, and tables are never changed (see above). /forget deletes it."""
+
+    telegram_user_id: int = Field(
+        sa_column=Column(BigInteger, primary_key=True, autoincrement=False)
+    )
+    lang: str
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class AnswerCost(AgentTable, table=True):
     """One message that went to Claude (B4): it counts toward the person's daily limit,
     and holds what the answer cost in tokens. Written BEFORE Claude is called (an "answer

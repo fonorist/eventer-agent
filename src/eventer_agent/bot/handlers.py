@@ -93,12 +93,22 @@ def _markup(reply: Reply, texts: Texts) -> Markup | None:
 
 
 async def _send(message: Message, reply: Reply, visitor: Visitor) -> None:
-    """The reply, split for Telegram if long; buttons go on the last part."""
+    """The reply, split for Telegram if long; buttons go on the last part. Then the
+    notices to the other people involved, each to their own private chat."""
     parts = split_for_telegram(reply.text)
     markup = _markup(reply, TEXTS[visitor.lang])
     for index, part in enumerate(parts):
         last = index == len(parts) - 1
         await message.reply_text(part, reply_markup=markup if last else None)
+    for notice in reply.notices:
+        try:
+            await message.get_bot().send_message(chat_id=notice.telegram_user_id, text=notice.text)
+        except TelegramError as error:  # e.g. they blocked the bot: never the reply's problem
+            log.warning(
+                "notice not sent: telegram_user=%s error=%s",
+                notice.telegram_user_id,
+                type(error).__name__,
+            )
 
 
 @asynccontextmanager

@@ -36,17 +36,23 @@ from weakref import WeakValueDictionary
 
 import anyio
 
-from eventer_agent.accounts import DbAccounts, PendingSignup
+from eventer_agent.accounts import Contact, DbAccounts, PendingSignup
 from eventer_agent.actions import DbActions, Outcome, TakenCall
 from eventer_agent.agent.confirm_text import call_line, confirm_line
-from eventer_agent.agent.conversation import ANSWER_TIMEOUT_SECONDS, Conversation, Incoming
+from eventer_agent.agent.conversation import (
+    ANSWER_TIMEOUT_SECONDS,
+    Account,
+    Conversation,
+    Incoming,
+)
 from eventer_agent.agent.errors import failure_message, where
-from eventer_agent.agent.history import History
+from eventer_agent.agent.history import History, NewTurn
 from eventer_agent.agent.loop import Progress, Proposal
 from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, user_turn
 from eventer_agent.agent.texts import TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
+from eventer_agent.notices import GUESTS_LOOKUP, Notice, Tell, santa_tells, who_to_tell
 from eventer_agent.usage import DAILY_MESSAGE_LIMIT, DbUsage
 
 # Writing things down after the fact (cost, tap notes, outcomes): the reply waits for it.
@@ -90,6 +96,8 @@ class Reply:
     confirm_name: int | None = None  # "Yes" / "Change" buttons for proposal number N
     confirm_forget: int | None = None  # a "Yes, delete" button, asked at this unix time
     confirm_action: int | None = None  # Confirm / Cancel for this waiting action (actions.py)
+    # Messages to OTHER people's private chats, sent after this reply (notices.py)
+    notices: tuple[Notice, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -136,6 +144,8 @@ class Front:
         self._now = now
         # A lock lives while someone holds or waits for it; idle chats cost nothing.
         self._chat_locks: WeakValueDictionary[int, anyio.Lock] = WeakValueDictionary()
+        # The language last saved per person (in this process): saves a write per message.
+        self._langs: dict[int, Lang] = {}
 
     # --- entry points (bot/handlers.py) ---------------------------------------------------
     # Never two at once for the same chat: the sign-up steps read, change and write their row
@@ -232,6 +242,7 @@ class Front:
                             return await self._join_first(signing_up, signup)
                         return await self._without_invite(signing_up)
                     return await self._take_name(signing_up, text, signup)
+                await self._remember_lang(visitor)
                 # Has an account: counted BEFORE Claude is asked (usage.py). The owner pays
                 # for the party and has no limit, but is counted too (the party's cost).
                 cost_row = await self._usage.take(
@@ -267,6 +278,101 @@ class Front:
         if progress.proposal is None:
             return Reply(text)
         return await self._offer(visitor, text, progress.proposal, account.display_name)
+
+    async def _remember_lang(self, visitor: Visitor) -> None:
+        """For the bot's own messages to this person later (notices). Best effort, and only
+        when it changed since this process last wrote it (not a write per message)."""
+        if self._langs.get(visitor.user_id) == visitor.lang:
+            return
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                await self._accounts.set_lang(visitor.user_id, visitor.lang)
+            self._langs[visitor.user_id] = visitor.lang
+        except Exception as error:
+            log.error("language not saved: error=%s at %s", type(error).__name__, where(error))
+
+    async def _notices(
+        self, visitor: Visitor, account: Account, done: list[tuple[TakenCall, ToolOutcome]]
+    ) -> tuple[Notice, ...]:
+        """Messages for the other people the successful calls involve (notices.py): ONE per
+        person, one line per thing ("steaks" AND "cheese", two equal "beer ₪20" too), in
+        their own language, and into their own history so Claude can explain it. Never the
+        tapper; only people with an account here.
+
+        NOTHING here may raise: the calls have run, and an error would turn "Done" into
+        "something went wrong" - a double booking (CLAUDE.md). Each stage with I/O has its
+        OWN limit and try, none nested in another: a slow stage costs only its own part
+        (a slow Santa lookup can't cost the payment line; a slow history write can't stop
+        the messages). Worst case before "Done": about 3 x BOOKKEEPING_SECONDS."""
+        try:  # no I/O
+            tells = [
+                tell
+                for call, outcome in done
+                if not outcome.is_error
+                for tell in who_to_tell(call.tool, outcome.text, tapper=account.display_name)
+            ]
+        except Exception as error:
+            log.error("notices not worked out: error=%s at %s", type(error).__name__, where(error))
+            return ()
+        ok_calls = [call for call, outcome in done if not outcome.is_error]
+        tells.extend(await self._santa_tells(account, ok_calls))  # its own limit and try
+        if not tells:
+            return ()
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                contacts = await self._accounts.contacts(t.eventer_user_id for t in tells)
+            notices, people = _group(tells, contacts, visitor.user_id)  # no I/O
+        except Exception as error:
+            log.error("notices not built: error=%s at %s", type(error).__name__, where(error))
+            return ()
+        # Insert-only into THEIR histories, without their chat locks (see CLAUDE.md), all in
+        # one transaction: a draw for 20 guests is one round trip, not 20.
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                await self._history.add_many(
+                    [
+                        NewTurn(
+                            notice.telegram_user_id,
+                            notice.telegram_user_id,
+                            user_turn(
+                                name=people[notice.telegram_user_id].display_name,
+                                today=self._today(),
+                                chat="private",
+                                text="(no message from you: the bot told you this on its own)",
+                            ),
+                            notice.text,
+                        )
+                        for notice in notices
+                    ]
+                )
+        except Exception as error:  # the messages still go; Claude just won't know
+            log.error("notices not noted: error=%s at %s", type(error).__name__, where(error))
+        return notices
+
+    async def _santa_tells(self, account: Account, calls: list[TakenCall]) -> list[Tell]:
+        """After a draw: the event's guests (the draw's result has only a count). Its own
+        connection and limit: a slow or failing lookup costs only the Santa notices."""
+        events = list(
+            dict.fromkeys(
+                event_id
+                for call in calls
+                if call.tool == "santa_draw"
+                and isinstance(event_id := call.arguments.get("event_id"), str)
+            )
+        )
+        if not events:
+            return []
+        tells: list[Tell] = []
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                async with self._gateway.connect(account.token) as mcp:
+                    for event_id in events:
+                        guests = await mcp.call(GUESTS_LOOKUP, {"event_id": event_id})
+                        if not guests.is_error:
+                            tells.extend(santa_tells(guests.text))
+        except Exception as error:
+            log.error("santa guests not read: error=%s at %s", type(error).__name__, where(error))
+        return tells
 
     async def _waiting(self, visitor: Visitor) -> tuple[str, ...]:
         """The live button's lines, for Claude's note. Best effort: without them Claude only
@@ -400,7 +506,8 @@ class Front:
                 await self._finish(action.id, "unknown")
                 note = _tap_note(done, f"{broken.tool} broke off - it MAY have happened")
                 await self._note(visitor, name, note, text)
-                return Reply(text)
+                # The calls before the break did happen: their people are told.
+                return Reply(text, notices=await self._notices(visitor, account, done))
             log.error(
                 "confirmed action closed badly (all calls answered): error=%s at %s",
                 type(error).__name__,
@@ -419,7 +526,7 @@ class Front:
         result: Outcome = "refused" if all(refused) else "partial" if any(refused) else "done"
         await self._finish(action.id, result)
         await self._note(visitor, name, _tap_note(done), text)
-        return Reply(text)
+        return Reply(text, notices=await self._notices(visitor, account, done))
 
     async def _note(self, visitor: Visitor, name: str, note: str, bot_text: str) -> None:
         """A tap's outcome in the history, as a turn: Claude reads it next time. Best
@@ -451,6 +558,9 @@ class Front:
             log.error("cost not recorded: error=%s at %s", type(error).__name__, where(error))
 
     async def _on_forget_confirmed(self, visitor: Visitor) -> Reply:
+        # First, whatever happens next: once the language row may be gone, it must be
+        # written again (clearing too early costs one extra write at most).
+        self._langs.pop(visitor.user_id, None)
         try:
             with anyio.fail_after(self._timeout):
                 await self._accounts.forget(visitor.user_id)
@@ -574,6 +684,7 @@ class Front:
 
     async def _welcome(self, visitor: Visitor, name: str, title: str) -> Reply:
         welcome = TEXTS[visitor.lang].joined.format(name=name, title=title)
+        await self._remember_lang(visitor)
         # Saved as a normal turn, so Claude's next answer knows what just happened.
         turn = user_turn(name=name, today=self._today(), chat="private", text=JOIN_TURN_TEXT)
         await self._history.add(visitor.chat_id, visitor.user_id, turn, welcome)
@@ -683,3 +794,22 @@ ID = re.compile(r"\b(?:evt|usr|itm|exp|pay|inv)_[a-z0-9]+\b")
 def without_ids(text: str) -> str:
     """A server message for a person: its ids (evt_..., usr_...) mean nothing to them."""
     return ID.sub("…", text)
+
+
+def _group(
+    tells: list[Tell], contacts: dict[str, Contact], tapper: int
+) -> tuple[tuple[Notice, ...], dict[int, Contact]]:
+    """Tells -> one Notice per person (a line per tell, in their language). Two equal
+    expenses ARE two expenses; only a draw is the same news twice."""
+    lines: dict[int, list[str]] = {}
+    people: dict[int, Contact] = {}
+    for tell in tells:
+        contact = contacts.get(tell.eventer_user_id)
+        if contact is None or contact.telegram_user_id == tapper:
+            continue
+        text = getattr(TEXTS[contact.lang], tell.key).format(**tell.values)
+        mine = lines.setdefault(contact.telegram_user_id, [])
+        if tell.key != "notice_santa" or text not in mine:
+            mine.append(text)
+        people[contact.telegram_user_id] = contact
+    return tuple(Notice(user_id, "\n".join(lines[user_id])) for user_id in people), people

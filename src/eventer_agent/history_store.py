@@ -4,11 +4,13 @@ One Turn row per turn. Rows are kept until Jan 31 (history + eval material); Cla
 the last `max_turns` of a chat that are still `in_history` (/reset hides them).
 """
 
+from collections.abc import Sequence
+
 from anthropic.types import MessageParam
 from sqlalchemy import Engine
 from sqlmodel import Session, col, delete, select, update
 
-from eventer_agent.agent.history import MAX_TURNS
+from eventer_agent.agent.history import MAX_TURNS, NewTurn
 from eventer_agent.db import Turn, run_in_session
 
 
@@ -41,6 +43,23 @@ class DbHistory:
             bot_text=bot_text,
         )
         await run_in_session(self._engine, lambda session: session.add(turn))
+
+    async def add_many(self, turns: Sequence[NewTurn]) -> None:
+        """Several turns at once (the notices of one tap): one transaction, one round trip."""
+        rows = [
+            Turn(
+                chat_id=turn.chat_id,
+                telegram_user_id=turn.user_id,
+                user_content=turn.user_turn["content"],
+                bot_text=turn.bot_text,
+            )
+            for turn in turns
+        ]
+        # Abandoned at the caller's limit: notice turns are inserts that already skip the
+        # recipients' locks; landing a moment late is harmless (CLAUDE.md).
+        await run_in_session(
+            self._engine, lambda session: session.add_all(rows), abandon_on_cancel=True
+        )
 
     async def forget_chat(self, chat_id: int) -> None:
         """/reset: Claude starts over; the rows stay (eval material, deleted after Jan 31)."""

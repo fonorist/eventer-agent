@@ -5,14 +5,16 @@ Outside agent/ because it needs the database and the encryption, which the agent
 shouldn't import. Tokens are only ever stored encrypted (crypto.TokenBox).
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from sqlalchemy import Engine
-from sqlmodel import Session, col, delete
+from sqlmodel import Session, col, delete, select
 
 from eventer_agent.agent.conversation import Account
+from eventer_agent.agent.texts import Lang, known_lang
 from eventer_agent.crypto import TokenBox
-from eventer_agent.db import Person, Signup, run_in_session
+from eventer_agent.db import Person, PersonLang, Signup, run_in_session, utcnow
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,16 @@ class NoSignup(Exception):
     """A step was asked for someone who isn't signing up (any more)."""
 
 
+@dataclass(frozen=True)
+class Contact:
+    """Someone the bot can message on its own: their Telegram id (= their private chat),
+    the name the others see, and the language they last wrote in."""
+
+    telegram_user_id: int
+    display_name: str
+    lang: Lang
+
+
 class DbAccounts:
     def __init__(self, engine: Engine, box: TokenBox) -> None:
         self._engine = engine
@@ -45,6 +57,45 @@ class DbAccounts:
             return None
         token = self._box.unlock(person.token_encrypted)
         return Account(token=token, display_name=person.display_name)
+
+    async def set_lang(self, user_id: int, lang: Lang) -> None:
+        """Remember the language this person writes in (for the bot's own messages)."""
+
+        def save(session: Session) -> None:
+            session.merge(PersonLang(telegram_user_id=user_id, lang=lang, updated_at=utcnow()))
+
+        await run_in_session(self._engine, save)
+
+    async def contacts(self, eventer_user_ids: Iterable[str]) -> dict[str, Contact]:
+        """eventer user id -> the Telegram person behind it. Eventer users nobody here has an
+        account for (the host's own guests elsewhere, someone who /forgot) are left out."""
+        wanted = set(eventer_user_ids)
+
+        def read(session: Session) -> dict[str, Contact]:
+            if not wanted:
+                return {}
+            people = session.exec(
+                select(Person).where(col(Person.eventer_user_id).in_(wanted))
+            ).all()
+            langs = {
+                row.telegram_user_id: row.lang
+                for row in session.exec(
+                    select(PersonLang).where(
+                        col(PersonLang.telegram_user_id).in_([p.telegram_user_id for p in people])
+                    )
+                )
+            }
+            return {
+                person.eventer_user_id: Contact(
+                    person.telegram_user_id,
+                    person.display_name,
+                    known_lang(langs.get(person.telegram_user_id, "en")),
+                )
+                for person in people
+            }
+
+        # A pure read: stopping at the caller's limit is always harmless (notices.py).
+        return await run_in_session(self._engine, read, abandon_on_cancel=True)
 
     # --- sign-up steps ---------------------------------------------------------------------
 
@@ -145,5 +196,6 @@ class DbAccounts:
         def remove(session: Session) -> None:
             session.exec(delete(Person).where(col(Person.telegram_user_id) == user_id))
             session.exec(delete(Signup).where(col(Signup.telegram_user_id) == user_id))
+            session.exec(delete(PersonLang).where(col(PersonLang.telegram_user_id) == user_id))
 
         await run_in_session(self._engine, remove)

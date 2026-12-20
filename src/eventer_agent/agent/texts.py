@@ -84,6 +84,13 @@ class Texts:
     action_replaced: str  # an earlier live Confirm button stopped working
     action_maybe_line: str  # {line}: the call that broke off
     action_not_run_line: str  # {line}: a call after it, not run
+    # Messages the bot sends on its own to the people an action involves (notices.py)
+    notice_paid_you: str  # {who} {amount}
+    notice_you_paid: str  # {who} {amount}
+    notice_share: str  # {who} {what} {amount} {share}
+    notice_share_changed: str  # {who} {what} {amount} {share}
+    notice_expense_changed: str  # {who} {what} {amount}: the payer, without a share
+    notice_santa: str
     forgotten: str
     busy: str  # a third message while one is answered and one waits (bot/updates.py)
     daily_limit: str  # {limit}: today's messages used up (usage.py); Claude isn't asked
@@ -183,6 +190,16 @@ EN = Texts(
     action_replaced="(The earlier Confirm button no longer works.)",
     action_maybe_line="⚠️ {line} - it may have happened, please check before asking again",
     action_not_run_line="⏹ Not done: {line}",
+    notice_paid_you="💸 {who} recorded that they paid you {amount}.",
+    notice_you_paid="💸 {who} recorded that you paid them {amount}. If that's not right, tell me.",
+    notice_share='🧾 {who} added an expense: "{what}", {amount}. Your share: {share}.',
+    notice_share_changed=(
+        '🧾 {who} changed the expense "{what}" ({amount}). Your share now: {share}.'
+    ),
+    notice_expense_changed='🧾 {who} changed your expense "{what}" ({amount}).',
+    notice_santa=(
+        '🎅 The Secret Santa draw is done! If you take part, ask me "who is my Santa target?"'
+    ),
     forgotten="Done - I've deleted your messages and your account here.",
     busy="One moment - I'm still answering your previous messages. Send this again when I'm done.",
     daily_limit=(
@@ -273,6 +290,12 @@ HE = Texts(
     action_replaced="(כפתור האישור הקודם כבר לא פעיל.)",
     action_maybe_line="⚠️ {line} - ייתכן שזה בוצע, בדקו לפני שמבקשים שוב",
     action_not_run_line="⏹ לא בוצע: {line}",
+    notice_paid_you="💸 {who} רשם/ה ששילם/ה לך {amount}.",
+    notice_you_paid="💸 {who} רשם/ה ששילמת לו/לה {amount}. אם זה לא נכון, ספרו לי.",
+    notice_share='🧾 {who} הוסיף/ה הוצאה: "{what}", {amount}. החלק שלך: {share}.',
+    notice_share_changed='🧾 {who} שינה/תה את ההוצאה "{what}" ({amount}). החלק שלך עכשיו: {share}.',
+    notice_expense_changed='🧾 {who} שינה/תה את ההוצאה שלך "{what}" ({amount}).',
+    notice_santa='🎅 ההגרלה של הסנטה הסודי בוצעה! אם אתם משתתפים, שאלו אותי "מי היעד שלי בסנטה?"',
     forgotten="בוצע - מחקתי את ההודעות שלך ואת החשבון שלך כאן.",
     busy="רגע אחד - אני עוד עונה על ההודעות הקודמות שלך. שלחו את זה שוב כשאסיים.",
     daily_limit=(
@@ -377,6 +400,18 @@ RU = Texts(
     action_replaced="(Предыдущая кнопка подтверждения больше не работает.)",
     action_maybe_line="⚠️ {line} - возможно, это уже сделано, проверь, прежде чем просить снова",
     action_not_run_line="⏹ Не сделано: {line}",
+    notice_paid_you="💸 {who} записал(а), что заплатил(а) тебе {amount}.",
+    notice_you_paid=(
+        "💸 {who} записал(а), что ты заплатил(а) ему/ей {amount}. Если это не так, напиши мне."
+    ),
+    notice_share="🧾 {who} добавил(а) расход: «{what}», {amount}. Твоя доля: {share}.",
+    notice_share_changed=(
+        "🧾 {who} изменил(а) расход «{what}» ({amount}). Твоя доля теперь: {share}."
+    ),
+    notice_expense_changed="🧾 {who} изменил(а) твой расход «{what}» ({amount}).",
+    notice_santa=(
+        "🎅 Жеребьёвка Тайного Санты прошла! Если ты участвуешь, спроси меня «кто мой подопечный?»"
+    ),
     forgotten="Готово - я удалил твои сообщения и аккаунт здесь.",
     daily_limit=(
         "Это уже {limit} сообщений за сегодня - мой лимит для одного человека в день. Напиши "
@@ -476,3 +511,8 @@ def readable(tool_names: list[str], lang: Lang) -> str:
         counts[name] = counts.get(name, 0) + 1
     parts = [tool_words(name, lang) + (f" (×{n})" if n > 1 else "") for name, n in counts.items()]
     return ", ".join(parts)
+
+
+def known_lang(stored: str) -> Lang:
+    """A language read back from the database; anything unknown is English."""
+    return stored if stored in TEXTS else "en"  # type: ignore[return-value]
