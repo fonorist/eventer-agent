@@ -2,8 +2,10 @@
 
 import json
 
+import pytest
+
 from eventer_agent.agent.texts import TEXTS
-from eventer_agent.notices import NOTICE_KEYS, Tell, santa_tells, who_to_tell
+from eventer_agent.notices import NOTICE_KEYS, Tell, host_tells, santa_tells, who_to_tell
 
 PAYMENT = json.dumps(
     {
@@ -172,3 +174,36 @@ def test_grouping_one_message_per_person_never_the_tapper() -> None:
         (Notice(2, f"{share}\n{share}\n{TEXTS['ru'].notice_santa}"),),
         [2],
     )
+
+
+def test_only_the_host_is_told_who_joined() -> None:
+    # Arrange - list_guests' shape: the host first
+    guests = json.dumps(
+        {
+            "guests": [
+                {"user_id": "usr_h", "display_name": "George", "role": "host"},
+                {"user_id": "usr_d", "display_name": "Dana", "role": "guest"},
+            ]
+        }
+    )
+
+    # Act
+    tells = host_tells(guests, who="Dana", title="New Year 2027")
+
+    # Assert
+    assert tells == [Tell("usr_h", "notice_joined", {"who": "Dana", "title": "New Year 2027"})]
+
+
+@pytest.mark.parametrize(
+    "guests_text",
+    [
+        "not json",
+        '{"guests": null}',
+        '{"guests": [{"user_id": "usr_h"}]}',  # no role: nobody
+        '{"guests": [{"role": "host"}]}',  # no id: nobody
+        '{"guests": [{"user_id": "", "role": "host"}]}',
+    ],
+    ids=["not json", "null", "no role", "no id", "empty id"],
+)
+def test_an_odd_guest_list_tells_nobody(guests_text: str) -> None:
+    assert host_tells(guests_text, who="Dana", title="Party") == []

@@ -235,7 +235,9 @@ async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if data.startswith(f"{FORGET_YES}:"):
         reply = await front.on_forget_confirmed(visitor, int(data.removeprefix(f"{FORGET_YES}:")))
     elif data.startswith(f"{NAME_YES}:"):
-        reply = await front.on_name_confirmed(visitor, int(data.removeprefix(f"{NAME_YES}:")))
+        # Creates the account and joins (and finds the host to tell): can take a while
+        async with keep_typing(context.bot, query.message.chat_id):
+            reply = await front.on_name_confirmed(visitor, int(data.removeprefix(f"{NAME_YES}:")))
     elif data == NAME_CHANGE:
         reply = await front.on_name_change(visitor)
     elif data.startswith(f"{ACTION_YES}:"):
