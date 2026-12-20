@@ -8,6 +8,7 @@ From the server's own results - never from Claude:
   none (the host may edit someone else's expense);
 - santa_draw -> the event's guests (the result has only a count; front.py reads the guest
   list): "the draw is done - if you take part, ask me who your target is". Never a target.
+- someone JOINED (front.py, after join_event) -> only the event's host: "Dana joined ...".
 `who` is always the person who TAPPED (the host may change Dana's expense: "Dana changed
 it" would be false). The tapper and people without an account here are skipped by
 front.py, which also groups everything one person gets from one tap into ONE message.
@@ -30,6 +31,7 @@ NoticeKey = Literal[
     "notice_share_changed",
     "notice_expense_changed",
     "notice_santa",
+    "notice_joined",
 ]
 NOTICE_KEYS: tuple[NoticeKey, ...] = get_args(NoticeKey)
 GUESTS_LOOKUP = "list_guests"  # after santa_draw
@@ -103,6 +105,21 @@ def who_to_tell(tool: str, result_text: str, *, tapper: str) -> list[Tell]:
             tells.append(Tell(payer, "notice_expense_changed", values))
         return tells
     return []
+
+
+def host_tells(guests_text: str, *, who: str, title: str) -> list[Tell]:
+    """After someone joined: the event's host only (George: "only the host")."""
+    guests = _json(guests_text).get("guests")
+    if not isinstance(guests, list):
+        return []
+    values = {"who": _short(who), "title": _short(title)}
+    return [
+        Tell(user, "notice_joined", values)
+        for guest in guests
+        if isinstance(guest, dict)
+        and guest.get("role") == "host"
+        and (user := _id(guest.get("user_id")))
+    ]
 
 
 def santa_tells(guests_text: str) -> list[Tell]:

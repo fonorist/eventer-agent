@@ -91,6 +91,7 @@ class Texts:
     notice_share_changed: str  # {who} {what} {amount} {share}
     notice_expense_changed: str  # {who} {what} {amount}: the payer, without a share
     notice_santa: str
+    notice_joined: str  # {who} {title}: to the host
     forgotten: str
     busy: str  # a third message while one is answered and one waits (bot/updates.py)
     daily_limit: str  # {limit}: today's messages used up (usage.py); Claude isn't asked
@@ -157,9 +158,14 @@ EN = Texts(
     old_button="That button is from an older question - please use the newest one.",
     ask_name_short="OK - what name should the others see?",
     joined=(
-        "Welcome to {title}, {name}! 🎉 Is there anything you don't eat or drink? Tell me, and "
-        "ask me anything about the party: who brings what, the shopping list, expenses or "
-        "Secret Santa."
+        "Welcome to {title}, {name}! 🎉\n"
+        "I'm the party's helper. Write to me like to a friend, for example:\n"
+        "• I'll bring 2 bottles of wine\n"
+        "• add chips to the list\n"
+        "• pizza 200, split with everyone\n"
+        "The buttons below show the list, debts, your Santa and the guests. Money, Santa and "
+        "deleting things wait for your tap on ✅ Confirm.\n\n"
+        "First: is there anything you don't eat or drink?"
     ),
     bad_invite=(
         "That invite link didn't work (the code is wrong, expired or used up). "
@@ -221,6 +227,7 @@ EN = Texts(
     notice_santa=(
         '🎅 The Secret Santa draw is done! If you take part, ask me "who is my Santa target?"'
     ),
+    notice_joined='👋 {who} joined "{title}".',
     forgotten="Done - I've deleted your messages and your account here.",
     busy="One moment - I'm still answering your previous messages. Send this again when I'm done.",
     daily_limit=(
@@ -282,8 +289,14 @@ HE = Texts(
     old_button="הכפתור הזה שייך לשאלה ישנה - השתמשו בבקשה בחדשה.",
     ask_name_short="בסדר - איזה שם האחרים יראו?",
     joined=(
-        'ברוכים הבאים ל"{title}", {name}! 🎉 יש משהו שלא מתאים לך לאכול או לשתות? ספרו לי, '
-        "ושאלו אותי כל דבר על המסיבה: מי מביא מה, רשימת הקניות, ההוצאות או הסנטה הסודי."
+        'ברוכים הבאים ל"{title}", {name}! 🎉\n'
+        "אני העוזר של המסיבה. כתבו לי כמו לחבר, למשל:\n"
+        "• אביא 2 בקבוקי יין\n"
+        "• תוסיף צ'יפס לרשימה\n"
+        "• פיצה 200, לחלק בין כולם\n"
+        "הכפתורים למטה מראים את הרשימה, החובות, הסנטה שלכם והאורחים. כסף, סנטה ומחיקות "
+        "מחכים ללחיצה שלכם על ✅ לאשר.\n\n"
+        "קודם כל: יש משהו שאתם לא אוכלים או שותים?"
     ),
     bad_invite="קישור ההזמנה הזה לא עבד (הקוד שגוי, פג תוקפו או נוצל). בקשו מהמארח קישור חדש.",
     invite_removed="המארח הסיר אותך מהאירוע הזה, לכן אי אפשר להצטרף אליו שוב.",
@@ -335,6 +348,7 @@ HE = Texts(
     notice_share_changed='🧾 {who} שינה/תה את ההוצאה "{what}" ({amount}). החלק שלך עכשיו: {share}.',
     notice_expense_changed='🧾 {who} שינה/תה את ההוצאה שלך "{what}" ({amount}).',
     notice_santa='🎅 ההגרלה של הסנטה הסודי בוצעה! אם אתם משתתפים, שאלו אותי "מי היעד שלי בסנטה?"',
+    notice_joined='👋 {who} הצטרף/ה ל"{title}".',
     forgotten="בוצע - מחקתי את ההודעות שלך ואת החשבון שלך כאן.",
     busy="רגע אחד - אני עוד עונה על ההודעות הקודמות שלך. שלחו את זה שוב כשאסיים.",
     daily_limit=(
@@ -405,9 +419,14 @@ RU = Texts(
     old_button="Эта кнопка от старого вопроса - пожалуйста, используй последний.",
     ask_name_short="Хорошо - какое имя будут видеть остальные?",
     joined=(
-        "Добро пожаловать на «{title}», {name}! 🎉 Есть что-то, что ты не ешь или не пьёшь? "
-        "Расскажи мне - и спрашивай что угодно о вечеринке: кто что приносит, список покупок, "
-        "расходы или Тайный Санта."
+        "Добро пожаловать на «{title}», {name}! 🎉\n"
+        "Я помощник вечеринки. Пиши мне как другу, например:\n"
+        "• я принесу 2 бутылки вина\n"
+        "• добавь чипсы в список\n"
+        "• пицца 200, делим на всех\n"
+        "Кнопки внизу показывают список, долги, твоего Санту и гостей. Деньги, Санта и "
+        "удаление ждут, пока ты нажмёшь ✅ Подтвердить.\n\n"
+        "Для начала: есть что-то, что ты не ешь или не пьёшь?"
     ),
     bad_invite=(
         "Эта ссылка-приглашение не сработала (код неверный, устарел или уже использован). "
@@ -469,6 +488,7 @@ RU = Texts(
     notice_santa=(
         "🎅 Жеребьёвка Тайного Санты прошла! Если ты участвуешь, спроси меня «кто мой подопечный?»"
     ),
+    notice_joined="👋 {who} присоединился(ась) к «{title}».",
     forgotten="Готово - я удалил твои сообщения и аккаунт здесь.",
     daily_limit=(
         "Это уже {limit} сообщений за сегодня - мой лимит для одного человека в день. Напиши "

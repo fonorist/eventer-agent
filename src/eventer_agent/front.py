@@ -52,7 +52,14 @@ from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, us
 from eventer_agent.agent.texts import MENU_LABELS, TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
-from eventer_agent.notices import GUESTS_LOOKUP, Notice, Tell, santa_tells, who_to_tell
+from eventer_agent.notices import (
+    GUESTS_LOOKUP,
+    Notice,
+    Tell,
+    host_tells,
+    santa_tells,
+    who_to_tell,
+)
 from eventer_agent.usage import DAILY_MESSAGE_LIMIT, DbUsage
 
 # Writing things down after the fact (cost, tap notes, outcomes): the reply waits for it.
@@ -333,6 +340,12 @@ class Front:
             return ()
         ok_calls = [call for call, outcome in done if not outcome.is_error]
         tells.extend(await self._santa_tells(account, ok_calls))  # its own limit and try
+        return await self._deliver(visitor, tells)
+
+    async def _deliver(self, visitor: Visitor, tells: list[Tell]) -> tuple[Notice, ...]:
+        """Tells -> one Notice per person, in their language, also noted in their history.
+        Never raises (see _notices); each stage with its own limit and try. `visitor` (who
+        caused it) is never told."""
         if not tells:
             return ()
         try:
@@ -648,7 +661,7 @@ class Front:
         """Step 4: join with the sign-up's eventer user; only then is there an account."""
         if signup.token is None or signup.invite_code is None:  # pragma: no cover - callers check
             return self._not_open(visitor)
-        outcome, title = await self._attempt_join(signup.token, signup.invite_code)
+        outcome, title, event_id = await self._attempt_join(signup.token, signup.invite_code)
         if outcome == "trouble":  # the code may be fine: keep it, the next message retries
             log.warning("join failed on the server: telegram_user=%s", visitor.user_id)
             return self._text(visitor, "planner_trouble")
@@ -658,7 +671,9 @@ class Front:
             return self._refused(visitor, outcome)
         account = await self._accounts.finish_signup(visitor.user_id)
         log.info("signed up and joined: telegram_user=%s", visitor.user_id)
-        return await self._welcome(visitor, account.display_name, title)
+        # "already": they were in before (a retry after a lost answer) - the host isn't told
+        new = (signup.token, event_id) if outcome == "joined" else None
+        return await self._welcome(visitor, account.display_name, title, tell_host=new)
 
     async def _without_invite(self, visitor: Visitor) -> Reply:
         """Named, no (working) invite: the owner is done; anyone else needs a link."""
@@ -675,7 +690,7 @@ class Front:
 
     async def _join_more(self, visitor: Visitor, token: str, name: str, code: str) -> Reply:
         """Someone with an account opened another invite link."""
-        outcome, title = await self._attempt_join(token, code)
+        outcome, title, event_id = await self._attempt_join(token, code)
         if outcome == "already":
             return replace(self._text(visitor, "already_joined", title=title), menu=True)
         if outcome == "trouble":
@@ -685,27 +700,52 @@ class Front:
             log.info("join refused: telegram_user=%s reason=%s", visitor.user_id, outcome)
             return self._refused(visitor, outcome)
         log.info("joined: telegram_user=%s", visitor.user_id)
-        return await self._welcome(visitor, name, title)
+        return await self._welcome(visitor, name, title, tell_host=(token, event_id))
 
-    async def _attempt_join(self, token: str, code: str) -> tuple[JoinOutcome, str]:
-        """(what happened, the event's title). Network errors are raised: nothing is lost,
-        the caller can try again."""
+    async def _attempt_join(self, token: str, code: str) -> tuple[JoinOutcome, str, str]:
+        """(what happened, the event's title, its id). Network errors are raised: nothing
+        is lost, the caller can try again."""
         if not INVITE_CODE.fullmatch(code):
-            return "bad", ""
+            return "bad", "", ""
         async with self._gateway.connect(token) as mcp:
             outcome = await mcp.call("join_event", {"invite_code": code})
         if outcome.is_error:
-            return _refusal(outcome.text), ""
+            return _refusal(outcome.text), "", ""
         result = json.loads(outcome.text)
-        return ("already" if result["already_member"] else "joined"), result["event"]["title"]
+        event = result["event"]
+        joined: JoinOutcome = "already" if result["already_member"] else "joined"
+        return joined, event["title"], str(event.get("id") or "")
 
-    async def _welcome(self, visitor: Visitor, name: str, title: str) -> Reply:
+    async def _welcome(
+        self, visitor: Visitor, name: str, title: str, *, tell_host: tuple[str, str] | None
+    ) -> Reply:
+        """The welcome (how to use the bot) and, for a NEW member, a message to the host.
+        `tell_host`: (the newcomer's token, the event's id)."""
         welcome = TEXTS[visitor.lang].joined.format(name=name, title=title)
         await self._remember_lang(visitor)
         # Saved as a normal turn, so Claude's next answer knows what just happened.
         turn = user_turn(name=name, today=self._today(), chat="private", text=JOIN_TURN_TEXT)
         await self._history.add(visitor.chat_id, visitor.user_id, turn, welcome)
-        return Reply(welcome, menu=True)
+        notices = await self._tell_host(visitor, *tell_host, name, title) if tell_host else ()
+        return Reply(welcome, menu=True, notices=notices)
+
+    async def _tell_host(
+        self, visitor: Visitor, token: str, event_id: str, name: str, title: str
+    ) -> tuple[Notice, ...]:
+        """ "Dana joined ..." to the event's host only. The join has happened: nothing here
+        may raise (the newcomer would see an error and the host would hear nothing). The
+        guest list is read as the newcomer (any member may), with its own limit."""
+        if not event_id:
+            return ()
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                async with self._gateway.connect(token) as mcp:
+                    guests = await mcp.call(GUESTS_LOOKUP, {"event_id": event_id})
+            tells = [] if guests.is_error else host_tells(guests.text, who=name, title=title)
+        except Exception as error:
+            log.error("host not found: error=%s at %s", type(error).__name__, where(error))
+            return ()
+        return await self._deliver(visitor, tells)
 
     # --- small helpers ----------------------------------------------------------------------
 
