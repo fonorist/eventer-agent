@@ -701,7 +701,7 @@ class Front:
             return self._refused(visitor, outcome)
         log.info("joined: telegram_user=%s", visitor.user_id)
         return await self._welcome(
-            visitor, name, title, tell_host=(token, event_id), key="joined_more"
+            visitor, name, title, tell_host=(token, event_id), first_party=False
         )
 
     async def _attempt_join(self, token: str, code: str) -> tuple[JoinOutcome, str, str]:
@@ -725,13 +725,15 @@ class Front:
         title: str,
         *,
         tell_host: tuple[str, str] | None,
-        key: Literal["joined", "joined_more"] = "joined",
+        first_party: bool = True,
     ) -> Reply:
         """The welcome (the first party explains the bot) and, for a NEW member, a message
         to the host. `tell_host`: (the newcomer's token, the event's id). The join has
         HAPPENED: nothing here may turn it into "something went wrong" (no welcome, no menu,
         and the next message would go to Claude) - every step after it is best effort."""
-        welcome = getattr(TEXTS[visitor.lang], key).format(name=name, title=title)
+        texts = TEXTS[visitor.lang]
+        template = texts.joined if first_party else texts.joined_more
+        welcome = template.format(name=name, title=title)
         await self._remember_lang(visitor)  # best effort itself
         # Saved as a normal turn, so Claude's next answer knows what just happened.
         turn = user_turn(name=name, today=self._today(), chat="private", text=JOIN_TURN_TEXT)
