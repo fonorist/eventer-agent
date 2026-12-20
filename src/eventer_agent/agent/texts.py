@@ -105,7 +105,7 @@ class Texts:
     # first four go to Claude as typed text; "help" is answered at once.
     # Changing a label: Telegram keeps each person's OLD keyboard until it's replaced, so
     # keep the old label in MENU_LABELS / LOCAL_BUTTONS until everyone has the new one
-    # (/start) - else an old ➕ / ❓ tap goes to Claude (works, but costs a message).
+    # (/start) - else an old label goes to Claude as plain text (works, costs a message).
     menu_list: str
     menu_money: str
     menu_santa: str

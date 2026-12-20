@@ -327,7 +327,9 @@ def test_every_button_answered_here_is_a_menu_button() -> None:
 
 @pytest.mark.parametrize("texts", [EN, HE, RU], ids=["en", "he", "ru"])
 def test_the_menu_labels_are_short_and_the_hint_fits(texts: Any) -> None:
-    # A long label wraps on a phone and its emoji jumps onto a line of its own
+    # A long label wraps on a phone and its emoji jumps onto a line of its own. Characters
+    # are a rough proxy for width (wide letters, or an emoji of several code points like
+    # 👨‍👩‍👧, count differently): check a new label on a phone.
     with check:
         assert all(len(label) <= 10 for label in menu_labels(texts))
     with check:  # Telegram's limit for the input field's placeholder
