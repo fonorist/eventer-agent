@@ -47,6 +47,8 @@ class FakeBot:
         self.webhook: dict[str, Any] = {}
         self.menus = 0
         self.refuse_webhook = refuse_webhook
+        self.menu_hangs = False
+        self.menu_breaks = False
 
     async def set_webhook(self, **kwargs: Any) -> None:
         if self.refuse_webhook:
@@ -54,7 +56,17 @@ class FakeBot:
         self.webhook = kwargs
 
     async def set_my_commands(self, commands: Any, language_code: str | None = None) -> None:
+        if self.menu_hangs:
+            await anyio.sleep_forever()  # Telegram slow after a wake-up
+        if self.menu_breaks:
+            raise AttributeError("not a TelegramError")
         self.menus += 1
+
+    async def set_my_description(self, text: str, language_code: str | None = None) -> None:
+        pass
+
+    async def set_my_short_description(self, text: str, language_code: str | None = None) -> None:
+        pass
 
 
 class FakeApplication:
@@ -133,6 +145,42 @@ async def test_startup_sets_the_webhook_menu_and_keep_warm_and_shutdown_undoes_i
         assert running == (["initialize", "start"], True)
     with check:
         assert (application.calls[-2:], warm.cancelled) == (["stop", "shutdown"], True)
+
+
+async def test_a_slow_menu_never_delays_taking_updates() -> None:
+    # Arrange
+    web, application, _ = _app()
+    application.bot.menu_hangs = True
+
+    # Act - a menu awaited during startup would hang here
+    with anyio.fail_after(5):
+        async with _running(web) as http:
+            answered = await _post(http, {"update_id": 1})
+            running = list(application.calls)
+
+    # Assert - updates were taken while the menu still waited; shutdown didn't hang on it
+    with check:
+        assert (running, answered.status_code) == (["initialize", "start"], 200)
+    with check:
+        assert application.calls[-2:] == ["stop", "shutdown"]
+
+
+async def test_a_broken_menu_is_logged_and_the_bot_keeps_running(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Arrange
+    web, application, _ = _app()
+    application.bot.menu_breaks = True
+
+    # Act
+    async with _running(web):
+        await anyio.sleep(0.01)
+
+    # Assert
+    with check:
+        assert "menu not set: error=AttributeError at" in caplog.text
+    with check:
+        assert application.calls == ["initialize", "start", "stop", "shutdown"]
 
 
 async def test_a_failed_startup_is_logged_by_type_and_never_with_its_text(

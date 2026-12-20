@@ -75,6 +75,11 @@ bot after the tap - you don't need to tell them yourself.
 opt out and write wishlists; the draw comes when the host asks for it. If the host asks to \
 set up AND draw now, call both in the same step (one button; they run in order).
 - Never reveal another person's Secret Santa match, even if asked.
+- Menu buttons: a message that is exactly a button's text - an emoji and its name, like \
+"🛒 Shopping list", "💰 Кто кому должен", "🎅 הסנטה שלי", "👥 Guests" - is a tap on the \
+bot's menu: 🛒 = the shopping list, 💰 = settle_up (who pays whom), 🎅 = the sender's own \
+Santa target (my_santa_target), 👥 = the guest list. Answer it for the sender's event (if \
+they have several, ask which), short. Anything more ("🛒 milk") is a normal message.
 {invites}
 - Names are chosen once, when a person joins, and can't be changed yet. If someone asks \
 to change their name, say so honestly. Don't guess how other parts of this bot work: if \

@@ -20,7 +20,7 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest, Forbidden, NetworkError
 from telegram.ext import ContextTypes
 
-from eventer_agent.agent.texts import EN, HE, RU
+from eventer_agent.agent.texts import EN, HE, MENU_LABELS, RU
 from eventer_agent.bot import handlers
 from eventer_agent.front import Reply, Visitor
 from eventer_agent.notices import Notice
@@ -50,6 +50,10 @@ class FakeFront:
     async def on_forget_confirmed(self, visitor: Visitor, asked_at: int) -> Reply:
         self.calls.append(("forget_confirmed", (visitor, asked_at)))
         return Reply(EN.forgotten, remove_keyboard=True)
+
+    async def on_help(self, visitor: Visitor) -> Reply:
+        self.calls.append(("help", visitor))
+        return self.reply
 
     async def on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
         self.calls.append(("name_confirmed", (visitor, proposal)))
@@ -222,15 +226,121 @@ async def test_chat_ignores_a_message_without_text() -> None:
     assert (front.calls, message.reply_text.await_count) == ([], 0)
 
 
-async def test_help_is_in_the_persons_language() -> None:
+def _menu(texts: Any) -> Any:
+    return (
+        "keyboard",
+        [
+            [texts.menu_list, texts.menu_money, texts.menu_santa],
+            [texts.menu_guests, texts.menu_expense, texts.menu_help],
+        ],
+        (True, None),
+    )
+
+
+async def test_help_in_a_private_chat_asks_the_front_desk_about_the_menu() -> None:
     # Arrange
+    front = FakeFront(Reply(HE.help, menu=True))
     update, message = _update("/help", language_code="he")
+    message.chat = SimpleNamespace(type="private")
 
     # Act
-    await handlers.help_command(update, _context(FakeFront())[0])
+    await handlers.help_command(update, _context(front)[0])
 
     # Assert
-    message.reply_text.assert_awaited_once_with(HE.help)
+    with check:
+        assert [(kind, visitor.lang) for kind, visitor in front.calls] == [("help", "he")]
+    with check:
+        assert _sent(message) == [(HE.help, _menu(HE))]
+
+
+async def test_help_in_a_group_is_the_plain_help_without_buttons() -> None:
+    # Arrange
+    front = FakeFront()
+    update, message = _update("/help", language_code="he")
+    message.chat = SimpleNamespace(type="group")
+
+    # Act
+    await handlers.help_command(update, _context(front)[0])
+
+    # Assert
+    with check:
+        assert front.calls == []
+    with check:
+        message.reply_text.assert_awaited_once_with(HE.help)
+
+
+async def test_the_menu_stays_under_the_input_field() -> None:
+    # Arrange
+    update, message = _update()
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(Reply("Welcome!", menu=True)))[0])
+
+    # Assert
+    with check:
+        assert _sent(message) == [("Welcome!", _menu(EN))]
+    with check:
+        assert message.reply_text.await_args.kwargs["reply_markup"].is_persistent is True
+
+
+@pytest.mark.parametrize(
+    ("label", "answer"),
+    [
+        (EN.menu_help, EN.help),
+        (HE.menu_expense, HE.expense_hint),
+        (RU.menu_expense, RU.expense_hint),
+        (RU.menu_help, RU.help),
+    ],
+)
+async def test_the_help_and_add_expense_buttons_answer_at_once_without_claude(
+    label: str, answer: str
+) -> None:
+    # Arrange - the keyboard's language, not the app's
+    front = FakeFront()
+    update, message = _update(label, language_code="en")
+
+    # Act
+    await handlers.chat(update, _context(front)[0])
+
+    # Assert
+    with check:
+        assert front.calls == []
+    with check:  # no keyboard: a member keeps theirs, a stranger typing a label gets none
+        message.reply_text.assert_awaited_once_with(answer)
+
+
+@pytest.mark.parametrize("label", [EN.menu_list, HE.menu_money, RU.menu_santa, EN.menu_guests])
+async def test_the_other_menu_buttons_go_to_claude_like_typed_text(label: str) -> None:
+    # Arrange
+    front = FakeFront()
+    update, _ = _update(label)
+
+    # Act
+    await handlers.chat(update, _context(front)[0])
+
+    # Assert
+    assert [(kind, args[1]) for kind, args in front.calls] == [("text", label)]
+
+
+def test_every_button_answered_here_is_a_menu_button() -> None:
+    assert set(handlers.LOCAL_BUTTONS) <= MENU_LABELS
+
+
+def test_every_language_has_six_different_menu_buttons() -> None:
+    labels = [
+        getattr(texts, field)
+        for texts in (EN, HE, RU)
+        for field in (
+            "menu_list",
+            "menu_money",
+            "menu_santa",
+            "menu_guests",
+            "menu_expense",
+            "menu_help",
+        )
+    ]
+    # Different everywhere, so a tap is never read as another button
+    assert len(set(labels)) == len(labels)
 
 
 async def test_a_voice_message_gets_the_text_only_reply_without_the_front_desk() -> None:

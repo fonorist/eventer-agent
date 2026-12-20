@@ -49,7 +49,7 @@ from eventer_agent.agent.errors import failure_message, where
 from eventer_agent.agent.history import History, NewTurn
 from eventer_agent.agent.loop import Progress, Proposal
 from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, user_turn
-from eventer_agent.agent.texts import TEXTS, Lang
+from eventer_agent.agent.texts import MENU_LABELS, TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
 from eventer_agent.notices import GUESTS_LOOKUP, Notice, Tell, santa_tells, who_to_tell
@@ -93,6 +93,9 @@ class Reply:
     text: str
     suggest_name: str | None = None  # a one-tap keyboard button that sends this name
     remove_keyboard: bool = False  # the name keyboard is no longer needed
+    # The menu buttons under the input field (they replace the name keyboard): shown to
+    # people who can use the bot - after joining, on /start and /help
+    menu: bool = False
     confirm_name: int | None = None  # "Yes" / "Change" buttons for proposal number N
     confirm_forget: int | None = None  # a "Yes, delete" button, asked at this unix time
     confirm_action: int | None = None  # Confirm / Cancel for this waiting action (actions.py)
@@ -172,6 +175,20 @@ class Front:
         async with self._serial(visitor.chat_id):
             return await self._on_text(visitor, text)
 
+    async def on_help(self, visitor: Visitor) -> Reply:
+        """/help in a private chat: the help, with the menu buttons only for someone with an
+        account - in the middle of signing up a button's text would be taken as the name,
+        and without an account every button only says "open the invite link"."""
+        async with self._serial(visitor.chat_id):
+            texts = TEXTS[visitor.lang]
+            try:
+                with anyio.fail_after(self._timeout):
+                    account = await self._accounts.account_for(visitor.user_id)
+            except Exception as error:  # noqa: BLE001 - the help itself never fails
+                log.warning("help without menu: error=%s at %s", type(error).__name__, where(error))
+                return Reply(texts.help)
+            return Reply(texts.help, menu=account is not None)
+
     async def on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
         async with self._serial(visitor.chat_id):
             return await self._on_name_confirmed(visitor, proposal)
@@ -209,7 +226,7 @@ class Front:
                 account = await self._accounts.account_for(visitor.user_id)
                 if account is not None:
                     if payload is None:
-                        return self._text(visitor, "hello", name=account.display_name)
+                        return self._hello(visitor, account.display_name)
                     return await self._join_more(
                         visitor, account.token, account.display_name, payload
                     )
@@ -419,7 +436,7 @@ class Front:
             with anyio.fail_after(self._timeout):
                 account = await self._accounts.account_for(visitor.user_id)
                 if account is not None:  # tapped twice
-                    return self._text(visitor, "hello", name=account.display_name)
+                    return self._hello(visitor, account.display_name)
                 signup = await self._accounts.signup_of(visitor.user_id)
                 if (
                     signup is None
@@ -651,7 +668,7 @@ class Front:
         log.info("owner signed up: telegram_user=%s", visitor.user_id)
         return Reply(
             TEXTS[visitor.lang].welcome_owner.format(name=account.display_name),
-            remove_keyboard=True,
+            menu=True,
         )
 
     # --- joining ----------------------------------------------------------------------------
@@ -660,7 +677,7 @@ class Front:
         """Someone with an account opened another invite link."""
         outcome, title = await self._attempt_join(token, code)
         if outcome == "already":
-            return self._text(visitor, "already_joined", title=title)
+            return replace(self._text(visitor, "already_joined", title=title), menu=True)
         if outcome == "trouble":
             log.warning("join failed on the server: telegram_user=%s", visitor.user_id)
             return self._text(visitor, "planner_trouble")
@@ -688,7 +705,7 @@ class Front:
         # Saved as a normal turn, so Claude's next answer knows what just happened.
         turn = user_turn(name=name, today=self._today(), chat="private", text=JOIN_TURN_TEXT)
         await self._history.add(visitor.chat_id, visitor.user_id, turn, welcome)
-        return Reply(welcome, remove_keyboard=True)
+        return Reply(welcome, menu=True)
 
     # --- small helpers ----------------------------------------------------------------------
 
@@ -698,6 +715,9 @@ class Front:
     def _ask_name(self, visitor: Visitor, key: Literal["ask_name", "ask_name_short"]) -> Reply:
         text = getattr(TEXTS[visitor.lang], key)
         return Reply(text, suggest_name=_usable_name(visitor.telegram_name))
+
+    def _hello(self, visitor: Visitor, name: str) -> Reply:
+        return Reply(TEXTS[visitor.lang].hello.format(name=name), menu=True)
 
     def _not_open(self, visitor: Visitor) -> Reply:
         return Reply(TEXTS[visitor.lang].not_open.format(user_id=visitor.user_id))
@@ -761,9 +781,10 @@ def invite_code_in(text: str) -> str | None:
 
 def _usable_name(text: str) -> str | None:
     """A display name from what the person typed (or their Telegram name), or None if it
-    can't be one: a command, empty, too long, or a sentence (asked again rather than cut)."""
-    if text.strip().startswith("/"):
-        return None
+    can't be one: a command, a menu button, empty, too long, or a sentence (asked again
+    rather than cut)."""
+    if text.strip().startswith("/") or text.strip() in MENU_LABELS:
+        return None  # a command, or a menu button tapped instead of typing a name
     name = clean_name(text)
     words = text.split()
     if name == UNNAMED or len(" ".join(words)) > DISPLAY_NAME_MAX:

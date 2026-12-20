@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from pytest_check import check
 from telegram import (
     CallbackQuery,
     Chat,
@@ -25,7 +26,7 @@ from telegram.ext import (
     filters,
 )
 
-from eventer_agent.agent.texts import HE
+from eventer_agent.agent.texts import EN, HE, RU
 from eventer_agent.bot import handlers
 from eventer_agent.bot.application import (
     ALLOWED_UPDATES,
@@ -147,14 +148,24 @@ def test_an_edited_message_is_not_answered_again() -> None:
 
 
 class FakeBot:
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(self, *, fail: bool = False, fail_profile: bool = False) -> None:
         self.fail = fail
+        self.fail_profile = fail_profile
         self.menus: list[tuple[str | None, list[str]]] = []
+        self.profile: list[tuple[str | None, str, str]] = []
 
     async def set_my_commands(self, commands: Any, language_code: str | None = None) -> None:
         if self.fail:
             raise NetworkError("down")
         self.menus.append((language_code, [command.command for command in commands]))
+
+    async def set_my_description(self, text: str, language_code: str | None = None) -> None:
+        if self.fail_profile:
+            raise NetworkError("down")
+        self.profile.append((language_code, "description", text))
+
+    async def set_my_short_description(self, text: str, language_code: str | None = None) -> None:
+        self.profile.append((language_code, "about", text))
 
 
 @pytest.mark.anyio
@@ -168,6 +179,48 @@ async def test_the_command_menu_is_set_in_each_language() -> None:
     # Assert - English for every other language
     commands = ["help", "reset", "forget"]
     assert bot.menus == [(None, commands), ("he", commands), ("ru", commands)]
+
+
+@pytest.mark.anyio
+async def test_the_bot_profile_is_set_in_each_language() -> None:
+    # Arrange
+    bot = FakeBot()
+
+    # Act
+    await set_menu(cast(Any, SimpleNamespace(bot=bot)))
+
+    # Assert
+    assert bot.profile == [
+        (code, kind, getattr(texts, field))
+        for code, texts in ((None, EN), ("he", HE), ("ru", RU))
+        for kind, field in (("description", "description"), ("about", "about"))
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_failed_profile_keeps_the_menu_and_never_stops_the_bot(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Arrange
+    bot = FakeBot(fail_profile=True)
+
+    # Act
+    await set_menu(cast(Any, SimpleNamespace(bot=bot)))
+
+    # Assert
+    with check:
+        assert len(bot.menus) == 3
+    with check:
+        assert "bot profile not set: error=NetworkError" in caplog.text
+
+
+@pytest.mark.parametrize("texts", [EN, HE, RU], ids=["en", "he", "ru"])
+def test_the_profile_texts_fit_telegrams_limits(texts: Any) -> None:
+    # Telegram refuses a longer description (512) or short description (120)
+    with check:
+        assert len(texts.description) <= 512
+    with check:
+        assert len(texts.about) <= 120
 
 
 @pytest.mark.anyio
