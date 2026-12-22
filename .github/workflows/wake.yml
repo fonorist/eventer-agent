@@ -7,7 +7,11 @@
 # The bot's address is a repository VARIABLE (Settings -> Secrets and variables ->
 # Actions -> Variables: BOT_HEALTH_URL = https://<the bot>/health), not in the repo: a
 # public address invites strangers to burn the free hours.
-# GitHub may start a scheduled run late (minutes, at busy times up to an hour): fine here.
+# GitHub's own schedule turned out unreliable (Dec 21-22: no run at all), so the runs are
+# STARTED by cron-job.org (punctual), every hour at :30, 07:30-00:30 Israel time: a POST to
+# GitHub's workflow_dispatch API with a fine-grained token (this repo, Actions read+write,
+# expires Jan 31; kept in cron-job.org and Bitwarden only). GitHub's answer is tiny (204),
+# so no "output too large". The schedule below stays as a backup.
 name: Wake the bot
 
 on:
