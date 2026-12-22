@@ -292,12 +292,16 @@ def test_the_menu_texts_are_in_the_persons_language() -> None:
 def test_help_explains_every_button_and_command(lang: Lang) -> None:
     """George, 2026-12-22: /help "is not explaining enough" - it names every menu button
     and every command a person can send, in each language."""
+    # Arrange
     texts = TEXTS[lang]
     buttons = [texts.menu_list, texts.menu_money, texts.menu_santa, texts.menu_guests]
     emojis = [label.split()[0] for label in [*buttons, texts.menu_music]]
-    missing = [
-        word for word in [*emojis, "/start", "/reset", "/forget", "📤"] if word not in texts.help
-    ]
+    words = [*emojis, "/start", "/reset", "/forget", "/spotify", "📤"]
+
+    # Act
+    missing = [word for word in words if word not in texts.help]
+
+    # Assert
     assert missing == []
 
 

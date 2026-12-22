@@ -226,7 +226,7 @@ EN = Texts(
         "Want a friend to join? Ask the host for an invite link - they can send it with the "
         "📤 Share button.\n"
         'Hosts: "create a party on Dec 31 at my place", "invite link", "start Secret '
-        'Santa".\n\n'
+        'Santa", /spotify for the party playlist.\n\n'
         "/start - bring the buttons back\n"
         "/reset - start our chat fresh if I get confused (your events, list and money stay)\n"
         "/forget - delete your account and messages here\n\n"
@@ -393,7 +393,8 @@ HE = Texts(
         "🎅 למי אתם הסנטה, 👥 האורחים, 🎵 הפלייליסט.\n\n"
         "כסף, שינויים בסנטה ומחיקות מחכים ללחיצה שלכם על ✅ לאשר.\n\n"
         "רוצים להביא חבר? בקשו מהמארח קישור הזמנה - הוא יכול לשלוח אותו עם הכפתור 📤 שיתוף.\n"
-        'למארחים: "תיצור מסיבה ב-31.12 אצלי", "קישור הזמנה", "תפעיל סנטה סודי".\n\n'
+        'למארחים: "תיצור מסיבה ב-31.12 אצלי", "קישור הזמנה", "תפעיל סנטה סודי", '
+        "/spotify בשביל הפלייליסט.\n\n"
         "/start - להחזיר את הכפתורים\n"
         "/reset - להתחיל את השיחה מחדש אם התבלבלתי (האירועים, הרשימה והכסף נשארים)\n"
         "/forget - למחוק את החשבון וההודעות שלך כאן\n\n"
@@ -568,7 +569,7 @@ RU = Texts(
         "Хочешь позвать друга? Попроси у организатора ссылку-приглашение - он может отправить "
         "её кнопкой 📤 Поделиться.\n"
         "Организатору: «создай вечеринку 31 декабря у меня», «ссылка-приглашение», «включи "
-        "Тайного Санту».\n\n"
+        "Тайного Санту», /spotify для плейлиста вечеринки.\n\n"
         "/start - вернуть кнопки\n"
         "/reset - начать разговор заново, если я запутался (события, список и деньги "
         "остаются)\n"

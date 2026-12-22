@@ -51,7 +51,16 @@ from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
 from eventer_agent.history_store import DbHistory
 from eventer_agent.notices import Notice
 from eventer_agent.usage import DbUsage
-from tests.fakes import NewUser, ScriptedClaude, calls, fails, message, says, tool_use
+from tests.fakes import (
+    NewUser,
+    ScriptedClaude,
+    calls,
+    fails,
+    last_result_json,
+    message,
+    says,
+    tool_use,
+)
 from tests.fakes import text as text_block
 
 pytestmark = pytest.mark.anyio
@@ -1088,49 +1097,78 @@ async def test_someone_with_an_account_typing_a_code_talks_to_claude(
 
 # --- 📤 Share under an invite link (George, 2026-12-22) ------------------------------------
 
-LINK = "https://t.me/eventer_bot?start=X7K2P9AB"
-SHARE = (
-    "https://t.me/share/url?url=https%3A%2F%2Ft.me%2Feventer_bot%3Fstart%3DX7K2P9AB"
-    "&text=Join%20the%20party%21%20Tap%20the%20link%20to%20sign%20up%20in%20the%20bot%20%F0%9F%8E%89"
-)
+BOT_NAME = "eventer_bot"
 
 
-async def test_an_answer_with_an_invite_link_gets_a_share_button(
+def _share_of(code: str) -> str:
+    return (
+        f"https://t.me/share/url?url=https%3A%2F%2Ft.me%2F{BOT_NAME}%3Fstart%3D{code}"
+        "&text=Join%20the%20party%21%20Tap%20the%20link%20to%20sign%20up%20in%20the%20bot"
+        "%20%F0%9F%8E%89"
+    )
+
+
+async def _asks_for_an_invite(
+    desk: Desk, gateway: McpGateway, answer: Callable[[str], str], *, invite: bool = True
+) -> tuple[Reply, str]:
+    """The owner asks for a link; Claude calls the REAL create_invite (or not), then answers
+    with `answer(code)`. Returns the reply and the code eventer-mcp made ("" if none)."""
+    _, event_id = await _owner_with_event(desk, gateway)
+    made: list[str] = []
+
+    def answering(request: dict[str, Any]) -> Any:
+        if invite:
+            made.append(last_result_json(request)["code"])
+        return message(text_block(answer(made[0] if made else "X7K2P9AB")))
+
+    first = [calls("create_invite", event_id=event_id)] if invite else []
+    desk.claude.steps = [*desk.claude.steps, *first, answering]
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "invite link")
+    return reply, made[0] if made else ""
+
+
+async def test_a_new_invite_link_gets_a_share_button(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway
 ) -> None:
-    # Arrange
-    answer = f"Here's the link: {LINK}"
-    claude = ScriptedClaude([says(answer)])
-    desk = _desk(agent_db, admin, gateway, claude, bot_username="Eventer_Bot")  # any case
-    await _sign_up(desk, OWNER, "George")
+    # Arrange - the bot's name in another letter case in Claude's words
+    desk = _desk(agent_db, admin, gateway, bot_username=BOT_NAME)
 
     # Act
-    reply = await desk.front.on_text(_visitor(OWNER, "George"), "invite link")
+    reply, code = await _asks_for_an_invite(
+        desk, gateway, lambda code: f"Here: https://t.me/Eventer_Bot?start={code}"
+    )
 
-    # Assert - Telegram's share page: pick a chat, the link goes with a short line
-    assert reply == Reply(answer, link_button=("📤 Share invite", SHARE))
+    # Assert - Telegram's share page with the code eventer-mcp made
+    assert reply.link_button == ("📤 Share invite", _share_of(code))
 
 
 @pytest.mark.parametrize(
-    ("answer", "username"),
+    ("answer", "invite", "username"),
     [
-        ("Nothing to share here.", "eventer_bot"),
-        (f"{LINK} and https://t.me/eventer_bot?start=QQQQ2222", "eventer_bot"),  # which one?
-        ("https://t.me/other_bot?start=X7K2P9AB", "eventer_bot"),  # not ours
-        (LINK, None),  # the bot's name isn't known
+        (lambda code: "Done, the link is above.", True, BOT_NAME),  # no link in the words
+        (lambda code: f"https://t.me/{BOT_NAME}?start=QQQQ2222", True, BOT_NAME),  # mistyped
+        (lambda code: f"https://t.me/{BOT_NAME}?start={code}", False, BOT_NAME),  # an old link
+        (lambda code: f"https://t.me/other_bot?start={code}", True, BOT_NAME),  # not ours
+        (lambda code: f"https://t.me/{BOT_NAME}?start={code}", True, None),  # name unknown
     ],
-    ids=["no link", "two links", "another bot", "no username"],
+    ids=["no link", "not the tool's code", "no invite made now", "another bot", "no username"],
 )
-async def test_no_share_button_without_one_clear_invite_link(
-    agent_db: Engine, admin: AdminClient, gateway: McpGateway, answer: str, username: str | None
+async def test_no_share_button_without_a_link_the_bot_made(
+    agent_db: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    answer: Callable[[str], str],
+    invite: bool,
+    username: str | None,
 ) -> None:
+    """Review: the bot's own button comes from what the bot knows (the code create_invite
+    made in this answer), never from Claude's words alone - a link inside a guest's list
+    item, or a mistyped code, must not get an official "📤 Share invite"."""
     # Arrange
-    claude = ScriptedClaude([says(answer)])
-    desk = _desk(agent_db, admin, gateway, claude, bot_username=username)
-    await _sign_up(desk, OWNER, "George")
+    desk = _desk(agent_db, admin, gateway, bot_username=username)
 
     # Act
-    reply = await desk.front.on_text(_visitor(OWNER, "George"), "invite link")
+    reply, _ = await _asks_for_an_invite(desk, gateway, answer, invite=invite)
 
     # Assert
     assert reply.link_button is None
@@ -1139,13 +1177,17 @@ async def test_no_share_button_without_one_clear_invite_link(
 async def test_the_same_link_twice_still_gets_the_button(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway
 ) -> None:
-    claude = ScriptedClaude([says(f"{LINK}\n(again: {LINK})")])
-    desk = _desk(agent_db, admin, gateway, claude, bot_username="eventer_bot")
-    await _sign_up(desk, OWNER, "George")
+    # Arrange
+    desk = _desk(agent_db, admin, gateway, bot_username=BOT_NAME)
+    link = f"https://t.me/{BOT_NAME}?start="
 
-    reply = await desk.front.on_text(_visitor(OWNER, "George"), "invite link")
+    # Act
+    reply, code = await _asks_for_an_invite(
+        desk, gateway, lambda code: f"{link}{code}\n(again: {link}{code.lower()})"
+    )
 
-    assert reply.link_button is not None and reply.link_button[0] == "📤 Share invite"
+    # Assert - one code, even in two letter cases
+    assert reply.link_button == ("📤 Share invite", _share_of(code))
 
 
 def test_every_code_eventer_mcp_makes_is_found() -> None:
