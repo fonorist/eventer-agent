@@ -265,3 +265,31 @@ async def test_a_page_that_trickles_in_is_given_up_on(monkeypatch: pytest.Monkey
 
     with anyio.fail_after(3):
         assert await _reader(handler).title("https://soundcloud.com/a/b") is None
+
+
+async def test_a_share_link_answered_with_a_page_gives_the_track_in_it() -> None:
+    """Branch.io sometimes answers 200 with a script redirect instead of a 3xx."""
+
+    # Arrange
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        page = f"<script>window.location='https://open.spotify.com/track/{TRACK}?si=1'</script>"
+        return httpx2.Response(200, text=page)
+
+    # Act
+    target = await _reader(handler).expand("https://spotify.link/abc")
+
+    # Assert
+    assert target == f"https://open.spotify.com/track/{TRACK}"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx2.Response(200, text="<html>no track here</html>"),
+        httpx2.Response(404),
+        httpx2.Response(200, content=b"x" * 2_000_000 + f"open.spotify.com/track/{TRACK}".encode()),
+    ],
+    ids=["no track", "not found", "track only past the cap"],
+)
+async def test_a_share_link_without_a_track_gives_nothing(response: httpx2.Response) -> None:
+    assert await _reader(lambda request: response).expand("https://spotify.link/abc") is None

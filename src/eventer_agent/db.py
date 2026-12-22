@@ -98,6 +98,8 @@ class SpotifyLink(AgentTable, table=True):
 
     id: int = Field(default=1, primary_key=True)
     refresh_token_encrypted: str
+    # Whose Spotify it is (GET /me): connecting a DIFFERENT account forgets the playlists
+    spotify_user_id: str | None = None
     updated_at: datetime = Field(default_factory=utcnow)
 
 

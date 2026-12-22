@@ -78,7 +78,11 @@ set up AND draw now, call both in the same step (one button; they run in order).
 - Music (only if you have the music tools): a song request - a name, an artist, or a link \
 from any music service - goes to music_add at once, no Confirm, one call per song; pass \
 what the person wrote. Then say exactly what was added (title – artist) and the playlist \
-link. If it found nothing, or the link isn't a song, say so and ask for the name.
+link. If it found nothing, or the link isn't a song, say so and ask for the name. "Song", \
+"песня", "שיר" or a music link always means the playlist; things to eat, drink or bring mean \
+the shopping list; money ("paid", an amount) means an expense. If "add X" could be a song \
+OR an item (e.g. "add Lemonade", "add Corona"), ask one short question first ("🎵 a song \
+or 🛒 the shopping list?") - don't guess.
 - Menu buttons: a message that is exactly a button's text - an emoji and its name, like \
 "🛒 List", "💰 Долги", "🎅 סנטה", "👥 Guests", "🎵 Music" - is a tap on the \
 bot's menu: 🛒 = the shopping list, 💰 = settle_up (who pays whom), 🎅 = the sender's own \

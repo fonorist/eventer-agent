@@ -55,8 +55,10 @@ PAGE_HOSTS = frozenset(
 URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 # A value in matching quotes: "Don't Stop Me Now" keeps its apostrophe
 OG_TITLE = re.compile(
-    r"<meta\s[^>]*?(?:property|name)\s*=\s*([\"'])og:title\1[^>]*?content\s*=\s*([\"'])(.*?)\2"
-    r"|<meta\s[^>]*?content\s*=\s*([\"'])(.*?)\4[^>]*?(?:property|name)\s*=\s*([\"'])og:title\6",
+    r"<meta\s[^>]{0,300}?(?:property|name)\s*=\s*([\"'])og:title\1[^>]{0,300}?content\s*=\s*"
+    r"([\"'])(.{0,500}?)\2"
+    r"|<meta\s[^>]{0,300}?content\s*=\s*([\"'])(.{0,500}?)\4[^>]{0,300}?"
+    r"(?:property|name)\s*=\s*([\"'])og:title\6",
     re.IGNORECASE | re.DOTALL,
 )
 HTML_TITLE = re.compile(r"<title[^>]*>([^<]+)</title>", re.IGNORECASE)
@@ -136,6 +138,16 @@ def network_http() -> httpx2.AsyncClient:
     return httpx2.AsyncClient(timeout=FETCH_SECONDS, follow_redirects=False)
 
 
+async def _read_capped(response: httpx2.Response) -> bytes:
+    """At most MAX_PAGE_BYTES of a streamed body."""
+    page = b""
+    async for chunk in response.aiter_bytes():
+        page += chunk
+        if len(page) >= MAX_PAGE_BYTES:
+            break
+    return page[:MAX_PAGE_BYTES]
+
+
 class LinkReader:
     """Reads a music link's title from the allowed sites only."""
 
@@ -155,17 +167,24 @@ class LinkReader:
             return None
 
     async def expand(self, url: str) -> str | None:
-        """Where a Spotify share link (spotify.link/...) points: its first redirect, read
-        but never followed (only open.spotify.com track links are used from it)."""
+        """Where a Spotify share link (spotify.link/...) points: its redirect, read but
+        never followed - or, when the link service answers with a page instead (Branch.io
+        sometimes does, with a script redirect), the first open.spotify.com track link in
+        that page. Only a track link is ever used from it (read_song checks)."""
         if host_of(url) not in SPOTIFY_SHORT_HOSTS or urlsplit(url).scheme != "https":
             return None
         try:
             with anyio.fail_after(FETCH_SECONDS):
-                async with self._make_http() as http:
-                    response = await http.get(url)
+                async with self._make_http() as http, http.stream("GET", url) as response:
+                    if response.is_redirect:
+                        return response.headers.get("location")
+                    if response.status_code != 200:
+                        return None
+                    page = await _read_capped(response)
         except (httpx2.HTTPError, ValueError, TimeoutError):
             return None
-        return response.headers.get("location") if response.is_redirect else None
+        found = SPOTIFY_TRACK.search(page.decode("utf-8", errors="replace"))
+        return found.group(0) if found else None
 
     async def _youtube(self, url: str) -> str | None:
         watch = url.replace("music.youtube.com", "www.youtube.com", 1)
@@ -190,12 +209,8 @@ class LinkReader:
                         continue
                     if r.status_code != 200:
                         return None
-                    page = b""
-                    async for chunk in r.aiter_bytes():
-                        page += chunk
-                        if len(page) >= MAX_PAGE_BYTES:
-                            break
-                text = page[:MAX_PAGE_BYTES].decode("utf-8", errors="replace")
+                    page = await _read_capped(r)
+                text = page.decode("utf-8", errors="replace")
                 if match := OG_TITLE.search(text):
                     return match.group(3) or match.group(5)
                 if match := HTML_TITLE.search(text):

@@ -43,7 +43,7 @@ TYPING_EVERY_SECONDS = 4.0  # Telegram shows "typing…" for about 5 seconds
 Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 
 
-def menu_keyboard(texts: Texts, *, music: bool = False) -> ReplyKeyboardMarkup:
+def menu_keyboard(texts: Texts, *, music: bool) -> ReplyKeyboardMarkup:
     """The menu buttons under the input field. A tap sends the button's text as a message:
     all but "help" go to Claude like typed text (the prompt says what they ask for); "help"
     is answered here at once (LOCAL_BUTTONS). 🎵 only when the bot has the music tools.

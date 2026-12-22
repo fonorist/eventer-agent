@@ -150,6 +150,12 @@ class Spotify:
 
     # --- the calls, with an access token ---------------------------------------------------
 
+    async def me(self, access: str) -> str | None:
+        """The connected account's Spotify user id (None if Spotify doesn't say)."""
+        body = await self._call(access, "GET", "/me", "me")
+        user_id = body.get("id")
+        return user_id if isinstance(user_id, str) and user_id else None
+
     async def search_track(self, access: str, query: str) -> Track | None:
         body = await self._call(
             access, "GET", "/search", "search", params={"q": query, "type": "track", "limit": 1}

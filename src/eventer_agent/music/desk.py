@@ -50,6 +50,8 @@ PROBLEMS: dict[Problem | str, str] = {
     "spotify_refused": "Spotify refused (the host's Spotify may need Premium, or connecting "
     "again with /spotify). Songs can't be added until the host fixes it.",
     "spotify_down": "Spotify didn't answer - try again in a minute.",
+    "spotify_slow": "Spotify was too slow, and the song MAY already be in the playlist. Ask "
+    "the person to check the playlist before asking again (so it isn't added twice).",
     "no_playlist": "There's no playlist yet: it's made with the first song.",
 }
 
@@ -88,18 +90,33 @@ class MusicDesk:
 
     async def connect(self, code: str, redirect_uri: str) -> None:
         """After /spotify: Spotify's code -> tokens; the refresh token is kept encrypted.
-        Connecting again (maybe ANOTHER Spotify account) forgets the old playlists: the
-        new account couldn't change them - the next song makes a new one. Raises
-        SpotifyError if Spotify refuses the code."""
+        Connecting the SAME account again (the usual case: a revoked login) keeps the
+        playlists - the guests' links keep working. A DIFFERENT account couldn't change
+        them, so then they're forgotten and the next song makes new ones. Unknown accounts
+        (Spotify didn't say) keep them: a wrong guess there only shows as "Spotify
+        refused". Raises SpotifyError if Spotify refuses the code."""
         tokens = await self._spotify.exchange(code, redirect_uri)
         if tokens.refresh is None:
             raise SpotifyError("exchange", 0)
+        try:
+            account = await self._spotify.me(tokens.access)
+        except SpotifyError:  # best effort: an unknown account keeps the playlists
+            account = None
         locked = self._box.lock(tokens.refresh)
 
         def save(session: Session) -> None:
-            session.execute(delete(EventTrack))
-            session.execute(delete(EventPlaylist))
-            session.merge(SpotifyLink(id=1, refresh_token_encrypted=locked, updated_at=utcnow()))
+            old = session.get(SpotifyLink, 1)
+            if old is not None and account and old.spotify_user_id not in (None, account):
+                session.execute(delete(EventTrack))
+                session.execute(delete(EventPlaylist))
+            session.merge(
+                SpotifyLink(
+                    id=1,
+                    refresh_token_encrypted=locked,
+                    spotify_user_id=account or (old.spotify_user_id if old else None),
+                    updated_at=utcnow(),
+                )
+            )
 
         await run_in_session(self._engine, save)
         self._access = _Access(tokens.access, self._now() + tokens.expires_in)
@@ -108,7 +125,11 @@ class MusicDesk:
         locked = self._box.lock(refresh)
 
         def save(session: Session) -> None:
-            session.merge(SpotifyLink(id=1, refresh_token_encrypted=locked, updated_at=utcnow()))
+            link = session.get(SpotifyLink, 1)
+            if link is not None:  # keeps whose account it is
+                link.refresh_token_encrypted = locked
+                link.updated_at = utcnow()
+                session.add(link)
 
         await run_in_session(self._engine, save)
 
@@ -194,9 +215,9 @@ class MusicDesk:
                 return {"error": PROBLEMS["spotify_refused"]}
             log.warning("spotify failed: where=%s status=%s", error.where, error.status)
             return {"error": PROBLEMS["spotify_down"]}
-        except TimeoutError:
+        except TimeoutError:  # maybe mid-add: never a plain "try again" (CLAUDE.md)
             log.warning("spotify too slow")
-            return {"error": PROBLEMS["spotify_down"]}
+            return {"error": PROBLEMS["spotify_slow"]}
 
     async def _find(self, access: str, song: Song) -> Track | None:
         if song.spotify_id is not None:

@@ -42,6 +42,10 @@ class FakeSpotify:
     playlists: list[str] = field(default_factory=list)
     added: list[tuple[str, str]] = field(default_factory=list)
     refreshes: list[str] = field(default_factory=list)
+    account: str | None = "george"  # GET /me's id; None = Spotify doesn't say
+
+    async def me(self, access: str) -> str | None:
+        return self.account
 
     async def exchange(self, code: str, redirect_uri: str) -> Tokens:
         if code != "good-code":
@@ -230,8 +234,13 @@ async def test_the_access_token_is_reused_then_refreshed_when_old(agent_db: Engi
     restarted = _desk(agent_db, spotify, clock)  # a new process: only the database is left
     await restarted.add(event_id="evt_1", title="NY", song_text="c")
 
-    # Assert - no refresh while fresh; refreshed once old; the rotated token was kept
-    assert spotify.refreshes == ["refresh-1", "refresh-2"]
+    # Assert - no refresh while fresh; refreshed once old; the rotated token was kept, and
+    # still knows whose account it is
+    with check:
+        assert spotify.refreshes == ["refresh-1", "refresh-2"]
+    with Session(agent_db) as session:
+        link = session.get(SpotifyLink, 1)
+    assert link is not None and link.spotify_user_id == "george"
 
 
 async def test_spotify_failing_is_said_plainly_and_a_refused_token_is_dropped(
@@ -446,14 +455,17 @@ async def test_a_guests_own_event_gets_no_music(
 async def test_without_the_hosts_account_there_is_no_music(
     agent_db: Engine, gateway: McpGateway, new_user: NewUser
 ) -> None:
+    # Arrange - the owner has no account here
     george = await new_user("George")
     event_id = await _event(gateway, george)
     spotify = FakeSpotify()
     tools = MusicTools(await _connected(agent_db, spotify), gateway, _token_of(None))
 
+    # Act
     async with gateway.connect(george) as mcp:
         outcome = await tools.call("music_add", {"event_id": event_id, "song": "x"}, mcp)
 
+    # Assert
     assert (outcome.is_error, spotify.added) == (True, [])
 
 
@@ -461,6 +473,7 @@ async def test_reading_the_playlist_link_is_no_change(
     agent_db: Engine, gateway: McpGateway, new_user: NewUser
 ) -> None:
     """Review finding 6: a 🎵 tap must not count as "the bot changed something"."""
+    # Arrange
     george = await new_user("George")
     event_id = await _event(gateway, george)
     tools = MusicTools(await _connected(agent_db, FakeSpotify()), gateway, _token_of(george))
@@ -468,8 +481,10 @@ async def test_reading_the_playlist_link_is_no_change(
     agent = Agent(claude, gateway, model="claude-test", local_tools=tools)
     progress = Progress()
 
+    # Act
     await agent.answer(token=george, history=[], turn=_turn("🎵 Music"), progress=progress)
 
+    # Assert
     assert (progress.tool_calls, progress.changes) == (["music_playlist"], [])
 
 
@@ -500,14 +515,15 @@ async def test_a_403_says_the_host_must_fix_spotify(agent_db: Engine) -> None:
     }
 
 
-async def test_connecting_again_starts_new_playlists(agent_db: Engine) -> None:
-    """Maybe another Spotify account: it couldn't change the old playlists."""
+async def test_connecting_another_account_starts_new_playlists(agent_db: Engine) -> None:
+    """Another Spotify account couldn't change the old playlists."""
     # Arrange
     spotify = FakeSpotify()
     desk = await _connected(agent_db, spotify)
     await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
 
     # Act
+    spotify.account = "someone-else"
     await desk.connect("good-code", "https://bot/spotify/callback")
     again = await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
 
@@ -518,19 +534,66 @@ async def test_connecting_again_starts_new_playlists(agent_db: Engine) -> None:
     )
 
 
+@pytest.mark.parametrize("account", ["george", None], ids=["same account", "spotify didn't say"])
+async def test_connecting_again_keeps_the_playlists(agent_db: Engine, account: str | None) -> None:
+    """Review A: the usual reason to reconnect is a revoked login - the guests' links must
+    keep working, and the same song still isn't added twice."""
+    # Arrange
+    spotify = FakeSpotify()
+    desk = await _connected(agent_db, spotify)
+    await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
+
+    # Act
+    spotify.account = account
+    await desk.connect("good-code", "https://bot/spotify/callback")
+    again = await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
+
+    # Assert
+    with check:
+        assert spotify.playlists == ["NY Playlist"]
+    with check:
+        assert again == {
+            "already_in_playlist": "Despacito – Luis Fonsi",
+            "playlist_url": "https://open.spotify.com/playlist/pl1",
+        }
+    with Session(agent_db) as session:
+        link = session.get(SpotifyLink, 1)
+    assert link is not None and link.spotify_user_id == "george"
+
+
+async def test_a_failing_me_still_connects(agent_db: Engine) -> None:
+    # Arrange - GET /me refused (an endpoint Spotify may limit)
+    class NoMe(FakeSpotify):
+        async def me(self, access: str) -> str | None:
+            raise SpotifyError("me", 403)
+
+    desk = MusicDesk(agent_db, TokenBox(KEY), NoMe(), _no_fetch, now=Clock())  # type: ignore[arg-type]
+
+    # Act
+    await desk.connect("good-code", "https://bot/spotify/callback")
+
+    # Assert
+    with Session(agent_db) as session:
+        link = session.get(SpotifyLink, 1)
+    assert link is not None and link.spotify_user_id is None
+
+
 async def test_a_slow_spotify_is_given_up_on_in_time(
     agent_db: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import eventer_agent.music.desk as desk_module
 
+    # Arrange
     monkeypatch.setattr(desk_module, "MUSIC_SECONDS", 0.2)
     spotify = FakeSpotify(slow=30)
     desk = await _connected(agent_db, spotify)
 
+    # Act
     with anyio.fail_after(5):
         result = await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
 
-    assert result == {"error": PROBLEMS["spotify_down"]}
+    # Assert - review C: maybe mid-add, so never a plain "try again"
+    assert result == {"error": PROBLEMS["spotify_slow"]}
 
 
 async def test_one_events_first_song_doesnt_hold_up_another_event(agent_db: Engine) -> None:
@@ -553,6 +616,37 @@ async def test_one_events_first_song_doesnt_hold_up_another_event(agent_db: Engi
 
     # Assert - evt_2 finished first: it never waited for evt_1's lock
     assert done == ["evt_2", "evt_1"]
+
+
+async def test_nothing_of_the_hosts_own_answer_reaches_claude(agent_db: Engine) -> None:
+    """Review D: the host check reads get_event with the OWNER's token - his balance and
+    the like must never end up in the guest's tool result."""
+
+    # Arrange - the owner's get_event carries something only he may see
+    class OwnerSession:
+        async def call(self, name: str, arguments: dict[str, object]) -> Any:
+            from eventer_agent.gateway.mcp_client import ToolOutcome
+
+            return ToolOutcome('{"event": {"title": "X"}, "my_balance": "OWNER-SECRET"}', False)
+
+    class OwnerGateway:
+        def connect(self, token: str) -> Any:
+            from contextlib import asynccontextmanager
+
+            @asynccontextmanager
+            async def session() -> AsyncIterator[OwnerSession]:
+                yield OwnerSession()
+
+            return session()
+
+    tools = MusicTools(await _connected(agent_db, FakeSpotify()), OwnerGateway(), _token_of("o"))
+
+    # Act
+    added = await tools.call("music_add", {"event_id": "E", "song": "Despacito"}, Member())
+    link = await tools.call("music_playlist", {"event_id": "E"}, Member())
+
+    # Assert
+    assert "OWNER-SECRET" not in added.text + link.text
 
 
 # --- connecting the host's Spotify ----------------------------------------------------------

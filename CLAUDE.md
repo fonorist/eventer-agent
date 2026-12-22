@@ -69,7 +69,10 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - Who may talk is decided by the front desk (`front.py`) BEFORE Claude: it looks the account up once
   (`DbAccounts`, `eventer_agent/accounts.py` - outside agent/, it needs the database and encryption)
   and hands `Conversation.reply_to(incoming, account)` the `Account` (token + display name). The
-  conversation never looks up accounts or reads tokens or owner ids from settings.
+  conversation never looks up accounts or reads tokens or owner ids from settings. The ONE
+  exception: the music tools (`music/tools.py`, inside a Claude tool call) ask eventer-mcp as the
+  host with the owner's token, through a closure wired in `cli._music` - only to learn whether he's
+  in the event; nothing of that answer reaches Claude (a test checks).
 - Signing up (front.py docstring has the steps): only the owner (`OWNER_TELEGRAM_ID`) signs up
   without an invite - checked where the sign-up starts AND where the eventer user is created. A
   Person (account) exists only after `join_event` succeeded (or for the owner): a made-up code

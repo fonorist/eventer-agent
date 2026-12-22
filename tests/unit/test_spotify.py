@@ -192,3 +192,15 @@ async def test_a_refusal_raises_with_where_and_status_only() -> None:
         429,
         False,
     )
+
+
+@pytest.mark.parametrize(("body", "user"), [({"id": "george1"}, "george1"), ({}, None)])
+async def test_the_connected_account_is_read_from_me(body: Any, user: str | None) -> None:
+    # Arrange
+    spotify, seen = _spotify(lambda r: httpx2.Response(200, json=body))
+
+    # Act
+    account = await spotify.me("acc")
+
+    # Assert
+    assert (account, seen[0].url.path) == (user, "/v1/me")
