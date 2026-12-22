@@ -182,6 +182,23 @@ class PendingAction(AgentTable, table=True):
     finished_at: datetime | None = None
 
 
+class EventDraft(AgentTable, table=True):
+    """🎉 New event (B4g): the answers so far, one draft per chat, asked step by step by the
+    bot itself (no Claude). In the database, so a restart mid-way doesn't lose it; deleted
+    when the event is made or cancelled, and ignored when older than DRAFT_MINUTES."""
+
+    chat_id: int = Field(sa_column=Column(BigInteger, primary_key=True, autoincrement=False))
+    telegram_user_id: int = Field(sa_column=Column(BigInteger, nullable=False))
+    step: str  # title -> date -> time -> place -> budget -> confirm (hosting/new_event.py)
+    lang: str  # the language the questions are asked in (texts.Lang)
+    title: str | None = None
+    date: str | None = None  # ISO "2026-12-31"
+    time: str | None = None  # "20:00"
+    place: str | None = None
+    budget: str | None = None  # as typed, digits only, e.g. "1500"
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 def database_url(url: str) -> str:
     """Neon gives `postgresql://...`, which SQLAlchemy would open with psycopg2 (not
     installed); the bot uses psycopg 3."""

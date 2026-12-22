@@ -56,6 +56,9 @@ def _calls_of(tool: str, stored: Any, lang: Lang = "en") -> tuple[TakenCall, ...
     )
 
 
+DOUBLE_TAP_SECONDS = 60
+
+
 class DbActions:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
@@ -128,6 +131,25 @@ class DbActions:
             ).one()
             lang = known_lang(row.lang)
             return TakenAction(action_id, _calls_of(row.tool, row.arguments, lang), lang)
+
+        return await run_in_session(self._engine, work)
+
+    async def decided_lately(self, action_id: int, *, user_id: int) -> bool:
+        """Whether this person decided this action in the last DOUBLE_TAP_SECONDS: a second
+        tap on the same button (or Telegram sending the tap twice) - answered by nothing,
+        never by "that button has expired" right after "Done ✅"."""
+
+        def work(session: Session) -> bool:
+            recent = utcnow() - timedelta(seconds=DOUBLE_TAP_SECONDS)
+            row = session.exec(
+                select(PendingAction).where(
+                    col(PendingAction.id) == action_id,
+                    col(PendingAction.telegram_user_id) == user_id,
+                    col(PendingAction.state).in_(("confirmed", "cancelled")),
+                    col(PendingAction.decided_at) >= recent,
+                )
+            ).first()
+            return row is not None
 
         return await run_in_session(self._engine, work)
 

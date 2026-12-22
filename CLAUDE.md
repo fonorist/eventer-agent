@@ -159,6 +159,20 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   which nothing else can tell us. Never add another.
 - On Windows the working tree is CRLF; when inspecting from Linux use `git -c core.autocrlf=true status`.
 
+## The host's own buttons (B4g, `hosting/`)
+
+- 🎉 New event, 🔗 Invite and 💰 are answered by the BOT, never by Claude (free, instant, exact):
+  `Front._own_button` before the daily count. 🎉 + 🔗 show in the keyboard of the owner and of
+  anyone hosting an event (`_with_host` asks eventer-mcp whenever a reply brings the menu).
+- 🎉 is a draft per chat (`EventDraft`, 30 min): what -> when -> time -> where -> budget ->
+  Create, every step skippable but the date; buttons carry `ev:<step>:<value>` (an old step's
+  button is refused); anything typed while a draft is open answers it; another menu button or
+  a command drops it. The time goes into the event's notes (eventer-mcp has no time field).
+- 💰 is written from list_expenses + settle_up (`hosting/money.py`) - Claude retelling debts could
+  flip a direction. Money changes still go through ✅ Confirm as before.
+- The bot's buttons are built from what the bot knows (a tool's result), never from Claude's words
+  alone: the 📤 Share button needs the code create_invite made in that answer.
+
 ## Music (S1, `music/`)
 
 - The bot's own tools (`music_add`, `music_remove`, `music_playlist`) run in the bot, next to

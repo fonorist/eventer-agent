@@ -120,6 +120,48 @@ class Texts:
     menu_music: str
     menu_help: str
     menu_placeholder: str  # grey hint in the empty input field, at most 64 characters
+    # Only in the keyboard of someone who hosts an event (B4g): answered by the bot itself
+    menu_new_event: str
+    menu_invite: str
+    # 🎉 New event (hosting/new_event.py): asked step by step, every step but the date
+    # can be skipped
+    ev_ask_title: str
+    ev_presets: tuple[str, str, str]  # quick titles
+    ev_default_title: str  # when the title is skipped
+    ev_ask_date: str
+    ev_today: str
+    ev_tomorrow: str
+    ev_weekdays: tuple[str, str, str, str, str, str, str]  # short, Monday first
+    ev_ask_time: str
+    ev_ask_place: str
+    ev_at_home: str
+    ev_ask_budget: str
+    ev_skip: str
+    ev_cancel: str
+    ev_create: str
+    ev_confirm: str  # {summary}
+    ev_created: str  # {title}
+    ev_cancelled: str
+    ev_old_question: str
+    ev_use_buttons: str
+    ev_bad_date: str
+    ev_past_date: str
+    ev_bad_time: str
+    ev_bad_budget: str
+    ev_too_long: str  # {max}
+    ev_starts_at: str  # {time}: goes into the event's notes
+    # 🔗 Invite
+    inv_none: str
+    inv_pick: str
+    inv_ready: str  # {title} {link}
+    # 💰 (hosting/money.py): written by the bot from eventer-mcp's numbers, never retold
+    money_no_events: str
+    money_no_expenses: str
+    money_expenses: str
+    money_total: str  # {amount}
+    money_paid: str
+    money_who_pays: str
+    money_even: str
     # /spotify (S1): only the host, once - connects his Spotify for the party playlists
     spotify_connect: str
     spotify_button: str
@@ -225,8 +267,8 @@ EN = Texts(
         "Money, Santa changes and deleting things wait for your tap on ✅ Confirm.\n\n"
         "Want a friend to join? Ask the host for an invite link - they can send it with the "
         "📤 Share button.\n"
-        'Hosts: "create a party on Dec 31 at my place", "invite link", "start Secret '
-        'Santa", /spotify for the party playlist.\n\n'
+        "Hosts: 🎉 New event asks what, when and where step by step; 🔗 Invite makes a "
+        'link to share. Or write: "start Secret Santa". /spotify for the party playlist.\n\n'
         "/start - bring the buttons back\n"
         "/reset - start our chat fresh if I get confused (your events, list and money stay)\n"
         "/forget - delete your account and messages here\n\n"
@@ -288,6 +330,46 @@ EN = Texts(
     menu_music="🎵 Music",
     menu_help="❓ Help",
     menu_placeholder="e.g. add milk · pizza 200 for all",
+    menu_new_event="🎉 New event",
+    menu_invite="🔗 Invite",
+    ev_ask_title="🎉 New event! What is it? Tap one or type a name.",
+    ev_presets=("🎄 New Year party", "🎂 Birthday", "🍖 BBQ"),
+    ev_default_title="Party",
+    ev_ask_date="📅 When? Tap a date or type one, like 31.12",
+    ev_today="Today",
+    ev_tomorrow="Tomorrow",
+    ev_weekdays=("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"),
+    ev_ask_time="🕗 What time does it start? Tap or type, like 20:30",
+    ev_ask_place="📍 Where? Tap or type an address",
+    ev_at_home="🏠 At my place",
+    ev_ask_budget="💵 A budget for the shopping (₪)? Tap or type an amount",
+    ev_skip="⏭ Skip",
+    ev_cancel="✖️ Cancel",
+    ev_create="✅ Create",
+    ev_confirm="{summary}\n\nCreate it?",
+    ev_created=(
+        "🎉 {title} is created! Tap 🔗 Invite to get a link for your guests. Anything else "
+        "(the list, Santa) - just write to me."
+    ),
+    ev_cancelled="OK, no new event.",
+    ev_old_question="That question is old - answer the last one.",
+    ev_use_buttons="Tap ✅ Create or ✖️ Cancel above.",
+    ev_bad_date="I didn't get that date. Type it like 31.12 or 31.12.2026.",
+    ev_past_date="That date has passed. Which date?",
+    ev_bad_time="I didn't get that time. Type it like 20:30.",
+    ev_bad_budget="I didn't get that amount. Type a number, like 1500.",
+    ev_too_long="That's too long - at most {max} characters.",
+    ev_starts_at="Starts at {time}",
+    inv_none="You don't host an event yet. Tap 🎉 New event to make one.",
+    inv_pick="Which event is the invite for?",
+    inv_ready="Invite link for {title}:\n{link}\n\nTap 📤 to send it to friends.",
+    money_no_events="You're not in any event yet.",
+    money_no_expenses=('No expenses yet. To add one, write e.g. "pizza 200, split with everyone".'),
+    money_expenses="Expenses:",
+    money_total="Total: {amount}",
+    money_paid="Already paid back:",
+    money_who_pays="Who pays whom:",
+    money_even="Everyone is even ✅",
     spotify_connect=(
         "Tap the button to connect your Spotify (once). If you're already logged in to "
         "Spotify, it connects right away - I'll tell you here."
@@ -393,8 +475,8 @@ HE = Texts(
         "🎅 למי אתם הסנטה, 👥 האורחים, 🎵 הפלייליסט.\n\n"
         "כסף, שינויים בסנטה ומחיקות מחכים ללחיצה שלכם על ✅ לאשר.\n\n"
         "רוצים להביא חבר? בקשו מהמארח קישור הזמנה - הוא יכול לשלוח אותו עם הכפתור 📤 שיתוף.\n"
-        'למארחים: "תיצור מסיבה ב-31.12 אצלי", "קישור הזמנה", "תפעיל סנטה סודי", '
-        "/spotify בשביל הפלייליסט.\n\n"
+        "למארחים: 🎉 אירוע חדש שואל מה, מתי ואיפה שלב אחרי שלב; 🔗 הזמנה יוצר קישור לשיתוף. "
+        'או כתבו: "תפעיל סנטה סודי". /spotify בשביל הפלייליסט.\n\n'
         "/start - להחזיר את הכפתורים\n"
         "/reset - להתחיל את השיחה מחדש אם התבלבלתי (האירועים, הרשימה והכסף נשארים)\n"
         "/forget - למחוק את החשבון וההודעות שלך כאן\n\n"
@@ -449,6 +531,46 @@ HE = Texts(
     menu_music="🎵 מוזיקה",
     menu_help="❓ עזרה",
     menu_placeholder="למשל: תוסיף חלב · פיצה 200 לכולם",
+    menu_new_event="🎉 אירוע חדש",
+    menu_invite="🔗 הזמנה",
+    ev_ask_title="🎉 אירוע חדש! מה האירוע? לחצו על אחד או כתבו שם.",
+    ev_presets=("🎄 מסיבת סילבסטר", "🎂 יום הולדת", "🍖 על האש"),
+    ev_default_title="מסיבה",
+    ev_ask_date="📅 מתי? לחצו על תאריך או כתבו, למשל 31.12",
+    ev_today="היום",
+    ev_tomorrow="מחר",
+    ev_weekdays=("שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת", "ראשון"),
+    ev_ask_time="🕗 באיזו שעה מתחילים? לחצו או כתבו, למשל 20:30",
+    ev_ask_place="📍 איפה? לחצו או כתבו כתובת",
+    ev_at_home="🏠 אצלי",
+    ev_ask_budget="💵 תקציב לקניות (₪)? לחצו או כתבו סכום",
+    ev_skip="⏭ לדלג",
+    ev_cancel="✖️ ביטול",
+    ev_create="✅ ליצור",
+    ev_confirm="{summary}\n\nליצור?",
+    ev_created=(
+        "🎉 {title} נוצר! לחצו על 🔗 הזמנה כדי לקבל קישור לאורחים. כל השאר (הרשימה, "
+        "סנטה) - פשוט כתבו לי."
+    ),
+    ev_cancelled="בסדר, בלי אירוע חדש.",
+    ev_old_question="השאלה הזו ישנה - ענו על האחרונה.",
+    ev_use_buttons="לחצו על ✅ ליצור או ✖️ ביטול למעלה.",
+    ev_bad_date="לא הבנתי את התאריך. כתבו למשל 31.12 או 31.12.2026.",
+    ev_past_date="התאריך הזה כבר עבר. איזה תאריך?",
+    ev_bad_time="לא הבנתי את השעה. כתבו למשל 20:30.",
+    ev_bad_budget="לא הבנתי את הסכום. כתבו מספר, למשל 1500.",
+    ev_too_long="ארוך מדי - עד {max} תווים.",
+    ev_starts_at="מתחילים ב-{time}",
+    inv_none="עדיין אין לכם אירוע שאתם מארחים. לחצו על 🎉 אירוע חדש כדי ליצור.",
+    inv_pick="לאיזה אירוע ההזמנה?",
+    inv_ready="קישור הזמנה ל{title}:\n{link}\n\nלחצו על 📤 כדי לשלוח לחברים.",
+    money_no_events="אתם עדיין לא באף אירוע.",
+    money_no_expenses='עדיין אין הוצאות. כדי להוסיף, כתבו למשל "פיצה 200, לחלק בין כולם".',
+    money_expenses="הוצאות:",
+    money_total="סה״כ: {amount}",
+    money_paid="כבר הוחזר:",
+    money_who_pays="מי משלם למי:",
+    money_even="כולם מאוזנים ✅",
     spotify_connect=(
         "לחצו על הכפתור כדי לחבר את הספוטיפיי שלכם (פעם אחת). אם אתם כבר מחוברים לספוטיפיי, "
         "זה יתחבר מיד - אגיד לכם כאן."
@@ -568,8 +690,9 @@ RU = Texts(
         "Деньги, изменения в Санте и удаление ждут, пока ты нажмёшь ✅ Подтвердить.\n\n"
         "Хочешь позвать друга? Попроси у организатора ссылку-приглашение - он может отправить "
         "её кнопкой 📤 Поделиться.\n"
-        "Организатору: «создай вечеринку 31 декабря у меня», «ссылка-приглашение», «включи "
-        "Тайного Санту», /spotify для плейлиста вечеринки.\n\n"
+        "Организатору: 🎉 Новое событие спросит что, когда и где по шагам; 🔗 Пригласить "
+        "сделает ссылку, чтобы поделиться. Или напиши: «включи Тайного Санту». /spotify для "
+        "плейлиста вечеринки.\n\n"
         "/start - вернуть кнопки\n"
         "/reset - начать разговор заново, если я запутался (события, список и деньги "
         "остаются)\n"
@@ -633,6 +756,48 @@ RU = Texts(
     menu_music="🎵 Музыка",
     menu_help="❓ Помощь",
     menu_placeholder="напр. добавь молоко · пицца 200 на всех",
+    menu_new_event="🎉 Новое событие",
+    menu_invite="🔗 Пригласить",
+    ev_ask_title="🎉 Новое событие! Что празднуем? Нажми или напиши название.",
+    ev_presets=("🎄 Новый год", "🎂 День рождения", "🍖 Шашлыки"),
+    ev_default_title="Вечеринка",
+    ev_ask_date="📅 Когда? Нажми на дату или напиши, например 31.12",
+    ev_today="Сегодня",
+    ev_tomorrow="Завтра",
+    ev_weekdays=("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"),
+    ev_ask_time="🕗 Во сколько начало? Нажми или напиши, например 20:30",
+    ev_ask_place="📍 Где? Нажми или напиши адрес",
+    ev_at_home="🏠 У меня",
+    ev_ask_budget="💵 Бюджет на покупки (₪)? Нажми или напиши сумму",
+    ev_skip="⏭ Пропустить",
+    ev_cancel="✖️ Отмена",
+    ev_create="✅ Создать",
+    ev_confirm="{summary}\n\nСоздать?",
+    ev_created=(
+        "🎉 {title} создано! Нажми 🔗 Пригласить, чтобы получить ссылку для гостей. Всё "
+        "остальное (список, Санта) - просто напиши мне."
+    ),
+    ev_cancelled="Хорошо, без нового события.",
+    ev_old_question="Этот вопрос уже старый - ответь на последний.",
+    ev_use_buttons="Нажми ✅ Создать или ✖️ Отмена выше.",
+    ev_bad_date="Не понял дату. Напиши, например, 31.12 или 31.12.2026.",
+    ev_past_date="Эта дата уже прошла. Какая дата?",
+    ev_bad_time="Не понял время. Напиши, например, 20:30.",
+    ev_bad_budget="Не понял сумму. Напиши число, например 1500.",
+    ev_too_long="Слишком длинно - не больше {max} символов.",
+    ev_starts_at="Начало в {time}",
+    inv_none="Ты пока не организатор ни одного события. Нажми 🎉 Новое событие, чтобы создать.",
+    inv_pick="Для какого события приглашение?",
+    inv_ready="Ссылка-приглашение на {title}:\n{link}\n\nНажми 📤, чтобы отправить друзьям.",
+    money_no_events="Ты пока не участвуешь ни в одном событии.",
+    money_no_expenses=(
+        "Расходов пока нет. Чтобы добавить, напиши, например, «пицца 200, делим на всех»."
+    ),
+    money_expenses="Расходы:",
+    money_total="Итого: {amount}",
+    money_paid="Уже вернули:",
+    money_who_pays="Кто кому платит:",
+    money_even="Все в расчёте ✅",
     spotify_connect=(
         "Нажми на кнопку, чтобы подключить свой Spotify (один раз). Если ты уже вошёл в "
         "Spotify, всё подключится сразу - я напишу здесь."
@@ -668,9 +833,10 @@ RU = Texts(
 TEXTS: dict[Lang, Texts] = {"en": EN, "he": HE, "ru": RU}
 
 
-def menu_labels(texts: Texts, *, music: bool = True) -> tuple[str, ...]:
+def menu_labels(texts: Texts, *, music: bool = True, host: bool = True) -> tuple[str, ...]:
     """The menu buttons, in keyboard order (3 + 3; 3 + 2 without music - 🎵 only shows
-    when the bot has the music tools, S1)."""
+    when the bot has the music tools, S1), then a row of 🎉 New event + 🔗 Invite for
+    someone who hosts an event (B4g)."""
     return (
         texts.menu_list,
         texts.menu_money,
@@ -678,6 +844,7 @@ def menu_labels(texts: Texts, *, music: bool = True) -> tuple[str, ...]:
         texts.menu_guests,
         *((texts.menu_music,) if music else ()),
         texts.menu_help,
+        *((texts.menu_new_event, texts.menu_invite) if host else ()),
     )
 
 

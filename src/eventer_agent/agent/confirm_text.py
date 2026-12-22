@@ -9,7 +9,7 @@ couldn't be found adds a warning instead. Amounts are shown as given, in the eve
 currency.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from eventer_agent.agent.loop import Proposal, ProposedCall
@@ -108,9 +108,40 @@ def confirm_line(proposal: Proposal, lang: Lang) -> str:
     """The block under the button: one "➡️" line per call, and the warning once if any id
     couldn't be checked."""
     described = [call_line(call, proposal.names, lang) for call in proposal.calls]
-    block = "\n".join(f"➡️ {line}" for line, _ in described)
+    block = "\n".join(grouped([("➡️", line) for line, _ in described]))
     unknown = any(missing for _, missing in described)
     return f"{block}\n{LABELS[lang]['unknown']}" if unknown else block
+
+
+def grouped(marked: Sequence[tuple[str, str]]) -> list[str]:
+    """(mark, line) pairs as lines. Lines of the same action in a row share one heading
+    (George, 2026-12-22: "Add an expense" once is enough):
+        ➡️ Add an expense (×2):
+        • amount 20 · "Steaks"
+        • amount 80 · "Cheese"
+    With different marks (one done, one refused) each line keeps its own mark instead of
+    the bullet."""
+    lines: list[str] = []
+    start = 0
+    while start < len(marked):
+        action, colon, _ = marked[start][1].partition(": ")
+        end = start + 1
+        while colon and end < len(marked):
+            other, other_colon, _ = marked[end][1].partition(": ")
+            if other != action or not other_colon:
+                break
+            end += 1
+        run = marked[start:end]
+        if len(run) == 1:
+            lines.append(f"{run[0][0]} {run[0][1]}")
+        else:
+            same = len({mark for mark, _ in run}) == 1
+            lines.append(
+                f"{run[0][0]} {action} (×{len(run)}):" if same else f"{action} (×{len(run)}):"
+            )
+            lines += [f"{'•' if same else mark} {line.partition(': ')[2]}" for mark, line in run]
+        start = end
+    return lines
 
 
 def call_line(call: ProposedCall, names: Mapping[str, str], lang: Lang) -> tuple[str, bool]:

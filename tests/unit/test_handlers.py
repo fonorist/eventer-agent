@@ -74,6 +74,10 @@ class FakeFront:
         self.calls.append(("action", (visitor, action_id, confirm)))
         return Reply(EN.action_done)
 
+    async def on_choice(self, visitor: Visitor, data: str) -> Reply:
+        self.calls.append(("choice", (visitor, data)))
+        return self.reply
+
 
 def _message(text: str | None = "hi") -> Any:
     # spec=Message: isinstance() checks pass, like a real Telegram message
@@ -333,7 +337,9 @@ def test_the_menu_labels_are_short_and_the_hint_fits(texts: Any) -> None:
     # are a rough proxy for width (wide letters, or an emoji of several code points like
     # 👨‍👩‍👧, count differently): check a new label on a phone.
     with check:
-        assert all(len(label) <= 10 for label in menu_labels(texts))
+        assert all(len(label) <= 10 for label in menu_labels(texts, host=False))
+    with check:  # the host's row has two buttons: room for longer labels (B4g)
+        assert all(len(label) <= 16 for label in (texts.menu_new_event, texts.menu_invite))
     with check:  # Telegram's limit for the input field's placeholder
         assert 1 <= len(texts.menu_placeholder) <= 64
 
@@ -350,10 +356,10 @@ async def test_the_empty_input_field_shows_how_to_add_things() -> None:
     assert markup.input_field_placeholder == EN.menu_placeholder
 
 
-def test_every_language_has_six_different_menu_buttons() -> None:
+def test_every_language_has_eight_different_menu_buttons() -> None:
     labels = [label for texts in (EN, HE, RU) for label in menu_labels(texts)]
-    # Different everywhere, so a tap is never read as another button
-    assert len(labels) == 18 and len(set(labels)) == len(labels)
+    # Different everywhere, so a tap is never read as another button (6 + the host's 2)
+    assert len(labels) == 24 and len(set(labels)) == len(labels)
 
 
 async def test_a_voice_message_gets_the_text_only_reply_without_the_front_desk() -> None:
@@ -708,3 +714,61 @@ async def test_a_link_button_opens_its_address() -> None:
     markup = message.reply_text.await_args.kwargs["reply_markup"]
     button = markup.inline_keyboard[0][0]
     assert (button.text, button.url) == ("🎵 Connect Spotify", "https://accounts.spotify.com/x")
+
+
+async def test_quick_answers_are_inline_buttons_with_their_data() -> None:
+    # Arrange
+    update, message = _update()
+    reply = Reply("When?", choices=((("Today", "ev:date:2026-12-12"),), (("✖️", "ev:date:x"),)))
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(reply))[0])
+
+    # Assert
+    markup = message.reply_text.await_args.kwargs["reply_markup"]
+    rows = [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard]
+    assert rows == [[("Today", "ev:date:2026-12-12")], [("✖️", "ev:date:x")]]
+
+
+async def test_an_empty_reply_sends_nothing() -> None:
+    # Arrange - a double tap on Confirm
+    update, message = _update()
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(Reply("")))[0])
+
+    # Assert
+    message.reply_text.assert_not_awaited()
+
+
+def test_the_hosts_menu_has_a_third_row() -> None:
+    # Act
+    guest = handlers.menu_keyboard(EN, music=True)
+    host = handlers.menu_keyboard(EN, music=True, host=True)
+
+    # Assert
+    with check:
+        assert len(guest.keyboard) == 2
+    with check:
+        assert [b.text for b in host.keyboard[2]] == [EN.menu_new_event, EN.menu_invite]
+
+
+@pytest.mark.parametrize("data", ["ev:date:2026-12-31", "ev:title:0", "inv:evt_ab12cd34"])
+def test_the_new_taps_match_the_handlers_pattern(data: str) -> None:
+    assert re.match(handlers.TAPS, data)
+
+
+@pytest.mark.parametrize("data", ["ev:time:20:00", "inv:evt_ab12cd34"])
+async def test_a_quick_answer_tap_goes_to_the_front_desk(data: str) -> None:
+    # Arrange
+    front = FakeFront()
+    update, query, _ = _tap(data)
+
+    # Act
+    await handlers.tapped(update, _context(front)[0])
+
+    # Assert - the buttons are taken away; whoever tapped answers
+    with check:
+        assert front.calls == [("choice", (DANA, data))]
+    with check:
+        query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)

@@ -83,6 +83,7 @@ def test_build_front_creates_the_tables_and_connects_nothing_else(tmp_path: Path
         True,
         [
             "answercost",
+            "eventdraft",
             "eventplaylist",
             "eventtrack",
             "pendingaction",

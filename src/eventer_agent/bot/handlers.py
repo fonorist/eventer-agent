@@ -37,20 +37,29 @@ NAME_YES = "name:yes"  # + ":<proposal number>"
 NAME_CHANGE = "name:change"
 ACTION_YES = "act:yes"  # + ":<waiting action id>" (actions.py)
 ACTION_NO = "act:no"  # + ":<waiting action id>"
-TAPS = rf"^({FORGET_YES}:\d+|{NAME_YES}:\d+|{NAME_CHANGE}|{ACTION_YES}:\d+|{ACTION_NO}:\d+)$"
+EVENT_TAP, INVITE_TAP = "ev:", "inv:"  # front.py: 🎉 New event's steps, an invite's event
+TAPS = (
+    rf"^({FORGET_YES}:\d+|{NAME_YES}:\d+|{NAME_CHANGE}|{ACTION_YES}:\d+|{ACTION_NO}:\d+"
+    rf"|{EVENT_TAP}[a-z]+:[\w:.-]+|{INVITE_TAP}[\w-]+)$"
+)
 TYPING_EVERY_SECONDS = 4.0  # Telegram shows "typing…" for about 5 seconds
 
 Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 
 
-def menu_keyboard(texts: Texts, *, music: bool) -> ReplyKeyboardMarkup:
+def menu_keyboard(texts: Texts, *, music: bool, host: bool = False) -> ReplyKeyboardMarkup:
     """The menu buttons under the input field. A tap sends the button's text as a message:
     all but "help" go to Claude like typed text (the prompt says what they ask for); "help"
-    is answered here at once (LOCAL_BUTTONS). 🎵 only when the bot has the music tools.
-    Adding things is typing - the grey placeholder in the empty input field shows how."""
-    labels = menu_labels(texts, music=music)
+    is answered here at once (LOCAL_BUTTONS). 🎵 only when the bot has the music tools;
+    a third row 🎉 New event + 🔗 Invite for someone hosting (`host`, B4g - those and 💰
+    are answered by the bot itself, front.py). Adding things is typing - the grey
+    placeholder in the empty input field shows how."""
+    labels = menu_labels(texts, music=music, host=False)
+    rows = [list(labels[:3]), list(labels[3:])]
+    if host:
+        rows.append([texts.menu_new_event, texts.menu_invite])
     return ReplyKeyboardMarkup(
-        [list(labels[:3]), list(labels[3:])],
+        rows,
         resize_keyboard=True,
         is_persistent=True,
         input_field_placeholder=texts.menu_placeholder,
@@ -91,6 +100,13 @@ def _markup(reply: Reply, texts: Texts) -> Markup | None:
                 ]
             ]
         )
+    if reply.choices:
+        return InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton(label, callback_data=data) for label, data in row]
+                for row in reply.choices
+            ]
+        )
     if reply.link_button is not None:
         label, url = reply.link_button
         return InlineKeyboardMarkup([[InlineKeyboardButton(label, url=url)]])
@@ -114,7 +130,7 @@ def _markup(reply: Reply, texts: Texts) -> Markup | None:
             [[KeyboardButton(reply.suggest_name)]], resize_keyboard=True, one_time_keyboard=True
         )
     if reply.menu:
-        return menu_keyboard(texts, music=reply.music)
+        return menu_keyboard(texts, music=reply.music, host=reply.host)
     if reply.remove_keyboard:
         return ReplyKeyboardRemove()
     return None
@@ -123,6 +139,8 @@ def _markup(reply: Reply, texts: Texts) -> Markup | None:
 async def _send(message: Message, reply: Reply, visitor: Visitor) -> None:
     """The reply, split for Telegram if long; buttons go on the last part. Then the
     notices to the other people involved, each to their own private chat."""
+    if not reply.text and not reply.notices:  # nothing to say (a double tap)
+        return
     parts = split_for_telegram(reply.text)
     markup = _markup(reply, TEXTS[visitor.lang])
     for index, part in enumerate(parts):
@@ -261,6 +279,9 @@ async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         reply = await front.on_action(
             visitor, int(data.removeprefix(f"{ACTION_NO}:")), confirm=False
         )
+    elif data.startswith((EVENT_TAP, INVITE_TAP)):  # B4g: may call eventer-mcp
+        async with keep_typing(context.bot, query.message.chat_id):
+            reply = await front.on_choice(visitor, data)
     else:  # not one of ours (application.py filters with TAPS, so this shouldn't happen)
         return
     with suppress(TelegramError):  # the question may be too old to edit: fine

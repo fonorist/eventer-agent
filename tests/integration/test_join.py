@@ -49,6 +49,7 @@ from eventer_agent.front import (
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
 from eventer_agent.history_store import DbHistory
+from eventer_agent.hosting.new_event import DbDrafts
 from eventer_agent.notices import Notice
 from eventer_agent.usage import DbUsage
 from tests.fakes import (
@@ -108,7 +109,7 @@ def _desk(
         daily_limit=daily_limit,
         today=lambda: TODAY,
         now=now,
-        **front_options,
+        **{"drafts": DbDrafts(engine), **front_options},
     )
     return Desk(front, accounts, history, claude)
 
@@ -157,7 +158,7 @@ async def test_the_owner_signs_up_without_an_invite_and_can_create_an_event(
     with check:
         assert asked == Reply(EN.ask_name, suggest_name="George")
     with check:
-        assert welcomed == Reply(EN.welcome_owner.format(name="George"), menu=True)
+        assert welcomed == Reply(EN.welcome_owner.format(name="George"), menu=True, host=True)
     account = await desk.accounts.account_for(OWNER)
     assert account is not None
     event_id, _ = await _party_with_invite(gateway, account.token)
@@ -180,8 +181,8 @@ async def test_start_again_with_an_account_just_says_hello(desk: Desk) -> None:
     # Act
     reply = await desk.front.on_start(_visitor(OWNER, "George"), None)
 
-    # Assert
-    assert reply == Reply(EN.hello.format(name="George"), menu=True)
+    # Assert - the owner's menu has 🎉 New event + 🔗 Invite (B4g)
+    assert reply == Reply(EN.hello.format(name="George"), menu=True, host=True)
 
 
 async def test_help_shows_the_menu_only_to_someone_with_an_account(desk: Desk) -> None:
@@ -200,7 +201,7 @@ async def test_help_shows_the_menu_only_to_someone_with_an_account(desk: Desk) -
     assert (signing_up, stranger, george) == (
         Reply(EN.help),
         Reply(EN.help),
-        Reply(EN.help, menu=True),
+        Reply(EN.help, menu=True, host=True),
     )
 
 
@@ -477,7 +478,7 @@ async def test_change_asks_again_and_disables_the_old_yes(desk: Desk) -> None:
     with check:
         assert old_yes == Reply(EN.old_button)
     with check:
-        assert welcomed == Reply(EN.welcome_owner.format(name="Georgy"), menu=True)
+        assert welcomed == Reply(EN.welcome_owner.format(name="Georgy"), menu=True, host=True)
 
 
 async def test_a_typed_name_is_not_saved_until_yes(desk: Desk) -> None:
@@ -508,7 +509,7 @@ async def test_yes_tapped_twice_doesnt_sign_up_twice(desk: Desk) -> None:
     again = await desk.front.on_name_confirmed(_visitor(OWNER, "George"), asked.confirm_name or 0)
 
     # Assert
-    assert again == Reply(EN.hello.format(name="Georgy"), menu=True)
+    assert again == Reply(EN.hello.format(name="Georgy"), menu=True, host=True)
 
 
 async def test_yes_or_change_without_a_sign_up_is_an_old_button(desk: Desk) -> None:
@@ -1447,7 +1448,8 @@ async def test_a_money_action_waits_for_confirm_and_runs_once(
             [],
         )
     with check:
-        assert (done, again) == (Reply(EN.action_done), Reply(EN.action_expired))
+        # a second tap right after: nothing (George saw "expired" under "Done ✅")
+        assert (done, again) == (Reply(EN.action_done), Reply(""))
     with check:
         assert len(await _expenses(gateway, token, event_id)) == 1
     history = await desk.history.messages(OWNER)
@@ -1474,9 +1476,10 @@ async def test_cancel_runs_nothing_and_the_button_is_used_up(
     )
 
     # Assert
+    # Assert - the tap right after Cancel is silent (a double tap), and runs nothing
     assert (cancelled, late_yes, await _expenses(gateway, token, event_id)) == (
         Reply(EN.action_cancelled),
-        Reply(EN.action_expired),
+        Reply(""),
         [],
     )
 
@@ -1824,19 +1827,21 @@ async def test_several_expenses_under_one_button_run_in_order(
 
     # Assert - one line each under the button; ✅ / ❌ each after; both real ones saved
     with check:
-        assert proposed.text.endswith(
-            '➡️ Add an expense: amount 20 · "Steaks"\n'
-            '➡️ Add an expense: amount 800 · "Cheese"\n'
-            '➡️ Add an expense: amount 5 · "Bread"'
+        assert proposed.text.endswith(  # one heading (George, 2026-12-22)
+            "➡️ Add an expense (×3):\n"
+            '• amount 20 · "Steaks"\n'
+            '• amount 800 · "Cheese"\n'
+            '• amount 5 · "Bread"'
         )
     lines = reply.text.split("\n")
     with check:
-        assert lines[:2] == [
-            '✅ Add an expense: amount 20 · "Steaks"',
-            '✅ Add an expense: amount 800 · "Cheese"',
+        assert lines[:3] == [  # mixed outcomes: each line keeps its own mark
+            "Add an expense (×3):",
+            '✅ amount 20 · "Steaks"',
+            '✅ amount 800 · "Cheese"',
         ]
     with check:
-        assert lines[2].startswith('❌ Add an expense: amount 5 · "Bread": ')
+        assert lines[3].startswith('❌ amount 5 · "Bread": ')
     with check:
         assert "evt_nope00" not in reply.text  # ids mean nothing to a person
     with check:
@@ -2654,8 +2659,8 @@ async def test_a_failed_host_lookup_never_spoils_the_welcome(
             EN.joined.format(name="Dana", title="New Year party"),
             (),
         )
-    with check:
-        assert flaky.connections == 2
+    with check:  # the join, the guest list, the host check for the menu (refused: no 🎉)
+        assert (flaky.connections, joined.host) == (3, False)
 
 
 class LostAnswerOnce(McpGateway):
