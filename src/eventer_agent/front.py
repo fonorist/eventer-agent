@@ -88,6 +88,7 @@ TYPED_CODE = re.compile(rf"(?<![A-Za-z0-9-])({_HALF})-?({_HALF})(?![A-Za-z0-9-])
 SPACED_CODE = re.compile(rf"({_HALF}) ({_HALF})")
 # What the history shows for a join: neutral, so the code isn't repeated to Claude forever.
 JOIN_TURN_TEXT = "/start (opened an invite link)"
+AGAIN_WORDS = frozenset({"again", "заново", "снова", "שוב"})  # /spotify again: reconnect
 
 # "trouble": eventer-mcp failed inside the tool (database hiccup, race) - the code may be
 # fine, so the invite is kept and the person told to try again.
@@ -105,6 +106,7 @@ class Reply:
     # people who can use the bot - after joining, on /start and /help
     menu: bool = False
     music: bool = False  # the menu has 🎵 (the bot has the music tools, S1)
+    link_button: tuple[str, str] | None = None  # (label, https url): one tap opens it
     confirm_name: int | None = None  # "Yes" / "Change" buttons for proposal number N
     confirm_forget: int | None = None  # a "Yes, delete" button, asked at this unix time
     confirm_action: int | None = None  # Confirm / Cancel for this waiting action (actions.py)
@@ -499,22 +501,30 @@ class Front:
             return Reply(texts.spotify_only_host)
         if connect is None:
             return Reply(texts.spotify_not_set_up)
-        if connect.local and pasted:
+        again = (pasted or "").strip().lower() in AGAIN_WORDS  # "/spotify again"
+        if connect.local and pasted and not again:
             done = await connect.finish_pasted(pasted)
             return Reply(texts.spotify_connected if done else texts.spotify_not_connected)
         if not await self._host_has_a_party(visitor):
             return Reply(texts.spotify_no_party)  # music is only for his own parties
-        template = texts.spotify_connect_local if connect.local else texts.spotify_connect
-        reply = template.format(url=connect.url())
+        if not again and await self._spotify_connected(connect):
+            return Reply(texts.spotify_already)
+        # One tap; if he's logged in to Spotify and allowed the app before, Spotify comes
+        # straight back - and the bot says "connected" here by itself (connect.notify).
+        url = connect.url((visitor.chat_id, visitor.lang))
+        text = texts.spotify_connect_local if connect.local else texts.spotify_connect
+        return Reply(text, link_button=(texts.spotify_button, url))
+
+    @staticmethod
+    async def _spotify_connected(connect: SpotifyConnect) -> bool:
         try:
             with anyio.fail_after(BOOKKEEPING_SECONDS):
-                if await connect.connected():
-                    reply = texts.spotify_already.format(url=connect.url())
-        except Exception as error:  # just the plain link then
+                return await connect.connected()
+        except Exception as error:  # then offer the button
             log.warning(
                 "spotify state not read: error=%s at %s", type(error).__name__, where(error)
             )
-        return Reply(reply)
+            return False
 
     async def _host_has_a_party(self, visitor: Visitor) -> bool:
         """Is the host in any event (his own account, asked of eventer-mcp)? Best effort:

@@ -818,7 +818,10 @@ async def test_only_the_host_gets_a_login_link(
     with check:
         assert dana.text == EN.spotify_only_host
     with check:
-        assert george.text == EN.spotify_connect.format(url=connect.url())
+        assert (george.text, george.link_button) == (
+            EN.spotify_connect,
+            (EN.spotify_button, connect.url()),
+        )
 
 
 async def test_without_a_party_spotify_says_create_one_first(
@@ -858,8 +861,9 @@ async def test_once_connected_spotify_says_so(
     # Act
     reply = await desk.front.on_spotify(_visitor(OWNER, "George"))
 
-    # Assert - said plainly; the link only to connect again
-    assert reply.text == EN.spotify_already.format(url=connect.url())
+    # Assert - George, 2026-12-22: "I'll get message that I'm already connected and that
+    # is all" - no link, no button
+    assert (reply.text, reply.link_button) == (EN.spotify_already, None)
 
 
 async def test_without_a_spotify_app_it_says_so(
@@ -903,7 +907,10 @@ async def test_the_local_bot_connects_with_the_pasted_address(
 
     # Assert
     with check:
-        assert asked.text == EN.spotify_connect_local.format(url=connect.url())
+        assert (asked.text, asked.link_button) == (
+            EN.spotify_connect_local,
+            (EN.spotify_button, connect.url()),
+        )
     with check:
         assert done.text == EN.spotify_connected
     with Session(agent_db) as session:
@@ -1017,3 +1024,76 @@ async def test_a_server_error_on_the_add_may_have_happened(
 
     # Assert
     assert result == {"error": PROBLEMS[problem]}
+
+
+async def test_spotify_again_offers_the_button_even_when_connected(
+    agent_db: Engine, admin: Any, gateway: McpGateway
+) -> None:
+    """To connect ANOTHER account: /spotify again (not in the menu)."""
+    from eventer_agent.agent.texts import EN
+    from tests.integration.test_join import OWNER, _owner_with_event, _visitor
+    from tests.integration.test_join import _desk as join_desk
+
+    # Arrange
+    connect = _connect(agent_db, Clock())
+    desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
+    await _owner_with_event(desk, gateway)
+    await connect.finish("good-code", _state(connect.url()))
+
+    # Act
+    reply = await desk.front.on_spotify(_visitor(OWNER, "George"), "again")
+
+    # Assert
+    assert (reply.text, reply.link_button) == (
+        EN.spotify_connect,
+        (EN.spotify_button, connect.url()),
+    )
+
+
+async def test_the_host_hears_in_telegram_when_the_login_lands(agent_db: Engine) -> None:
+    """The page connects; the bot writes "connected" in his chat by itself."""
+    # Arrange - George asked from chat 7, in Russian
+    told: list[tuple[int, str]] = []
+
+    async def notify(chat_id: int, lang: str) -> None:
+        told.append((chat_id, lang))
+
+    connect = _connect(agent_db, Clock())
+    connect.notify = notify  # type: ignore[assignment]
+    state = _state(connect.url((7, "ru")))
+
+    # Act - the page (Spotify's redirect), then a pasted address on the local bot
+    page = await connect.finish("good-code", state)
+
+    # Assert
+    assert (page, told) == (True, [(7, "ru")])
+
+
+async def test_a_pasted_address_isnt_told_twice(agent_db: Engine) -> None:
+    # Arrange
+    told: list[tuple[int, str]] = []
+
+    async def notify(chat_id: int, lang: str) -> None:
+        told.append((chat_id, lang))
+
+    connect = _local_connect(agent_db, Clock())
+    connect.notify = notify  # type: ignore[assignment]
+    state = _state(connect.url((7, "en")))
+
+    # Act - the reply to the paste itself says "connected"
+    done = await connect.finish_pasted(
+        f"http://127.0.0.1:8888/spotify/callback?code=good-code&state={state}"
+    )
+
+    # Assert
+    assert (done, told) == (True, [])
+
+
+async def test_a_failing_telegram_message_still_connects(agent_db: Engine) -> None:
+    async def notify(chat_id: int, lang: str) -> None:
+        raise RuntimeError("telegram down")
+
+    connect = _connect(agent_db, Clock())
+    connect.notify = notify  # type: ignore[assignment]
+
+    assert await connect.finish("good-code", _state(connect.url((7, "en")))) is True

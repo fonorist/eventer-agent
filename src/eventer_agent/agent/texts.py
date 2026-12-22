@@ -118,12 +118,13 @@ class Texts:
     menu_help: str
     menu_placeholder: str  # grey hint in the empty input field, at most 64 characters
     # /spotify (S1): only the host, once - connects his Spotify for the party playlists
-    spotify_connect: str  # {url}
+    spotify_connect: str
+    spotify_button: str
     spotify_only_host: str
     spotify_not_set_up: str
-    spotify_connect_local: str  # {url}: the dev bot - paste the address back
+    spotify_connect_local: str  # the dev bot: pasting the address is the fallback
     spotify_connected: str
-    spotify_already: str  # {url}: connected - the link only to connect again
+    spotify_already: str
     spotify_no_party: str
     spotify_not_connected: str
     # The bot's profile, set at startup (bot/application.py)
@@ -265,22 +266,19 @@ EN = Texts(
     menu_help="❓ Help",
     menu_placeholder="e.g. add milk · pizza 200 for all",
     spotify_connect=(
-        "Open this link to connect your Spotify (once, valid for 15 minutes):\n{url}\n\n"
-        "After that, guests can ask me for songs, and I make one playlist per event in your "
-        "account."
+        "Tap the button to connect your Spotify (once). If you're already logged in to "
+        "Spotify, it connects right away - I'll tell you here."
     ),
+    spotify_button="🎵 Connect Spotify",
     spotify_only_host="Only the party's host connects Spotify. Just ask me for a song!",
     spotify_not_set_up="Spotify isn't set up on this bot yet (SPOTIFY_CLIENT_ID / SECRET).",
     spotify_connect_local=(
-        "Open this link and log in (valid for 15 minutes):\n{url}\n\n"
-        "If the page after it doesn't load, copy its address from the browser and paste it "
-        "here."
+        "Tap the button to connect your Spotify (once) - on this computer: the page it comes "
+        "back to runs on it. I'll tell you here when it's done. (If that page doesn't load, "
+        "copy its address from the browser and paste it here.)"
     ),
     spotify_connected="Spotify is connected ✅ Guests can ask me for songs now.",
-    spotify_already=(
-        "Spotify is already connected ✅ Guests can ask me for songs.\n\n"
-        "Only to connect again (e.g. another account), open: {url}"
-    ),
+    spotify_already="Spotify is already connected ✅",
     spotify_no_party=(
         "Create a party first - music works in your own parties. Then send /spotify again."
     ),
@@ -410,20 +408,18 @@ HE = Texts(
     menu_help="❓ עזרה",
     menu_placeholder="למשל: תוסיף חלב · פיצה 200 לכולם",
     spotify_connect=(
-        "פתחו את הקישור כדי לחבר את הספוטיפיי שלכם (פעם אחת, תקף ל-15 דקות):\n{url}\n\n"
-        "אחרי זה האורחים יוכלו לבקש ממני שירים, ואני אצור פלייליסט לכל אירוע בחשבון שלכם."
+        "לחצו על הכפתור כדי לחבר את הספוטיפיי שלכם (פעם אחת). אם אתם כבר מחוברים לספוטיפיי, "
+        "זה יתחבר מיד - אגיד לכם כאן."
     ),
+    spotify_button="🎵 לחבר את ספוטיפיי",
     spotify_only_host="רק מארח המסיבה מחבר את ספוטיפיי. פשוט בקשו ממני שיר!",
     spotify_not_set_up="ספוטיפיי עוד לא מוגדר בבוט הזה (SPOTIFY_CLIENT_ID / SECRET).",
     spotify_connect_local=(
-        "פתחו את הקישור והתחברו (תקף ל-15 דקות):\n{url}\n\n"
-        "אם הדף שאחריו לא נפתח, העתיקו את הכתובת שלו מהדפדפן והדביקו אותה כאן."
+        "לחצו על הכפתור כדי לחבר את הספוטיפיי (פעם אחת) - במחשב הזה: הדף שחוזרים אליו רץ "
+        "עליו. אגיד לכם כאן כשזה יסתיים. (אם הדף לא נפתח, העתיקו את הכתובת שלו והדביקו כאן.)"
     ),
     spotify_connected="ספוטיפיי מחובר ✅ האורחים יכולים לבקש ממני שירים עכשיו.",
-    spotify_already=(
-        "ספוטיפיי כבר מחובר ✅ האורחים יכולים לבקש ממני שירים.\n\n"
-        "רק כדי לחבר מחדש (למשל חשבון אחר), פתחו: {url}"
-    ),
+    spotify_already="ספוטיפיי כבר מחובר ✅",
     spotify_no_party="קודם צרו מסיבה - המוזיקה עובדת במסיבות שלכם. אחר כך שלחו /spotify שוב.",
     spotify_not_connected="זה לא עבד (כתובת ישנה או שגויה?). שלחו /spotify שוב.",
     about="מתכנן מסיבות: מי מביא מה, רשימת קניות, הוצאות משותפות, סנטה סודי.",
@@ -575,23 +571,21 @@ RU = Texts(
     menu_help="❓ Помощь",
     menu_placeholder="напр. добавь молоко · пицца 200 на всех",
     spotify_connect=(
-        "Открой ссылку, чтобы подключить свой Spotify (один раз, действует 15 минут):\n"
-        "{url}\n\nПосле этого гости смогут просить у меня песни, а я сделаю плейлист для "
-        "каждого события в твоём аккаунте."
+        "Нажми на кнопку, чтобы подключить свой Spotify (один раз). Если ты уже вошёл в "
+        "Spotify, всё подключится сразу - я напишу здесь."
     ),
+    spotify_button="🎵 Подключить Spotify",
     spotify_only_host=(
         "Spotify подключает только организатор вечеринки. Просто попроси у меня песню!"
     ),
     spotify_not_set_up="Spotify в этом боте ещё не настроен (SPOTIFY_CLIENT_ID / SECRET).",
     spotify_connect_local=(
-        "Открой ссылку и войди (действует 15 минут):\n{url}\n\n"
-        "Если следующая страница не откроется, скопируй её адрес из браузера и вставь сюда."
+        "Нажми на кнопку, чтобы подключить Spotify (один раз) - на этом компьютере: страница, "
+        "на которую он вернётся, работает на нём. Я напишу здесь, когда всё готово. (Если "
+        "страница не откроется, скопируй её адрес и вставь сюда.)"
     ),
     spotify_connected="Spotify подключён ✅ Теперь гости могут просить у меня песни.",
-    spotify_already=(
-        "Spotify уже подключён ✅ Гости могут просить у меня песни.\n\n"
-        "Только чтобы подключить заново (например, другой аккаунт), открой: {url}"
-    ),
+    spotify_already="Spotify уже подключён ✅",
     spotify_no_party=(
         "Сначала создай вечеринку - музыка работает в твоих вечеринках. Потом пришли "
         "/spotify снова."

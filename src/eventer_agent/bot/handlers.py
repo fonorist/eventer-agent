@@ -91,6 +91,9 @@ def _markup(reply: Reply, texts: Texts) -> Markup | None:
                 ]
             ]
         )
+    if reply.link_button is not None:
+        label, url = reply.link_button
+        return InlineKeyboardMarkup([[InlineKeyboardButton(label, url=url)]])
     if reply.confirm_forget is not None:
         data = f"{FORGET_YES}:{reply.confirm_forget}"
         return InlineKeyboardMarkup(

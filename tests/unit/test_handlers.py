@@ -694,3 +694,17 @@ async def test_the_music_button_shows_only_when_the_bot_has_music(music: bool) -
 def test_every_label_stays_a_menu_label_even_without_music() -> None:
     # The name guard (front.py) refuses 🎵's text whether or not this bot shows it
     assert {EN.menu_music, HE.menu_music, RU.menu_music} <= MENU_LABELS
+
+
+async def test_a_link_button_opens_its_address() -> None:
+    # Arrange
+    update, message = _update()
+    reply = Reply("Tap it", link_button=("🎵 Connect Spotify", "https://accounts.spotify.com/x"))
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(reply))[0])
+
+    # Assert
+    markup = message.reply_text.await_args.kwargs["reply_markup"]
+    button = markup.inline_keyboard[0][0]
+    assert (button.text, button.url) == ("🎵 Connect Spotify", "https://accounts.spotify.com/x")

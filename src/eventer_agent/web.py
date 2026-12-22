@@ -43,6 +43,7 @@ CONNECTED_PAGE = (
     "<!doctype html><meta charset=utf-8><title>EventerBot</title>"
     "<p style='font:18px sans-serif;margin:3em'>Spotify is connected ✅<br>"
     "You can close this page and go back to Telegram.</p>"
+    "<script>setTimeout(function () { window.close(); }, 1500);</script>"  # if allowed
 )
 NOT_CONNECTED_PAGE = (
     "<!doctype html><meta charset=utf-8><title>EventerBot</title>"

@@ -30,6 +30,7 @@ from eventer_agent.actions import DbActions
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.errors import where
 from eventer_agent.agent.loop import Agent, MessagesApi
+from eventer_agent.agent.texts import TEXTS, Lang
 from eventer_agent.bot.application import ALLOWED_UPDATES, build_application
 from eventer_agent.config import ConfigError, Settings, load_settings
 from eventer_agent.crypto import TokenBox
@@ -226,9 +227,20 @@ def run(settings: Settings) -> None:
         raise ConfigError(HOSTED_TOKEN)
     front = build_front(settings, bot_username=telegram.username)
     application = build_application(settings.telegram_bot_token, front)
-    if front.spotify_connect is not None and front.spotify_connect.local:
-        _serve_local_callback(application, front.spotify_connect)
+    if front.spotify_connect is not None:
+        _tell_when_connected(application, front.spotify_connect)
+        if front.spotify_connect.local:
+            _serve_local_callback(application, front.spotify_connect)
     application.run_polling(allowed_updates=ALLOWED_UPDATES)
+
+
+def _tell_when_connected(application: Application, connect: SpotifyConnect) -> None:
+    """After the Spotify login lands (on the page), the host hears it in Telegram too."""
+
+    async def notify(chat_id: int, lang: Lang) -> None:
+        await application.bot.send_message(chat_id=chat_id, text=TEXTS[lang].spotify_connected)
+
+    connect.notify = notify
 
 
 def _serve_local_callback(application: Application, connect: SpotifyConnect) -> None:
@@ -289,6 +301,8 @@ def serve(settings: Settings) -> None:
     telegram = asyncio.run(check_telegram(settings.telegram_bot_token))
     front = build_front(settings, bot_username=telegram.username)
     application = build_application(settings.telegram_bot_token, front)
+    if front.spotify_connect is not None:
+        _tell_when_connected(application, front.spotify_connect)
     web = build_web_app(
         application,
         public_url=public_url,

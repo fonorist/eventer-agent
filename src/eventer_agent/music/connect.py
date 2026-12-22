@@ -18,10 +18,11 @@ import hmac
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from eventer_agent.agent.errors import where
+from eventer_agent.agent.texts import Lang
 from eventer_agent.music.desk import MusicDesk
 from eventer_agent.music.spotify import Spotify
 
@@ -32,6 +33,7 @@ LOCAL_CALLBACK_HOST, LOCAL_CALLBACK_PORT = "127.0.0.1", 8888
 # Spotify allows http for 127.0.0.1; the local bot listens there while it runs (cli.run)
 LOCAL_REDIRECT = f"http://{LOCAL_CALLBACK_HOST}:{LOCAL_CALLBACK_PORT}{CALLBACK_PATH}"
 STATE_SECONDS = 15 * 60
+Notify = Callable[[int, Lang], Awaitable[None]]  # (chat id, language)
 
 
 class SpotifyConnect:
@@ -52,6 +54,10 @@ class SpotifyConnect:
         )
         self._key = key.encode()
         self._now = now
+        # Who asked last (chat, language): told in Telegram when the login lands. Set by
+        # cli (it has the bot). In memory: after a restart the page alone says it.
+        self.notify: Notify | None = None
+        self._asker: tuple[int, Lang] | None = None
 
     def __repr__(self) -> str:  # never shows the key
         return "SpotifyConnect(...)"
@@ -67,8 +73,11 @@ class SpotifyConnect:
     async def connected(self) -> bool:
         return await self._desk.connected()
 
-    def url(self) -> str:
-        """The Spotify login link for the host, valid for STATE_SECONDS."""
+    def url(self, asker: tuple[int, Lang] | None = None) -> str:
+        """The Spotify login link for the host, valid for STATE_SECONDS. `asker` (chat,
+        language) hears "connected" in Telegram once the login lands."""
+        if asker is not None:
+            self._asker = asker
         stamp = str(int(self._now()))
         return self._spotify.authorize_url(self.redirect_uri, f"{stamp}.{self._sign(stamp)}")
 
@@ -86,10 +95,11 @@ class SpotifyConnect:
             return False
         query = parse_qs(parts.query)
         code, state = query.get("code", [None])[0], query.get("state", [None])[0]
-        return await self.finish(code, state)
+        return await self.finish(code, state, tell=False)  # the reply itself says it
 
-    async def finish(self, code: str | None, state: str | None) -> bool:
-        """The callback: True when the host's Spotify is connected. Never raises."""
+    async def finish(self, code: str | None, state: str | None, *, tell: bool = True) -> bool:
+        """The callback: True when the host's Spotify is connected; then the host is told
+        in Telegram too (`tell`). Never raises."""
         if not code or not state or not self.state_ok(state):
             log.info("spotify callback refused: no code, or a bad or old state")
             return False
@@ -99,4 +109,11 @@ class SpotifyConnect:
             log.error("spotify not connected: error=%s at %s", type(error).__name__, where(error))
             return False
         log.info("spotify connected")
+        if tell and self.notify is not None and self._asker is not None:
+            try:
+                await self.notify(*self._asker)
+            except Exception as error:  # the page says it anyway
+                log.warning(
+                    "connected, not told: error=%s at %s", type(error).__name__, where(error)
+                )
         return True
