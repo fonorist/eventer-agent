@@ -51,6 +51,10 @@ class FakeFront:
         self.calls.append(("forget_confirmed", (visitor, asked_at)))
         return Reply(EN.forgotten, remove_keyboard=True)
 
+    async def on_spotify(self, visitor: Visitor, pasted: str | None) -> Reply:
+        self.calls.append(("spotify", (visitor, pasted)))
+        return self.reply
+
     async def on_help(self, visitor: Visitor) -> Reply:
         self.calls.append(("help", visitor))
         return self.reply
@@ -226,13 +230,11 @@ async def test_chat_ignores_a_message_without_text() -> None:
     assert (front.calls, message.reply_text.await_count) == ([], 0)
 
 
-def _menu(texts: Any) -> Any:
+def _menu(texts: Any, music: bool = False) -> Any:
+    second = [texts.menu_guests, texts.menu_music] if music else [texts.menu_guests]
     return (
         "keyboard",
-        [
-            [texts.menu_list, texts.menu_money, texts.menu_santa],
-            [texts.menu_guests, texts.menu_help],
-        ],
+        [[texts.menu_list, texts.menu_money, texts.menu_santa], [*second, texts.menu_help]],
         (True, None),
     )
 
@@ -348,10 +350,10 @@ async def test_the_empty_input_field_shows_how_to_add_things() -> None:
     assert markup.input_field_placeholder == EN.menu_placeholder
 
 
-def test_every_language_has_five_different_menu_buttons() -> None:
+def test_every_language_has_six_different_menu_buttons() -> None:
     labels = [label for texts in (EN, HE, RU) for label in menu_labels(texts)]
     # Different everywhere, so a tap is never read as another button
-    assert len(labels) == 15 and len(set(labels)) == len(labels)
+    assert len(labels) == 18 and len(set(labels)) == len(labels)
 
 
 async def test_a_voice_message_gets_the_text_only_reply_without_the_front_desk() -> None:
@@ -647,3 +649,62 @@ async def test_notices_go_to_each_persons_private_chat_after_the_reply(
         ]
     with check:
         assert "notice not sent: telegram_user=21 error=Forbidden" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("args", "pasted"),
+    [
+        (None, None),
+        (
+            ["http://127.0.0.1:8888/spotify/callback?code=c&state=s"],
+            "http://127.0.0.1:8888/spotify/callback?code=c&state=s",
+        ),
+    ],
+    ids=["link asked", "address pasted"],
+)
+async def test_spotify_passes_a_pasted_address_to_the_front_desk(
+    args: list[str] | None, pasted: str | None
+) -> None:
+    # Arrange
+    front = FakeFront(Reply("ok"))
+    update, message = _update("/spotify")
+
+    # Act
+    await handlers.spotify(update, _context(front, args)[0])
+
+    # Assert
+    assert ([(kind, call[1]) for kind, call in front.calls], _sent(message)) == (
+        [("spotify", pasted)],
+        [("ok", None)],
+    )
+
+
+@pytest.mark.parametrize("music", [True, False], ids=["with music", "without"])
+async def test_the_music_button_shows_only_when_the_bot_has_music(music: bool) -> None:
+    # Arrange - review finding 2: without the tools, Claude would improvise an answer
+    update, message = _update()
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(Reply("ok", menu=True, music=music)))[0])
+
+    # Assert
+    assert _sent(message) == [("ok", _menu(EN, music))]
+
+
+def test_every_label_stays_a_menu_label_even_without_music() -> None:
+    # The name guard (front.py) refuses 🎵's text whether or not this bot shows it
+    assert {EN.menu_music, HE.menu_music, RU.menu_music} <= MENU_LABELS
+
+
+async def test_a_link_button_opens_its_address() -> None:
+    # Arrange
+    update, message = _update()
+    reply = Reply("Tap it", link_button=("🎵 Connect Spotify", "https://accounts.spotify.com/x"))
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(reply))[0])
+
+    # Assert
+    markup = message.reply_text.await_args.kwargs["reply_markup"]
+    button = markup.inline_keyboard[0][0]
+    assert (button.text, button.url) == ("🎵 Connect Spotify", "https://accounts.spotify.com/x")

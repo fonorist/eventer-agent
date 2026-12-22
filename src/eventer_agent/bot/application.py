@@ -2,8 +2,9 @@
 and the front desk the handlers share (in bot_data)."""
 
 import logging
+from typing import cast
 
-from telegram import BotCommand
+from telegram import BotCommand, BotCommandScopeChat
 from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
@@ -32,25 +33,55 @@ PRIVATE_NOT_TEXT = filters.UpdateType.MESSAGE & PRIVATE & ~filters.TEXT & ~filte
 ALLOWED_UPDATES = ["message", "callback_query"]
 
 
-def menu_commands(lang: Lang) -> list[BotCommand]:
-    """What Telegram's "Menu" button lists. /start isn't there: guests arrive by link."""
+def menu_commands(lang: Lang, *, host: bool = False) -> list[BotCommand]:
+    """What Telegram's "Menu" button lists. /start brings the buttons back (the keyboard);
+    /spotify only in the host's own chat (`host`), and only when the bot has music."""
     texts = TEXTS[lang]
-    return [
+    commands = [
+        BotCommand("start", texts.cmd_start),
         BotCommand("help", texts.cmd_help),
         BotCommand("reset", texts.cmd_reset),
         BotCommand("forget", texts.cmd_forget),
     ]
+    if host:
+        commands.append(BotCommand("spotify", texts.cmd_spotify))
+    return commands
+
+
+async def _host_menu(app: Application, owner: int, *, music: bool) -> None:
+    """The host's own chat: the menu with /spotify while the bot has music - and without
+    music, his chat's own menu is deleted (Telegram keeps chat menus: a /spotify would
+    stay and answer "not set up"). A chat's menu wins over the default, per language too.
+    Telegram refuses a chat that never wrote to the bot: that only costs this menu."""
+    scope = BotCommandScopeChat(owner)
+    codes: tuple[tuple[Lang, str | None], ...] = (("en", None), ("he", "he"), ("ru", "ru"))
+    try:
+        for lang, code in codes:
+            if music:
+                await app.bot.set_my_commands(
+                    menu_commands(lang, host=True), scope=scope, language_code=code
+                )
+            else:
+                await app.bot.delete_my_commands(scope=scope, language_code=code)
+    except TelegramError as error:
+        log.warning("host menu not set: error=%s", type(error).__name__)
 
 
 async def set_menu(app: Application) -> None:
     """At startup: the command menu and the bot's profile texts in each language (English
-    for every other one). A failure only costs that part, never the bot."""
+    for every other one); the host's chat gets its own menu with /spotify (S1). A failure
+    only costs that part, never the bot."""
+    front = cast(Front | None, app.bot_data.get(handlers.FRONT))  # typed: a rename is caught
+    owner = front.owner_id if front is not None else None
+    music = front is not None and front.music
     try:
         await app.bot.set_my_commands(menu_commands("en"))
         for lang in ("he", "ru"):
             await app.bot.set_my_commands(menu_commands(lang), language_code=lang)
     except TelegramError as error:
         log.warning("command menu not set: error=%s", type(error).__name__)
+    if owner is not None:
+        await _host_menu(app, owner, music=music)
     try:
         profiles: tuple[tuple[Lang, str | None], ...] = (("en", None), ("he", "he"), ("ru", "ru"))
         for lang, code in profiles:
@@ -88,6 +119,8 @@ def build_application(telegram_token: str, front: Front) -> Application:
     # /reset in a group (who may restart the group's memory?) is B3's decision.
     app.add_handler(CommandHandler("reset", handlers.reset, filters=PRIVATE))
     app.add_handler(CommandHandler("forget", handlers.forget, filters=PRIVATE))
+    # Not in the menu: only the host uses it, once.
+    app.add_handler(CommandHandler("spotify", handlers.spotify, filters=PRIVATE))
     app.add_handler(CallbackQueryHandler(handlers.tapped, pattern=handlers.TAPS))
     app.add_handler(MessageHandler(PRIVATE_TEXT, handlers.chat))
     app.add_handler(MessageHandler(PRIVATE_NOT_TEXT, handlers.not_text))

@@ -91,6 +91,42 @@ class PersonLang(AgentTable, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class SpotifyLink(AgentTable, table=True):
+    """The host's Spotify account, connected once with /spotify (S1): its refresh token,
+    ENCRYPTED like the guests' eventer tokens. One row (id 1); connecting again replaces
+    it. Whoever has the refresh token can change the host's playlists."""
+
+    id: int = Field(default=1, primary_key=True)
+    refresh_token_encrypted: str
+    # Whose Spotify it is (GET /me): connecting a DIFFERENT account forgets the playlists
+    spotify_user_id: str | None = None
+    # When Spotify refused the saved login (revoked): /spotify offers the button again
+    revoked_at: datetime | None = None
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class EventPlaylist(AgentTable, table=True):
+    """The shared playlist of one event (S1), made in the host's account on the first
+    song: "<event title> Playlist"."""
+
+    event_id: str = Field(primary_key=True)
+    playlist_id: str
+    url: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class EventTrack(AgentTable, table=True):
+    """A song the bot added to an event's playlist: the same song isn't added twice, and
+    whoever added it (or the event's host) can take it out again."""
+
+    event_id: str = Field(primary_key=True)
+    track_id: str = Field(primary_key=True)
+    label: str = ""  # "Despacito – Luis Fonsi": to remove it by name
+    # who added it: their Telegram user id (music/tools.py); NULL after their /forget
+    added_by: int | None = Field(default=None, sa_column=Column(BigInteger, nullable=True))
+    added_at: datetime = Field(default_factory=utcnow)
+
+
 class AnswerCost(AgentTable, table=True):
     """One message that went to Claude (B4): it counts toward the person's daily limit,
     and holds what the answer cost in tokens. Written BEFORE Claude is called (an "answer

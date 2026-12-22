@@ -84,6 +84,7 @@ def test_handlers_and_the_front_desk_are_registered() -> None:
         "help": handlers.help_command,
         "reset": handlers.reset,
         "forget": handlers.forget,
+        "spotify": handlers.spotify,
     }, "commands"
     assert (texts, taps, app.bot_data[handlers.FRONT], list(app.error_handlers)) == (
         [handlers.chat, handlers.not_text],
@@ -152,12 +153,22 @@ class FakeBot:
         self.fail = fail
         self.fail_profile = fail_profile
         self.menus: list[tuple[str | None, list[str]]] = []
+        self.chat_menus: list[tuple[int, str | None, list[str]]] = []
         self.profile: list[tuple[str | None, str, str]] = []
 
-    async def set_my_commands(self, commands: Any, language_code: str | None = None) -> None:
+    async def set_my_commands(
+        self, commands: Any, language_code: str | None = None, scope: Any = None
+    ) -> None:
         if self.fail:
             raise NetworkError("down")
-        self.menus.append((language_code, [command.command for command in commands]))
+        names = [command.command for command in commands]
+        if scope is None:
+            self.menus.append((language_code, names))
+        else:
+            self.chat_menus.append((scope.chat_id, language_code, names))
+
+    async def delete_my_commands(self, scope: Any = None, language_code: str | None = None) -> None:
+        self.chat_menus.append((scope.chat_id, language_code, []))
 
     async def set_my_description(self, text: str, language_code: str | None = None) -> None:
         if self.fail_profile:
@@ -174,11 +185,47 @@ async def test_the_command_menu_is_set_in_each_language() -> None:
     bot = FakeBot()
 
     # Act
-    await set_menu(cast(Any, SimpleNamespace(bot=bot)))
+    await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={})))
 
-    # Assert - English for every other language
-    commands = ["help", "reset", "forget"]
-    assert bot.menus == [(None, commands), ("he", commands), ("ru", commands)]
+    # Assert - English for every other language; no host menu without music
+    commands = ["start", "help", "reset", "forget"]
+    with check:
+        assert bot.menus == [(None, commands), ("he", commands), ("ru", commands)]
+    with check:
+        assert bot.chat_menus == []
+
+
+@pytest.mark.anyio
+async def test_only_the_hosts_chat_lists_spotify() -> None:
+    # Arrange - the bot has music, and the host is user 42
+    bot = FakeBot()
+    front = SimpleNamespace(owner_id=42, music=True)
+
+    # Act
+    await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={handlers.FRONT: front})))
+
+    # Assert
+    host = ["start", "help", "reset", "forget", "spotify"]
+    with check:
+        assert all("spotify" not in names for _, names in bot.menus)
+    with check:
+        assert bot.chat_menus == [(42, None, host), (42, "he", host), (42, "ru", host)]
+
+
+@pytest.mark.anyio
+async def test_without_music_the_hosts_old_spotify_menu_is_deleted() -> None:
+    # Arrange - review: Telegram keeps chat menus, so a /spotify would stay
+    bot = FakeBot()
+    front = SimpleNamespace(owner_id=42, music=False)
+
+    # Act
+    await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={handlers.FRONT: front})))
+
+    # Assert - deleted in every language; the default menu as usual
+    with check:
+        assert bot.chat_menus == [(42, None, []), (42, "he", []), (42, "ru", [])]
+    with check:
+        assert len(bot.menus) == 3
 
 
 @pytest.mark.anyio
@@ -187,7 +234,7 @@ async def test_the_bot_profile_is_set_in_each_language() -> None:
     bot = FakeBot()
 
     # Act
-    await set_menu(cast(Any, SimpleNamespace(bot=bot)))
+    await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={})))
 
     # Assert
     assert bot.profile == [
@@ -205,7 +252,7 @@ async def test_a_failed_profile_keeps_the_menu_and_never_stops_the_bot(
     bot = FakeBot(fail_profile=True)
 
     # Act
-    await set_menu(cast(Any, SimpleNamespace(bot=bot)))
+    await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={})))
 
     # Assert
     with check:
@@ -226,12 +273,13 @@ def test_the_profile_texts_fit_telegrams_limits(texts: Any) -> None:
 @pytest.mark.anyio
 async def test_a_failed_menu_never_stops_the_bot(caplog: pytest.LogCaptureFixture) -> None:
     # Act + Assert - no exception, a warning
-    await set_menu(cast(Any, SimpleNamespace(bot=FakeBot(fail=True))))
+    await set_menu(cast(Any, SimpleNamespace(bot=FakeBot(fail=True), bot_data={})))
     assert "command menu not set: error=NetworkError" in caplog.text
 
 
 def test_the_menu_texts_are_in_the_persons_language() -> None:
     assert [command.description for command in menu_commands("he")] == [
+        HE.cmd_start,
         HE.cmd_help,
         HE.cmd_reset,
         HE.cmd_forget,

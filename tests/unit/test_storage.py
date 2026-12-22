@@ -13,7 +13,7 @@ from sqlmodel import Session, SQLModel, select
 from eventer_agent.accounts import DbAccounts, NoSignup, PendingSignup
 from eventer_agent.agent.conversation import Account
 from eventer_agent.crypto import TokenBox
-from eventer_agent.db import Signup, Turn, database_url, init_db, make_engine
+from eventer_agent.db import EventTrack, Signup, Turn, database_url, init_db, make_engine
 from eventer_agent.history_store import DbHistory
 
 pytestmark = pytest.mark.anyio
@@ -77,7 +77,17 @@ def test_only_the_bots_own_tables_are_created(engine: Engine) -> None:
 
     # Assert
     assert (tables, "user" in SQLModel.metadata.tables) == (
-        ["answercost", "pendingaction", "person", "personlang", "signup", "turn"],
+        [
+            "answercost",
+            "eventplaylist",
+            "eventtrack",
+            "pendingaction",
+            "person",
+            "personlang",
+            "signup",
+            "spotifylink",
+            "turn",
+        ],
         True,
     )
 
@@ -227,6 +237,23 @@ async def test_forget_removes_the_account_and_the_sign_up(accounts: DbAccounts) 
 
     # Assert
     assert (await accounts.account_for(7), await accounts.signup_of(8)) == (None, None)
+
+
+async def test_forget_clears_who_added_their_songs(engine: Engine, accounts: DbAccounts) -> None:
+    """Review: the Telegram id is personal - /forget must not leave it in the song notes."""
+    # Arrange - Dana (7) and Max (8) each added a song
+    with Session(engine) as session:
+        session.add(EventTrack(event_id="evt_1", track_id="t1", label="A – B", added_by=7))
+        session.add(EventTrack(event_id="evt_1", track_id="t2", label="C – D", added_by=8))
+        session.commit()
+
+    # Act
+    await accounts.forget(7)
+
+    # Assert - her song stays (the host can still remove it), but no longer says whose
+    with Session(engine) as session:
+        rows = session.exec(select(EventTrack).order_by(EventTrack.track_id)).all()
+    assert [(row.track_id, row.added_by) for row in rows] == [("t1", None), ("t2", 8)]
 
 
 # --- history -----------------------------------------------------------------------------

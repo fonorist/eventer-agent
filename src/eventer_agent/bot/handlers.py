@@ -43,12 +43,12 @@ TYPING_EVERY_SECONDS = 4.0  # Telegram shows "typing…" for about 5 seconds
 Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 
 
-def menu_keyboard(texts: Texts) -> ReplyKeyboardMarkup:
+def menu_keyboard(texts: Texts, *, music: bool) -> ReplyKeyboardMarkup:
     """The menu buttons under the input field. A tap sends the button's text as a message:
-    the first four go to Claude like typed text (the prompt says what they ask for); "help"
-    is answered here at once (LOCAL_BUTTONS). Adding things is typing - the grey
-    placeholder in the empty input field shows how."""
-    labels = menu_labels(texts)
+    all but "help" go to Claude like typed text (the prompt says what they ask for); "help"
+    is answered here at once (LOCAL_BUTTONS). 🎵 only when the bot has the music tools.
+    Adding things is typing - the grey placeholder in the empty input field shows how."""
+    labels = menu_labels(texts, music=music)
     return ReplyKeyboardMarkup(
         [list(labels[:3]), list(labels[3:])],
         resize_keyboard=True,
@@ -91,6 +91,9 @@ def _markup(reply: Reply, texts: Texts) -> Markup | None:
                 ]
             ]
         )
+    if reply.link_button is not None:
+        label, url = reply.link_button
+        return InlineKeyboardMarkup([[InlineKeyboardButton(label, url=url)]])
     if reply.confirm_forget is not None:
         data = f"{FORGET_YES}:{reply.confirm_forget}"
         return InlineKeyboardMarkup(
@@ -111,7 +114,7 @@ def _markup(reply: Reply, texts: Texts) -> Markup | None:
             [[KeyboardButton(reply.suggest_name)]], resize_keyboard=True, one_time_keyboard=True
         )
     if reply.menu:
-        return menu_keyboard(texts)
+        return menu_keyboard(texts, music=reply.music)
     if reply.remove_keyboard:
         return ReplyKeyboardRemove()
     return None
@@ -217,6 +220,16 @@ async def forget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     visitor = _visitor(message, user)
     await _send(message, _front(context).on_forget(visitor), visitor)
+
+
+async def spotify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/spotify: the host connects his Spotify (S1). The front desk checks who asks."""
+    message, user = update.effective_message, update.effective_user
+    if message is None or user is None:
+        return
+    visitor = _visitor(message, user)
+    pasted = " ".join(context.args) if context.args else None  # the local bot (see connect.py)
+    await _send(message, await _front(context).on_spotify(visitor, pasted), visitor)
 
 
 async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

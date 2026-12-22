@@ -98,9 +98,11 @@ class Texts:
     daily_limit: str  # {limit}: today's messages used up (usage.py); Claude isn't asked
     text_only: str  # a voice message, photo, sticker... in a private chat
     # The command menu (Telegram's "Menu" button), set at startup
+    cmd_start: str
     cmd_help: str
     cmd_reset: str
     cmd_forget: str
+    cmd_spotify: str  # only in the host's menu (S1)
     # The menu buttons under the input field in a private chat (bot/handlers.py): only
     # buttons that are complete by themselves (a tap always SENDS its text - Telegram can't
     # put it into the input field). Short, so a label never wraps under its emoji. The
@@ -112,8 +114,20 @@ class Texts:
     menu_money: str
     menu_santa: str
     menu_guests: str
+    menu_music: str
     menu_help: str
     menu_placeholder: str  # grey hint in the empty input field, at most 64 characters
+    # /spotify (S1): only the host, once - connects his Spotify for the party playlists
+    spotify_connect: str
+    spotify_button: str
+    spotify_only_host: str
+    spotify_not_set_up: str
+    spotify_connect_local: str  # the dev bot: pasting the address is the fallback
+    spotify_connected: str
+    spotify_already: str
+    spotify_no_party: str
+    spotify_no_account: str
+    spotify_not_connected: str
     # The bot's profile, set at startup (bot/application.py)
     about: str  # the short text on the bot's profile, at most 120 characters
     description: str  # what people see before they press Start, at most 512 characters
@@ -240,15 +254,37 @@ EN = Texts(
         "I can't open voice messages, photos or stickers yet - please write it to me as a "
         "text message."
     ),
+    cmd_start="Show the buttons",
     cmd_help="What I can do",
     cmd_reset="Forget our recent conversation",
     cmd_forget="Delete your messages and account here",
+    cmd_spotify="Connect Spotify for the party playlists",
     menu_list="🛒 List",
     menu_money="💰 Debts",
     menu_santa="🎅 Santa",
     menu_guests="👥 Guests",
+    menu_music="🎵 Music",
     menu_help="❓ Help",
     menu_placeholder="e.g. add milk · pizza 200 for all",
+    spotify_connect=(
+        "Tap the button to connect your Spotify (once). If you're already logged in to "
+        "Spotify, it connects right away - I'll tell you here."
+    ),
+    spotify_button="🎵 Connect Spotify",
+    spotify_only_host="Only the party's host connects Spotify. Just ask me for a song!",
+    spotify_not_set_up="Spotify isn't set up on this bot yet (SPOTIFY_CLIENT_ID / SECRET).",
+    spotify_connect_local=(
+        "Tap the button to connect your Spotify (once) - on this computer: the page it comes "
+        "back to runs on it. I'll tell you here when it's done. (If that page doesn't load, "
+        "copy its address from the browser and paste it here.)"
+    ),
+    spotify_connected="Spotify is connected ✅ Guests can ask me for songs now.",
+    spotify_already="Spotify is already connected ✅ (To connect again: /spotify again)",
+    spotify_no_party=(
+        "Create a party first - music works in your own parties. Then send /spotify again."
+    ),
+    spotify_no_account="Send /start first and give your name - then /spotify.",
+    spotify_not_connected="That didn't work (an old or wrong address?). Send /spotify again.",
     about="Party planner: who brings what, the shopping list, shared expenses, Secret Santa.",
     description=(
         "I help friends plan a party: who brings what, the shopping list, shared expenses "
@@ -361,15 +397,34 @@ HE = Texts(
     text_only=(
         "אני עוד לא יכול לפתוח הודעות קוליות, תמונות או מדבקות - בבקשה כתבו לי את זה בהודעת טקסט."
     ),
+    cmd_start="להציג את הכפתורים",
     cmd_help="מה אני יודע לעשות",
     cmd_reset="לשכוח את השיחה האחרונה שלנו",
     cmd_forget="למחוק את ההודעות והחשבון שלך כאן",
+    cmd_spotify="לחבר את ספוטיפיי לפלייליסטים של המסיבות",
     menu_list="🛒 רשימה",
     menu_money="💰 חובות",
     menu_santa="🎅 סנטה",
     menu_guests="👥 אורחים",
+    menu_music="🎵 מוזיקה",
     menu_help="❓ עזרה",
     menu_placeholder="למשל: תוסיף חלב · פיצה 200 לכולם",
+    spotify_connect=(
+        "לחצו על הכפתור כדי לחבר את הספוטיפיי שלכם (פעם אחת). אם אתם כבר מחוברים לספוטיפיי, "
+        "זה יתחבר מיד - אגיד לכם כאן."
+    ),
+    spotify_button="🎵 לחבר את ספוטיפיי",
+    spotify_only_host="רק מארח המסיבה מחבר את ספוטיפיי. פשוט בקשו ממני שיר!",
+    spotify_not_set_up="ספוטיפיי עוד לא מוגדר בבוט הזה (SPOTIFY_CLIENT_ID / SECRET).",
+    spotify_connect_local=(
+        "לחצו על הכפתור כדי לחבר את הספוטיפיי (פעם אחת) - במחשב הזה: הדף שחוזרים אליו רץ "
+        "עליו. אגיד לכם כאן כשזה יסתיים. (אם הדף לא נפתח, העתיקו את הכתובת שלו והדביקו כאן.)"
+    ),
+    spotify_connected="ספוטיפיי מחובר ✅ האורחים יכולים לבקש ממני שירים עכשיו.",
+    spotify_already="ספוטיפיי כבר מחובר ✅ (כדי לחבר מחדש: /spotify again)",
+    spotify_no_party="קודם צרו מסיבה - המוזיקה עובדת במסיבות שלכם. אחר כך שלחו /spotify שוב.",
+    spotify_no_account="קודם שלחו /start ותנו את השם שלכם - ואז /spotify.",
+    spotify_not_connected="זה לא עבד (כתובת ישנה או שגויה?). שלחו /spotify שוב.",
     about="מתכנן מסיבות: מי מביא מה, רשימת קניות, הוצאות משותפות, סנטה סודי.",
     description=(
         "אני עוזר לחברים לתכנן מסיבה: מי מביא מה, רשימת הקניות, הוצאות משותפות ומי חייב "
@@ -506,15 +561,40 @@ RU = Texts(
     busy=(
         "Минутку - я ещё отвечаю на твои предыдущие сообщения. Отправь это снова, когда я закончу."
     ),
+    cmd_start="Показать кнопки",
     cmd_help="Что я умею",
     cmd_reset="Забыть наш недавний разговор",
     cmd_forget="Удалить твои сообщения и аккаунт здесь",
+    cmd_spotify="Подключить Spotify для плейлистов вечеринок",
     menu_list="🛒 Список",
     menu_money="💰 Долги",
     menu_santa="🎅 Санта",
     menu_guests="👥 Гости",
+    menu_music="🎵 Музыка",
     menu_help="❓ Помощь",
     menu_placeholder="напр. добавь молоко · пицца 200 на всех",
+    spotify_connect=(
+        "Нажми на кнопку, чтобы подключить свой Spotify (один раз). Если ты уже вошёл в "
+        "Spotify, всё подключится сразу - я напишу здесь."
+    ),
+    spotify_button="🎵 Подключить Spotify",
+    spotify_only_host=(
+        "Spotify подключает только организатор вечеринки. Просто попроси у меня песню!"
+    ),
+    spotify_not_set_up="Spotify в этом боте ещё не настроен (SPOTIFY_CLIENT_ID / SECRET).",
+    spotify_connect_local=(
+        "Нажми на кнопку, чтобы подключить Spotify (один раз) - на этом компьютере: страница, "
+        "на которую он вернётся, работает на нём. Я напишу здесь, когда всё готово. (Если "
+        "страница не откроется, скопируй её адрес и вставь сюда.)"
+    ),
+    spotify_connected="Spotify подключён ✅ Теперь гости могут просить у меня песни.",
+    spotify_already="Spotify уже подключён ✅ (Подключить заново: /spotify again)",
+    spotify_no_party=(
+        "Сначала создай вечеринку - музыка работает в твоих вечеринках. Потом пришли "
+        "/spotify снова."
+    ),
+    spotify_no_account="Сначала пришли /start и назови своё имя - потом /spotify.",
+    spotify_not_connected="Не получилось (старый или неверный адрес?). Пришли /spotify ещё раз.",
     about="Планировщик вечеринок: кто что приносит, список покупок, общие расходы, Тайный Санта.",
     description=(
         "Помогаю друзьям планировать вечеринку: кто что приносит, список покупок, общие "
@@ -528,9 +608,17 @@ RU = Texts(
 TEXTS: dict[Lang, Texts] = {"en": EN, "he": HE, "ru": RU}
 
 
-def menu_labels(texts: Texts) -> tuple[str, ...]:
-    """The five menu buttons, in keyboard order (three, then two)."""
-    return (texts.menu_list, texts.menu_money, texts.menu_santa, texts.menu_guests, texts.menu_help)
+def menu_labels(texts: Texts, *, music: bool = True) -> tuple[str, ...]:
+    """The menu buttons, in keyboard order (3 + 3; 3 + 2 without music - 🎵 only shows
+    when the bot has the music tools, S1)."""
+    return (
+        texts.menu_list,
+        texts.menu_money,
+        texts.menu_santa,
+        texts.menu_guests,
+        *((texts.menu_music,) if music else ()),
+        texts.menu_help,
+    )
 
 
 # Every menu button's text in every language: never a name (front.py), and the ones
@@ -543,6 +631,8 @@ MENU_LABELS: frozenset[str] = frozenset(
 # tools are never shown. A test checks every changing tool of the real server is here.
 TOOL_WORDS: dict[str, dict[Lang, str]] = {
     "add_expense": {"en": "add an expense", "he": "הוספת הוצאה", "ru": "добавить расход"},
+    "music_add": {"en": "add a song", "he": "הוספת שיר", "ru": "добавить песню"},
+    "music_remove": {"en": "remove a song", "he": "הסרת שיר", "ru": "убрать песню"},
     "add_item": {"en": "add an item", "he": "הוספת פריט", "ru": "добавить пункт"},
     "claim_item": {"en": "take an item", "he": "לקיחת פריט", "ru": "взять пункт"},
     "create_event": {"en": "create the event", "he": "יצירת האירוע", "ru": "создать событие"},

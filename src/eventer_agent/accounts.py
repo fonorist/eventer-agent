@@ -8,13 +8,13 @@ shouldn't import. Tokens are only ever stored encrypted (crypto.TokenBox).
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, update
 from sqlmodel import Session, col, delete, select
 
 from eventer_agent.agent.conversation import Account
 from eventer_agent.agent.texts import Lang, known_lang
 from eventer_agent.crypto import TokenBox
-from eventer_agent.db import Person, PersonLang, Signup, run_in_session, utcnow
+from eventer_agent.db import EventTrack, Person, PersonLang, Signup, run_in_session, utcnow
 
 
 @dataclass(frozen=True)
@@ -190,12 +190,18 @@ class DbAccounts:
         )
 
     async def forget(self, user_id: int) -> None:
-        """Delete the account and any sign-up. The eventer user stays on eventer-mcp (the
-        party's books must stay right); see PLAN "P1 asks" for revoking it there."""
+        """Delete the account, any sign-up, and who added which song. The eventer user
+        stays on eventer-mcp (the party's books must stay right); see PLAN "P1 asks" for
+        revoking it there."""
 
         def remove(session: Session) -> None:
             session.exec(delete(Person).where(col(Person.telegram_user_id) == user_id))
             session.exec(delete(Signup).where(col(Signup.telegram_user_id) == user_id))
             session.exec(delete(PersonLang).where(col(PersonLang.telegram_user_id) == user_id))
+            # their songs stay in the playlist (the host can still take them out), but no
+            # longer say whose they were
+            session.exec(
+                update(EventTrack).where(col(EventTrack.added_by) == user_id).values(added_by=None)
+            )
 
         await run_in_session(self._engine, remove)

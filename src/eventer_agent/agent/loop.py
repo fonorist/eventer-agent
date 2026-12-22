@@ -34,7 +34,7 @@ from eventer_agent.agent.names import names_for
 from eventer_agent.agent.policy import confirm_names
 from eventer_agent.agent.prompts import system_prompt
 from eventer_agent.agent.tools import to_claude_tools
-from eventer_agent.gateway.mcp_client import McpGateway
+from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
 
 MAX_STEPS = 8  # Claude calls per message; a normal request needs 2-4
 MAX_TOKENS = 1024  # per Claude call; answers are a few chat lines
@@ -140,6 +140,25 @@ def read_only_names(tools: Sequence[Tool]) -> frozenset[str]:
     )
 
 
+class LocalTools(Protocol):
+    """Tools that run in the bot itself, next to eventer-mcp's (S1: music/tools.py).
+    Listed AFTER the server's (a stable order keeps the prompt cache), never
+    Confirm-first; `call` gets the sender's MCP session and never raises."""
+
+    @property
+    def definitions(self) -> Sequence[ToolParam]: ...
+
+    @property
+    def names(self) -> frozenset[str]: ...
+
+    @property
+    def read_only(self) -> frozenset[str]: ...
+
+    async def call(
+        self, name: str, arguments: dict[str, Any], mcp: McpSession, sender: int | None = None
+    ) -> ToolOutcome: ...
+
+
 class Agent:
     def __init__(
         self,
@@ -150,6 +169,7 @@ class Agent:
         max_steps: int = MAX_STEPS,
         max_tokens: int = MAX_TOKENS,
         bot_username: str | None = None,
+        local_tools: LocalTools | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -158,6 +178,7 @@ class Agent:
         self._model = model
         self._max_steps = max_steps
         self._max_tokens = max_tokens
+        self._local = local_tools
         self._system: list[TextBlockParam] = [
             {
                 "type": "text",
@@ -173,15 +194,21 @@ class Agent:
         history: list[MessageParam],
         turn: MessageParam,
         progress: Progress,
+        sender: int | None = None,
     ) -> AgentReply:
         """Answer `turn` (the new message, built by prompts.user_turn) for the person who
-        owns `token`. `progress` is filled in as tools run."""
+        owns `token`. `progress` is filled in as tools run. `sender` (their Telegram id) goes
+        to the bot's own tools only - never the token."""
         reply = AgentReply(text="", stop="done")
         async with self._gateway.connect(token) as mcp:
             server_tools = await mcp.tools()
             read_only = read_only_names(server_tools)
             confirm_first = confirm_names(server_tools)
             tools: list[ToolParam] = to_claude_tools(server_tools)
+            local = self._local
+            if local is not None:
+                tools.extend(local.definitions)
+                read_only |= local.read_only
             messages: list[MessageParam] = [*history, turn]
 
             for step in range(1, self._max_steps + 1):
@@ -231,7 +258,11 @@ class Agent:
                     # server saved it. (Even a failed connection can't be told apart here: the
                     # MCP client sends from its own task, so the call is cancelled and the
                     # real error only surfaces after the connection closes.)
-                    outcome = await mcp.call(call.name, cast(dict[str, Any], call.input))
+                    arguments = cast(dict[str, Any], call.input)
+                    if local is not None and call.name in local.names:
+                        outcome = await local.call(call.name, arguments, mcp, sender)
+                    else:
+                        outcome = await mcp.call(call.name, arguments)
                     progress.in_flight = None  # answered: we know whether it happened
                     if changing and not outcome.is_error:
                         progress.changes.append(call.name)

@@ -8,6 +8,7 @@ that has one. `serve` is the hosted bot on Render (web.py).
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -18,8 +19,10 @@ from typing import cast
 
 import anthropic
 import uvicorn
+from sqlalchemy import Engine
 from telegram import Bot
 from telegram.error import InvalidToken, TelegramError
+from telegram.ext import Application
 
 from eventer_agent import __version__
 from eventer_agent.accounts import DbAccounts
@@ -27,6 +30,7 @@ from eventer_agent.actions import DbActions
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.errors import where
 from eventer_agent.agent.loop import Agent, MessagesApi
+from eventer_agent.agent.texts import TEXTS, Lang
 from eventer_agent.bot.application import ALLOWED_UPDATES, build_application
 from eventer_agent.config import ConfigError, Settings, load_settings
 from eventer_agent.crypto import TokenBox
@@ -36,8 +40,18 @@ from eventer_agent.gateway.admin import AdminClient
 from eventer_agent.gateway.keep_warm import KeepWarm
 from eventer_agent.gateway.mcp_client import McpGateway
 from eventer_agent.history_store import DbHistory
+from eventer_agent.music.connect import (
+    CALLBACK_PATH,
+    LOCAL_CALLBACK_HOST,
+    LOCAL_CALLBACK_PORT,
+    SpotifyConnect,
+)
+from eventer_agent.music.desk import MusicDesk
+from eventer_agent.music.links import LinkReader
+from eventer_agent.music.spotify import Spotify
+from eventer_agent.music.tools import MusicTools
 from eventer_agent.usage import DbUsage
-from eventer_agent.web import build_web_app
+from eventer_agent.web import build_local_callback_app, build_web_app
 
 # HTTP libraries log every request URL at INFO, and Telegram's URLs contain the bot
 # token (https://api.telegram.org/bot<TOKEN>/...). Keep them at WARNING so no token
@@ -124,22 +138,59 @@ def build_front(settings: Settings, *, bot_username: str | None = None) -> Front
     """Everything the bot needs, wired together. Creates missing database tables."""
     engine = make_engine(settings.database_url)
     init_db(engine)
-    accounts = DbAccounts(engine, TokenBox(settings.token_encryption_key))
+    box = TokenBox(settings.token_encryption_key)
+    accounts = DbAccounts(engine, box)
     history = DbHistory(engine)
     gateway = McpGateway(settings.eventer_mcp_url)
+    music, connect = _music(settings, engine, box, accounts, gateway)
+    agent = _agent(settings, gateway, bot_username, music)
     return Front(
         accounts=accounts,
         history=history,
-        conversation=Conversation(_agent(settings, gateway, bot_username), history=history),
+        conversation=Conversation(agent, history=history),
         admin=AdminClient(settings.eventer_mcp_url, settings.eventer_admin_key),
         gateway=gateway,
         usage=DbUsage(engine, model=settings.model),
         actions=DbActions(engine),
         owner_id=settings.owner_telegram_id,
+        spotify_connect=connect,
+        music=music is not None,
     )
 
 
-def _agent(settings: Settings, gateway: McpGateway, bot_username: str | None) -> Agent:
+def _music(
+    settings: Settings,
+    engine: Engine,
+    box: TokenBox,
+    accounts: DbAccounts,
+    gateway: McpGateway,
+) -> tuple[MusicTools | None, SpotifyConnect | None]:
+    """S1, when the Spotify app is set: the music tools and the /spotify login (hosted:
+    the public callback page; local: the host pastes the address back)."""
+    if settings.spotify_client_id is None or settings.spotify_client_secret is None:
+        return None, None
+    spotify = Spotify(settings.spotify_client_id, settings.spotify_client_secret)
+    links = LinkReader()
+    desk = MusicDesk(engine, box, spotify, links.title, expand=links.expand)
+    connect = SpotifyConnect(
+        spotify, desk, settings.webhook_url, settings.spotify_client_secret, gateway=gateway
+    )
+    owner_id = settings.owner_telegram_id
+
+    async def owner_token() -> str | None:
+        # The host's own eventer token: music only for parties he's in (music/tools.py)
+        account = None if owner_id is None else await accounts.account_for(owner_id)
+        return account.token if account else None
+
+    return MusicTools(desk, gateway, owner_token), connect
+
+
+def _agent(
+    settings: Settings,
+    gateway: McpGateway,
+    bot_username: str | None,
+    music: MusicTools | None = None,
+) -> Agent:
     # The SDK's default timeout is 10 minutes per request; one answer makes up to 8 calls.
     client = anthropic.AsyncAnthropic(
         api_key=settings.anthropic_api_key,
@@ -153,6 +204,7 @@ def _agent(settings: Settings, gateway: McpGateway, bot_username: str | None) ->
         gateway,
         model=settings.model,
         bot_username=bot_username,
+        local_tools=music,
     )
 
 
@@ -176,9 +228,65 @@ def run(settings: Settings) -> None:
     if telegram.webhook_url:
         raise ConfigError(HOSTED_TOKEN)
     front = build_front(settings, bot_username=telegram.username)
-    build_application(settings.telegram_bot_token, front).run_polling(
-        allowed_updates=ALLOWED_UPDATES
+    application = build_application(settings.telegram_bot_token, front)
+    if front.spotify_connect is not None:
+        _tell_when_connected(application, front.spotify_connect)
+        if front.spotify_connect.local:
+            _serve_local_callback(application, front.spotify_connect)
+    application.run_polling(allowed_updates=ALLOWED_UPDATES)
+
+
+def _tell_when_connected(application: Application, connect: SpotifyConnect) -> None:
+    """After the Spotify login lands (on the page), the host hears it in Telegram too."""
+
+    async def notify(chat_id: int, lang: Lang) -> None:
+        await application.bot.send_message(chat_id=chat_id, text=TEXTS[lang].spotify_connected)
+
+    connect.tell_with(notify)
+
+
+def _serve_local_callback(application: Application, connect: SpotifyConnect) -> None:
+    """While the local bot polls, listen on 127.0.0.1:8888 for Spotify's redirect, so
+    /spotify connects with no pasting. Only this one page, only on this computer. If the
+    port is taken, the bot still runs (and a pasted address still connects)."""
+    log = logging.getLogger(__name__)
+    host, port = LOCAL_CALLBACK_HOST, LOCAL_CALLBACK_PORT
+    config = uvicorn.Config(
+        build_local_callback_app(connect),
+        host=host,
+        port=port,
+        log_level="warning",
+        log_config=None,
+        access_log=False,
     )
+    server = uvicorn.Server(config)
+    # Ctrl+C: uvicorn catches it while serving, stops, then raises it again for PTB.
+    started_menu = application.post_init
+    tasks: list[asyncio.Task[None]] = []
+
+    async def start(app: Application) -> None:
+        if started_menu is not None:
+            await started_menu(app)
+        tasks.append(asyncio.get_running_loop().create_task(_serve_quietly(server)))
+        log.info("spotify login page at http://%s:%s%s", host, port, CALLBACK_PATH)
+
+    async def stop(app: Application) -> None:
+        server.should_exit = True
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    application.post_init = start
+    application.post_shutdown = stop
+
+
+async def _serve_quietly(server: uvicorn.Server) -> None:
+    try:
+        await server.serve()
+    except (OSError, SystemExit) as error:  # the port is taken: pasting still works
+        logging.getLogger(__name__).warning(
+            "spotify login page not started: error=%s", type(error).__name__
+        )
 
 
 def serve(settings: Settings) -> None:
@@ -195,11 +303,14 @@ def serve(settings: Settings) -> None:
     telegram = asyncio.run(check_telegram(settings.telegram_bot_token))
     front = build_front(settings, bot_username=telegram.username)
     application = build_application(settings.telegram_bot_token, front)
+    if front.spotify_connect is not None:
+        _tell_when_connected(application, front.spotify_connect)
     web = build_web_app(
         application,
         public_url=public_url,
         secret=secret,
         keep_warm=KeepWarm(settings.eventer_mcp_url),
+        spotify_connect=front.spotify_connect,
     )
     # log_config None: uvicorn logs through our handler (NoErrorText). No access log: a line
     # per update is noise (nothing private in it).
