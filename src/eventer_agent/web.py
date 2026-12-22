@@ -85,6 +85,27 @@ class RecentUpdates:
         return False
 
 
+async def _spotify_page(connect: SpotifyConnect, request: Request) -> Response:
+    """Spotify sends the host back here after /spotify's login (S1)."""
+    params = request.query_params
+    if params.get("error"):  # the host pressed Cancel on Spotify's page
+        return HTMLResponse(CANCELLED_PAGE, status_code=200)
+    done = await connect.finish(params.get("code"), params.get("state"))
+    return HTMLResponse(
+        CONNECTED_PAGE if done else NOT_CONNECTED_PAGE, status_code=200 if done else 400
+    )
+
+
+def build_local_callback_app(connect: SpotifyConnect) -> Starlette:
+    """The local (dev) bot's only web page: Spotify's redirect to 127.0.0.1:8888 lands
+    here and connects at once (pasting the address stays as the fallback)."""
+
+    async def page(request: Request) -> Response:
+        return await _spotify_page(connect, request)
+
+    return Starlette(routes=[Route(CALLBACK_PATH, page, methods=["GET"])])
+
+
 async def _set_menu_quietly(application: Application) -> None:
     """set_menu already logs Telegram's refusals; anything else is logged here by type and
     place - a background task's error would otherwise only show at shutdown."""
@@ -124,15 +145,9 @@ def build_web_app(
         return Response(status_code=200)
 
     async def spotify_callback(request: Request) -> Response:
-        """Spotify sends the host back here after /spotify's login (S1)."""
         if spotify_connect is None:
             return Response(status_code=404)
-        params = request.query_params
-        if params.get("error"):  # the host pressed Cancel on Spotify's page
-            return HTMLResponse(CANCELLED_PAGE, status_code=200)
-        done = await spotify_connect.finish(params.get("code"), params.get("state"))
-        page = CONNECTED_PAGE if done else NOT_CONNECTED_PAGE
-        return HTMLResponse(page, status_code=200 if done else 400)
+        return await _spotify_page(spotify_connect, request)
 
     async def health(request: Request) -> Response:
         return JSONResponse({"status": "ok", "version": __version__})

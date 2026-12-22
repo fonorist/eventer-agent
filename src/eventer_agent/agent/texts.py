@@ -98,9 +98,11 @@ class Texts:
     daily_limit: str  # {limit}: today's messages used up (usage.py); Claude isn't asked
     text_only: str  # a voice message, photo, sticker... in a private chat
     # The command menu (Telegram's "Menu" button), set at startup
+    cmd_start: str
     cmd_help: str
     cmd_reset: str
     cmd_forget: str
+    cmd_spotify: str  # only in the host's menu (S1)
     # The menu buttons under the input field in a private chat (bot/handlers.py): only
     # buttons that are complete by themselves (a tap always SENDS its text - Telegram can't
     # put it into the input field). Short, so a label never wraps under its emoji. The
@@ -248,9 +250,11 @@ EN = Texts(
         "I can't open voice messages, photos or stickers yet - please write it to me as a "
         "text message."
     ),
+    cmd_start="Show the buttons",
     cmd_help="What I can do",
     cmd_reset="Forget our recent conversation",
     cmd_forget="Delete your messages and account here",
+    cmd_spotify="Connect Spotify for the party playlists",
     menu_list="🛒 List",
     menu_money="💰 Debts",
     menu_santa="🎅 Santa",
@@ -267,8 +271,8 @@ EN = Texts(
     spotify_not_set_up="Spotify isn't set up on this bot yet (SPOTIFY_CLIENT_ID / SECRET).",
     spotify_connect_local=(
         "Open this link and log in (valid for 15 minutes):\n{url}\n\n"
-        "The page after it won't load - that's expected. Copy its address from the browser "
-        "and send it to me (just paste it here)."
+        "If the page after it doesn't load, copy its address from the browser and paste it "
+        "here."
     ),
     spotify_connected="Spotify is connected ✅ Guests can ask me for songs now.",
     spotify_not_connected="That didn't work (an old or wrong address?). Send /spotify again.",
@@ -384,9 +388,11 @@ HE = Texts(
     text_only=(
         "אני עוד לא יכול לפתוח הודעות קוליות, תמונות או מדבקות - בבקשה כתבו לי את זה בהודעת טקסט."
     ),
+    cmd_start="להציג את הכפתורים",
     cmd_help="מה אני יודע לעשות",
     cmd_reset="לשכוח את השיחה האחרונה שלנו",
     cmd_forget="למחוק את ההודעות והחשבון שלך כאן",
+    cmd_spotify="לחבר את ספוטיפיי לפלייליסטים של המסיבות",
     menu_list="🛒 רשימה",
     menu_money="💰 חובות",
     menu_santa="🎅 סנטה",
@@ -402,8 +408,7 @@ HE = Texts(
     spotify_not_set_up="ספוטיפיי עוד לא מוגדר בבוט הזה (SPOTIFY_CLIENT_ID / SECRET).",
     spotify_connect_local=(
         "פתחו את הקישור והתחברו (תקף ל-15 דקות):\n{url}\n\n"
-        "הדף שאחריו לא ייפתח - זה בסדר. העתיקו את הכתובת שלו מהדפדפן ושלחו לי אותה "
-        "(פשוט הדביקו כאן)."
+        "אם הדף שאחריו לא נפתח, העתיקו את הכתובת שלו מהדפדפן והדביקו אותה כאן."
     ),
     spotify_connected="ספוטיפיי מחובר ✅ האורחים יכולים לבקש ממני שירים עכשיו.",
     spotify_not_connected="זה לא עבד (כתובת ישנה או שגויה?). שלחו /spotify שוב.",
@@ -543,9 +548,11 @@ RU = Texts(
     busy=(
         "Минутку - я ещё отвечаю на твои предыдущие сообщения. Отправь это снова, когда я закончу."
     ),
+    cmd_start="Показать кнопки",
     cmd_help="Что я умею",
     cmd_reset="Забыть наш недавний разговор",
     cmd_forget="Удалить твои сообщения и аккаунт здесь",
+    cmd_spotify="Подключить Spotify для плейлистов вечеринок",
     menu_list="🛒 Список",
     menu_money="💰 Долги",
     menu_santa="🎅 Санта",
@@ -564,8 +571,7 @@ RU = Texts(
     spotify_not_set_up="Spotify в этом боте ещё не настроен (SPOTIFY_CLIENT_ID / SECRET).",
     spotify_connect_local=(
         "Открой ссылку и войди (действует 15 минут):\n{url}\n\n"
-        "Следующая страница не откроется - так и должно быть. Скопируй её адрес из браузера "
-        "и пришли мне (просто вставь сюда)."
+        "Если следующая страница не откроется, скопируй её адрес из браузера и вставь сюда."
     ),
     spotify_connected="Spotify подключён ✅ Теперь гости могут просить у меня песни.",
     spotify_not_connected="Не получилось (старый или неверный адрес?). Пришли /spotify ещё раз.",

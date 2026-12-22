@@ -509,6 +509,14 @@ class Front:
     def spotify_connect(self) -> SpotifyConnect | None:
         return self._spotify_connect
 
+    @property
+    def owner_id(self) -> int | None:
+        return self._owner_id
+
+    @property
+    def music(self) -> bool:
+        return self._music
+
     def on_forget(self, visitor: Visitor) -> Reply:
         return Reply(TEXTS[visitor.lang].forget_ask, confirm_forget=int(self._now()))
 

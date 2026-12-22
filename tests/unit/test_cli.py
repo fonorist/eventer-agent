@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import anyio
 import pytest
 from pytest_check import check
 from sqlalchemy import create_engine, inspect
@@ -114,9 +115,12 @@ def test_run_sets_logging_then_polls(
     built: list[str | None] = []
     monkeypatch.setattr(cli, "check_telegram", telegram)
     monkeypatch.setattr(cli, "build_application", lambda token, front: FakeApp())
-    monkeypatch.setattr(
-        cli, "build_front", lambda settings, bot_username: built.append(bot_username)
-    )
+
+    def build_front(settings: Any, bot_username: str | None) -> Any:
+        built.append(bot_username)
+        return SimpleNamespace(spotify_connect=None)  # no Spotify: no local login page
+
+    monkeypatch.setattr(cli, "build_front", build_front)
     settings = load_settings({**ENV, "OWNER_TELEGRAM_ID": owner})
 
     # Act
@@ -424,3 +428,60 @@ def test_a_librarys_error_log_keeps_what_happened_not_the_text(
         True,
         False,
     )
+
+
+class FakeConnect:
+    local = True
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[str | None, str | None]] = []
+
+    async def finish(self, code: str | None, state: str | None) -> bool:
+        self.asked.append((code, state))
+        return True
+
+
+@pytest.mark.anyio
+async def test_the_local_bot_serves_spotifys_redirect_while_it_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No pasting on the dev bot: Spotify's redirect to 127.0.0.1 lands on the bot."""
+    import socket
+    from unittest.mock import AsyncMock
+
+    import httpx2
+
+    # Arrange - a free port instead of 8888; PTB's own startup (the menu) still runs first
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(cli, "LOCAL_CALLBACK_PORT", port)
+    connect, menu = FakeConnect(), AsyncMock()
+    application: Any = SimpleNamespace(post_init=menu, post_shutdown=None)
+    cli._serve_local_callback(application, connect)  # type: ignore[arg-type]
+
+    # Act - PTB's startup, Spotify's redirect, PTB's shutdown
+    await application.post_init(application)
+    async with httpx2.AsyncClient() as http:
+        for _ in range(50):  # until uvicorn listens
+            try:
+                page = await http.get(
+                    f"http://127.0.0.1:{port}/spotify/callback", params={"code": "c", "state": "s"}
+                )
+                break
+            except httpx2.ConnectError:
+                await anyio.sleep(0.05)
+        other = await http.get(f"http://127.0.0.1:{port}/anything-else")
+    await application.post_shutdown(application)
+
+    # Assert - connected; the menu still set; nothing else served
+    with check:
+        assert (page.status_code, "connected" in page.text, connect.asked) == (
+            200,
+            True,
+            [("c", "s")],
+        )
+    with check:
+        menu.assert_awaited_once()
+    with check:
+        assert other.status_code == 404

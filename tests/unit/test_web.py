@@ -55,7 +55,9 @@ class FakeBot:
             raise NetworkError(f"failed: {TOKEN_IN_TEXT}")  # Telegram's URL holds the token
         self.webhook = kwargs
 
-    async def set_my_commands(self, commands: Any, language_code: str | None = None) -> None:
+    async def set_my_commands(
+        self, commands: Any, language_code: str | None = None, scope: Any = None
+    ) -> None:
         if self.menu_hangs:
             await anyio.sleep_forever()  # Telegram slow after a wake-up
         if self.menu_breaks:
@@ -75,6 +77,7 @@ class FakeApplication:
     def __init__(self, refuse_webhook: bool = False) -> None:
         self.bot = FakeBot(refuse_webhook)
         self.update_queue: Any = asyncio.Queue()
+        self.bot_data: dict[str, Any] = {}
         self.calls: list[str] = []
 
     async def initialize(self) -> None:

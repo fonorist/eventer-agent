@@ -3,8 +3,9 @@ Spotify sends him back to <bot>/spotify/callback with a code, which the bot exch
 tokens (music/desk.py keeps the refresh token encrypted).
 
 The local (dev) bot has no public page: its link sends the host back to LOCAL_REDIRECT
-on his own PC, where nothing answers - but the browser's address bar then holds the code,
-and the host sends that address to the bot: `/spotify <address>`. (Register both
+on his own PC, where the bot listens while it runs (cli.run) - so it connects at once
+too. If that page can't start (the port is taken), the browser's address bar still holds
+the code, and pasting that address to the bot connects (`finish_pasted`). (Register both
 redirect URIs on the one Spotify app.)
 
 The link's `state` is signed with the app's secret and expires: a callback the bot didn't
@@ -27,7 +28,9 @@ from eventer_agent.music.spotify import Spotify
 log = logging.getLogger(__name__)
 
 CALLBACK_PATH = "/spotify/callback"
-LOCAL_REDIRECT = "http://127.0.0.1:8888" + CALLBACK_PATH  # Spotify allows http for 127.0.0.1
+LOCAL_CALLBACK_HOST, LOCAL_CALLBACK_PORT = "127.0.0.1", 8888
+# Spotify allows http for 127.0.0.1; the local bot listens there while it runs (cli.run)
+LOCAL_REDIRECT = f"http://{LOCAL_CALLBACK_HOST}:{LOCAL_CALLBACK_PORT}{CALLBACK_PATH}"
 STATE_SECONDS = 15 * 60
 
 

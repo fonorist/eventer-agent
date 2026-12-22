@@ -8,6 +8,7 @@ that has one. `serve` is the hosted bot on Render (web.py).
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -21,6 +22,7 @@ import uvicorn
 from sqlalchemy import Engine
 from telegram import Bot
 from telegram.error import InvalidToken, TelegramError
+from telegram.ext import Application
 
 from eventer_agent import __version__
 from eventer_agent.accounts import DbAccounts
@@ -37,13 +39,18 @@ from eventer_agent.gateway.admin import AdminClient
 from eventer_agent.gateway.keep_warm import KeepWarm
 from eventer_agent.gateway.mcp_client import McpGateway
 from eventer_agent.history_store import DbHistory
-from eventer_agent.music.connect import SpotifyConnect
+from eventer_agent.music.connect import (
+    CALLBACK_PATH,
+    LOCAL_CALLBACK_HOST,
+    LOCAL_CALLBACK_PORT,
+    SpotifyConnect,
+)
 from eventer_agent.music.desk import MusicDesk
 from eventer_agent.music.links import LinkReader
 from eventer_agent.music.spotify import Spotify
 from eventer_agent.music.tools import MusicTools
 from eventer_agent.usage import DbUsage
-from eventer_agent.web import build_web_app
+from eventer_agent.web import build_local_callback_app, build_web_app
 
 # HTTP libraries log every request URL at INFO, and Telegram's URLs contain the bot
 # token (https://api.telegram.org/bot<TOKEN>/...). Keep them at WARNING so no token
@@ -218,9 +225,54 @@ def run(settings: Settings) -> None:
     if telegram.webhook_url:
         raise ConfigError(HOSTED_TOKEN)
     front = build_front(settings, bot_username=telegram.username)
-    build_application(settings.telegram_bot_token, front).run_polling(
-        allowed_updates=ALLOWED_UPDATES
+    application = build_application(settings.telegram_bot_token, front)
+    if front.spotify_connect is not None and front.spotify_connect.local:
+        _serve_local_callback(application, front.spotify_connect)
+    application.run_polling(allowed_updates=ALLOWED_UPDATES)
+
+
+def _serve_local_callback(application: Application, connect: SpotifyConnect) -> None:
+    """While the local bot polls, listen on 127.0.0.1:8888 for Spotify's redirect, so
+    /spotify connects with no pasting. Only this one page, only on this computer. If the
+    port is taken, the bot still runs (and a pasted address still connects)."""
+    log = logging.getLogger(__name__)
+    host, port = LOCAL_CALLBACK_HOST, LOCAL_CALLBACK_PORT
+    config = uvicorn.Config(
+        build_local_callback_app(connect),
+        host=host,
+        port=port,
+        log_level="warning",
+        log_config=None,
+        access_log=False,
     )
+    server = uvicorn.Server(config)
+    # Ctrl+C: uvicorn catches it while serving, stops, then raises it again for PTB.
+    started_menu = application.post_init
+    tasks: list[asyncio.Task[None]] = []
+
+    async def start(app: Application) -> None:
+        if started_menu is not None:
+            await started_menu(app)
+        tasks.append(asyncio.get_running_loop().create_task(_serve_quietly(server)))
+        log.info("spotify login page at http://%s:%s%s", host, port, CALLBACK_PATH)
+
+    async def stop(app: Application) -> None:
+        server.should_exit = True
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    application.post_init = start
+    application.post_shutdown = stop
+
+
+async def _serve_quietly(server: uvicorn.Server) -> None:
+    try:
+        await server.serve()
+    except (OSError, SystemExit) as error:  # the port is taken: pasting still works
+        logging.getLogger(__name__).warning(
+            "spotify login page not started: error=%s", type(error).__name__
+        )
 
 
 def serve(settings: Settings) -> None:

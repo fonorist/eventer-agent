@@ -216,8 +216,10 @@ class MusicDesk:
             if error.status == 403:
                 log.error("spotify refused: where=%s status=403", error.where)
                 return {"error": PROBLEMS["spotify_refused"]}
-            if error.status == 0 and error.where in ("add", "create playlist"):
-                # no answer to a change: Spotify may have done it (never a plain "try again")
+            unclear = error.status == 0 or (error.status >= 500 and error.where == "add")
+            if unclear and error.where in ("add", "create playlist"):
+                # no (clear) answer to a change: Spotify may have done it - a gateway timeout
+                # can come after the song was saved (never a plain "try again")
                 log.warning("spotify gave no answer: where=%s", error.where)
                 return {"error": PROBLEMS["spotify_slow"]}
             log.warning("spotify failed: where=%s status=%s", error.where, error.status)

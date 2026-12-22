@@ -938,3 +938,32 @@ async def test_the_pasted_address_without_the_command_connects_and_never_reaches
         assert desk.claude.requests == []
     with check:
         assert "good-code" not in json.dumps(await desk.history.messages(OWNER))
+
+
+@pytest.mark.parametrize(
+    ("where", "status", "problem"),
+    [("add", 503, "spotify_slow"), ("search", 503, "spotify_down"), ("add", 429, "spotify_down")],
+    ids=["gateway error on the add", "on a read", "rate limit on the add"],
+)
+async def test_a_server_error_on_the_add_may_have_happened(
+    agent_db: Engine, where: str, status: int, problem: str
+) -> None:
+    # Arrange
+    class Fails(FakeSpotify):
+        async def add(self, access: str, playlist_id: str, uri: str) -> None:
+            if where == "add":
+                raise SpotifyError("add", status)
+
+        async def search_track(self, access: str, query: str) -> Track | None:
+            if where == "search":
+                raise SpotifyError("search", status)
+            return DESPACITO
+
+    desk = MusicDesk(agent_db, TokenBox(KEY), Fails(), _no_fetch, now=Clock())  # type: ignore[arg-type]
+    await desk.connect("good-code", "https://bot/spotify/callback")
+
+    # Act
+    result = await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
+
+    # Assert
+    assert result == {"error": PROBLEMS[problem]}

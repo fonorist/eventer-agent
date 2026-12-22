@@ -3,7 +3,7 @@ and the front desk the handlers share (in bot_data)."""
 
 import logging
 
-from telegram import BotCommand
+from telegram import BotCommand, BotCommandScopeChat
 from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
@@ -32,23 +32,38 @@ PRIVATE_NOT_TEXT = filters.UpdateType.MESSAGE & PRIVATE & ~filters.TEXT & ~filte
 ALLOWED_UPDATES = ["message", "callback_query"]
 
 
-def menu_commands(lang: Lang) -> list[BotCommand]:
-    """What Telegram's "Menu" button lists. /start isn't there: guests arrive by link."""
+def menu_commands(lang: Lang, *, host: bool = False) -> list[BotCommand]:
+    """What Telegram's "Menu" button lists. /start brings the buttons back (the keyboard);
+    /spotify only in the host's own chat (`host`), and only when the bot has music."""
     texts = TEXTS[lang]
-    return [
+    commands = [
+        BotCommand("start", texts.cmd_start),
         BotCommand("help", texts.cmd_help),
         BotCommand("reset", texts.cmd_reset),
         BotCommand("forget", texts.cmd_forget),
     ]
+    if host:
+        commands.append(BotCommand("spotify", texts.cmd_spotify))
+    return commands
 
 
 async def set_menu(app: Application) -> None:
     """At startup: the command menu and the bot's profile texts in each language (English
-    for every other one). A failure only costs that part, never the bot."""
+    for every other one); the host's chat gets its own menu with /spotify (S1). A failure
+    only costs that part, never the bot."""
+    front = app.bot_data.get(handlers.FRONT)
+    host = getattr(front, "owner_id", None) if getattr(front, "music", False) else None
     try:
         await app.bot.set_my_commands(menu_commands("en"))
         for lang in ("he", "ru"):
             await app.bot.set_my_commands(menu_commands(lang), language_code=lang)
+        if host is not None:  # a chat's own menu wins over the default, in its language too
+            scope = BotCommandScopeChat(host)
+            await app.bot.set_my_commands(menu_commands("en", host=True), scope=scope)
+            for lang in ("he", "ru"):
+                await app.bot.set_my_commands(
+                    menu_commands(lang, host=True), scope=scope, language_code=lang
+                )
     except TelegramError as error:
         log.warning("command menu not set: error=%s", type(error).__name__)
     try:
