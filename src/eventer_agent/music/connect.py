@@ -64,6 +64,9 @@ class SpotifyConnect:
         # would close it fully (later, if the app ever allows more users).
         return hmac.new(self._key, f"spotify:{stamp}".encode(), hashlib.sha256).hexdigest()
 
+    async def connected(self) -> bool:
+        return await self._desk.connected()
+
     def url(self) -> str:
         """The Spotify login link for the host, valid for STATE_SECONDS."""
         stamp = str(int(self._now()))

@@ -802,17 +802,64 @@ async def test_only_the_host_gets_a_login_link(
     agent_db: Engine, admin: Any, gateway: McpGateway
 ) -> None:
     from eventer_agent.agent.texts import EN
-    from tests.integration.test_join import DANA, OWNER, _visitor
+    from tests.integration.test_join import DANA, OWNER, _owner_with_event, _visitor
+    from tests.integration.test_join import _desk as join_desk
 
+    # Arrange - George has a party
     connect = _connect(agent_db, Clock())
-    front = _front(agent_db, admin, gateway, connect)
+    desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
+    await _owner_with_event(desk, gateway)
 
+    # Act
+    dana = await desk.front.on_spotify(_visitor(DANA))
+    george = await desk.front.on_spotify(_visitor(OWNER, "George"))
+
+    # Assert
     with check:
-        assert (await front.on_spotify(_visitor(DANA))).text == EN.spotify_only_host
+        assert dana.text == EN.spotify_only_host
     with check:
-        assert (
-            await front.on_spotify(_visitor(OWNER, "George"))
-        ).text == EN.spotify_connect.format(url=connect.url())
+        assert george.text == EN.spotify_connect.format(url=connect.url())
+
+
+async def test_without_a_party_spotify_says_create_one_first(
+    agent_db: Engine, admin: Any, gateway: McpGateway
+) -> None:
+    """George, 2026-12-22: /spotify gave a login link with no party to put music in."""
+    from eventer_agent.agent.texts import EN
+    from tests.integration.test_join import OWNER, _sign_up, _visitor
+    from tests.integration.test_join import _desk as join_desk
+
+    # Arrange - before George has an account, and with one but no event
+    connect = _connect(agent_db, Clock())
+    desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
+    before = await desk.front.on_spotify(_visitor(OWNER, "George"))
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    after = await desk.front.on_spotify(_visitor(OWNER, "George"))
+
+    # Assert
+    assert (before.text, after.text) == (EN.spotify_no_party, EN.spotify_no_party)
+
+
+async def test_once_connected_spotify_says_so(
+    agent_db: Engine, admin: Any, gateway: McpGateway
+) -> None:
+    from eventer_agent.agent.texts import EN
+    from tests.integration.test_join import OWNER, _owner_with_event, _visitor
+    from tests.integration.test_join import _desk as join_desk
+
+    # Arrange
+    connect = _connect(agent_db, Clock())
+    desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
+    await _owner_with_event(desk, gateway)
+    await connect.finish("good-code", _state(connect.url()))
+
+    # Act
+    reply = await desk.front.on_spotify(_visitor(OWNER, "George"))
+
+    # Assert - said plainly; the link only to connect again
+    assert reply.text == EN.spotify_already.format(url=connect.url())
 
 
 async def test_without_a_spotify_app_it_says_so(
@@ -838,11 +885,14 @@ async def test_the_local_bot_connects_with_the_pasted_address(
     """The dev bot has no public page: Spotify sends the host to 127.0.0.1, which doesn't
     load, and the host sends the bot that address."""
     from eventer_agent.agent.texts import EN
-    from tests.integration.test_join import OWNER, _visitor
+    from tests.integration.test_join import OWNER, _owner_with_event, _visitor
+    from tests.integration.test_join import _desk as join_desk
 
-    # Arrange
+    # Arrange - George has a party
     connect = _local_connect(agent_db, Clock())
-    front = _front(agent_db, admin, gateway, connect)
+    desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
+    await _owner_with_event(desk, gateway)
+    front = desk.front
     george = _visitor(OWNER, "George")
 
     # Act

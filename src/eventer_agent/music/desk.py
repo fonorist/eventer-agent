@@ -124,6 +124,11 @@ class MusicDesk:
         await run_in_session(self._engine, save)
         self._access = _Access(tokens.access, self._now() + tokens.expires_in)
 
+    async def connected(self) -> bool:
+        """Has the host connected Spotify (a saved login; it may still be refused later)?"""
+        link = await run_in_session(self._engine, lambda session: session.get(SpotifyLink, 1))
+        return link is not None
+
     async def _save_refresh(self, refresh: str) -> None:
         locked = self._box.lock(refresh)
 

@@ -502,8 +502,42 @@ class Front:
         if connect.local and pasted:
             done = await connect.finish_pasted(pasted)
             return Reply(texts.spotify_connected if done else texts.spotify_not_connected)
+        if not await self._host_has_a_party(visitor):
+            return Reply(texts.spotify_no_party)  # music is only for his own parties
         template = texts.spotify_connect_local if connect.local else texts.spotify_connect
-        return Reply(template.format(url=connect.url()))
+        reply = template.format(url=connect.url())
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                if await connect.connected():
+                    reply = texts.spotify_already.format(url=connect.url())
+        except Exception as error:  # just the plain link then
+            log.warning(
+                "spotify state not read: error=%s at %s", type(error).__name__, where(error)
+            )
+        return Reply(reply)
+
+    async def _host_has_a_party(self, visitor: Visitor) -> bool:
+        """Is the host in any event (his own account, asked of eventer-mcp)? Best effort:
+        if it can't be read, True - the link still works."""
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                account = await self._accounts.account_for(visitor.user_id)
+                if account is None:
+                    return False
+                async with self._gateway.connect(account.token) as mcp:
+                    listed = await mcp.call("list_my_events", {})
+        except Exception as error:
+            log.warning(
+                "host's events not read: error=%s at %s", type(error).__name__, where(error)
+            )
+            return True
+        if listed.is_error:
+            return True
+        try:
+            events = json.loads(listed.text).get("events")
+        except (ValueError, AttributeError):
+            return True
+        return not isinstance(events, list) or bool(events)
 
     @property
     def spotify_connect(self) -> SpotifyConnect | None:

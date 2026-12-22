@@ -123,6 +123,8 @@ class Texts:
     spotify_not_set_up: str
     spotify_connect_local: str  # {url}: the dev bot - paste the address back
     spotify_connected: str
+    spotify_already: str  # {url}: connected - the link only to connect again
+    spotify_no_party: str
     spotify_not_connected: str
     # The bot's profile, set at startup (bot/application.py)
     about: str  # the short text on the bot's profile, at most 120 characters
@@ -275,6 +277,13 @@ EN = Texts(
         "here."
     ),
     spotify_connected="Spotify is connected ✅ Guests can ask me for songs now.",
+    spotify_already=(
+        "Spotify is already connected ✅ Guests can ask me for songs.\n\n"
+        "Only to connect again (e.g. another account), open: {url}"
+    ),
+    spotify_no_party=(
+        "Create a party first - music works in your own parties. Then send /spotify again."
+    ),
     spotify_not_connected="That didn't work (an old or wrong address?). Send /spotify again.",
     about="Party planner: who brings what, the shopping list, shared expenses, Secret Santa.",
     description=(
@@ -411,6 +420,11 @@ HE = Texts(
         "אם הדף שאחריו לא נפתח, העתיקו את הכתובת שלו מהדפדפן והדביקו אותה כאן."
     ),
     spotify_connected="ספוטיפיי מחובר ✅ האורחים יכולים לבקש ממני שירים עכשיו.",
+    spotify_already=(
+        "ספוטיפיי כבר מחובר ✅ האורחים יכולים לבקש ממני שירים.\n\n"
+        "רק כדי לחבר מחדש (למשל חשבון אחר), פתחו: {url}"
+    ),
+    spotify_no_party="קודם צרו מסיבה - המוזיקה עובדת במסיבות שלכם. אחר כך שלחו /spotify שוב.",
     spotify_not_connected="זה לא עבד (כתובת ישנה או שגויה?). שלחו /spotify שוב.",
     about="מתכנן מסיבות: מי מביא מה, רשימת קניות, הוצאות משותפות, סנטה סודי.",
     description=(
@@ -574,6 +588,14 @@ RU = Texts(
         "Если следующая страница не откроется, скопируй её адрес из браузера и вставь сюда."
     ),
     spotify_connected="Spotify подключён ✅ Теперь гости могут просить у меня песни.",
+    spotify_already=(
+        "Spotify уже подключён ✅ Гости могут просить у меня песни.\n\n"
+        "Только чтобы подключить заново (например, другой аккаунт), открой: {url}"
+    ),
+    spotify_no_party=(
+        "Сначала создай вечеринку - музыка работает в твоих вечеринках. Потом пришли "
+        "/spotify снова."
+    ),
     spotify_not_connected="Не получилось (старый или неверный адрес?). Пришли /spotify ещё раз.",
     about="Планировщик вечеринок: кто что приносит, список покупок, общие расходы, Тайный Санта.",
     description=(
