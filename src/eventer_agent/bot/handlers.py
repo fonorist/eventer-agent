@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, suppress
 
 from telegram import (
     Bot,
+    BotCommandScopeChat,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
@@ -23,6 +24,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from eventer_agent.agent.texts import TEXTS, Texts, lang_of, menu_labels
+from eventer_agent.bot.menus import menu_commands
 from eventer_agent.bot.render import split_for_telegram
 from eventer_agent.front import Front, Reply, Visitor
 
@@ -37,29 +39,26 @@ NAME_YES = "name:yes"  # + ":<proposal number>"
 NAME_CHANGE = "name:change"
 ACTION_YES = "act:yes"  # + ":<waiting action id>" (actions.py)
 ACTION_NO = "act:no"  # + ":<waiting action id>"
-EVENT_TAP, INVITE_TAP = "ev:", "inv:"  # front.py: 🎉 New event's steps, an invite's event
+INVITE_TAP = "inv:"  # + "<event id>": which event an /invite is for (front.py)
 TAPS = (
     rf"^({FORGET_YES}:\d+|{NAME_YES}:\d+|{NAME_CHANGE}|{ACTION_YES}:\d+|{ACTION_NO}:\d+"
-    rf"|{EVENT_TAP}[a-z]+:[\w:.-]+|{INVITE_TAP}[\w-]+)$"
+    rf"|{INVITE_TAP}[\w-]+)$"
 )
+HOST_MENUS = "host_menus"  # bot_data: chats whose ☰ Menu already has /newevent + /invite
 TYPING_EVERY_SECONDS = 4.0  # Telegram shows "typing…" for about 5 seconds
 
 Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 
 
-def menu_keyboard(texts: Texts, *, music: bool, host: bool = False) -> ReplyKeyboardMarkup:
+def menu_keyboard(texts: Texts, *, music: bool) -> ReplyKeyboardMarkup:
     """The menu buttons under the input field. A tap sends the button's text as a message:
     all but "help" go to Claude like typed text (the prompt says what they ask for); "help"
-    is answered here at once (LOCAL_BUTTONS). 🎵 only when the bot has the music tools;
-    a third row 🎉 New event + 🔗 Invite for someone hosting (`host`, B4g - those and 💰
-    are answered by the bot itself, front.py). Adding things is typing - the grey
-    placeholder in the empty input field shows how."""
-    labels = menu_labels(texts, music=music, host=False)
-    rows = [list(labels[:3]), list(labels[3:])]
-    if host:
-        rows.append([texts.menu_new_event, texts.menu_invite])
+    is answered here at once (LOCAL_BUTTONS); 💰 by the front desk itself (B4g). 🎵 only
+    when the bot has the music tools. Adding things is typing - the grey placeholder in the
+    empty input field shows how."""
+    labels = menu_labels(texts, music=music)
     return ReplyKeyboardMarkup(
-        rows,
+        [list(labels[:3]), list(labels[3:])],
         resize_keyboard=True,
         is_persistent=True,
         input_field_placeholder=texts.menu_placeholder,
@@ -100,6 +99,13 @@ def _markup(reply: Reply, texts: Texts) -> Markup | None:
                 ]
             ]
         )
+    if reply.keyboard:  # 🎉 New event's step: its answers + the grey example to type
+        return ReplyKeyboardMarkup(
+            [list(row) for row in reply.keyboard],
+            resize_keyboard=True,
+            is_persistent=True,
+            input_field_placeholder=reply.hint,
+        )
     if reply.choices:
         return InlineKeyboardMarkup(
             [
@@ -130,15 +136,21 @@ def _markup(reply: Reply, texts: Texts) -> Markup | None:
             [[KeyboardButton(reply.suggest_name)]], resize_keyboard=True, one_time_keyboard=True
         )
     if reply.menu:
-        return menu_keyboard(texts, music=reply.music, host=reply.host)
+        return menu_keyboard(texts, music=reply.music)
     if reply.remove_keyboard:
         return ReplyKeyboardRemove()
     return None
 
 
-async def _send(message: Message, reply: Reply, visitor: Visitor) -> None:
+async def _send(
+    message: Message,
+    reply: Reply,
+    visitor: Visitor,
+    context: ContextTypes.DEFAULT_TYPE | None = None,
+) -> None:
     """The reply, split for Telegram if long; buttons go on the last part. Then the
-    notices to the other people involved, each to their own private chat."""
+    notices to the other people involved, each to their own private chat; and for someone
+    hosting, /newevent + /invite in their ☰ Menu (once per process)."""
     if not reply.text and not reply.notices:  # nothing to say (a double tap)
         return
     parts = split_for_telegram(reply.text)
@@ -155,6 +167,28 @@ async def _send(message: Message, reply: Reply, visitor: Visitor) -> None:
                 notice.telegram_user_id,
                 type(error).__name__,
             )
+    if reply.host and context is not None:
+        await _host_menu(message, visitor, context)
+
+
+async def _host_menu(
+    message: Message, visitor: Visitor, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """A host's own ☰ Menu with /newevent + /invite (B4g). The owner's is set at startup
+    (it has /reset and /spotify too); a failure only costs the menu lines - typed, the
+    commands work for everyone."""
+    if visitor.user_id == _front(context).owner_id:
+        return
+    done: set[int] = context.bot_data.setdefault(HOST_MENUS, set())
+    if visitor.chat_id in done:
+        return
+    try:
+        await message.get_bot().set_my_commands(
+            menu_commands(visitor.lang, host=True), scope=BotCommandScopeChat(visitor.chat_id)
+        )
+        done.add(visitor.chat_id)
+    except TelegramError as error:
+        log.warning("host menu not set: error=%s", type(error).__name__)
 
 
 @asynccontextmanager
@@ -192,7 +226,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     visitor = _visitor(message, user)
     async with keep_typing(context.bot, message.chat_id):
         reply = await _front(context).on_start(visitor, payload)
-    await _send(message, reply, visitor)
+    await _send(message, reply, visitor, context)
 
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -204,7 +238,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     # group: the buttons would show for everyone there.
     if message.chat.type == ChatType.PRIVATE and user is not None:
         visitor = _visitor(message, user)
-        await _send(message, await _front(context).on_help(visitor), visitor)
+        await _send(message, await _front(context).on_help(visitor), visitor, context)
         return
     lang = lang_of(user.language_code if user else None)
     await message.reply_text(TEXTS[lang].help)
@@ -238,6 +272,26 @@ async def forget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     visitor = _visitor(message, user)
     await _send(message, _front(context).on_forget(visitor), visitor)
+
+
+async def new_event(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/newevent: 🎉 the steps, answered by the front desk itself (B4g)."""
+    message, user = update.effective_message, update.effective_user
+    if message is None or user is None:
+        return
+    visitor = _visitor(message, user)
+    await _send(message, await _front(context).on_new_event(visitor), visitor, context)
+
+
+async def invite(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/invite: a fresh invite link with 📤 Share (B4g)."""
+    message, user = update.effective_message, update.effective_user
+    if message is None or user is None:
+        return
+    visitor = _visitor(message, user)
+    async with keep_typing(context.bot, message.chat_id):
+        reply = await _front(context).on_invite(visitor)
+    await _send(message, reply, visitor, context)
 
 
 async def spotify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -279,14 +333,14 @@ async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         reply = await front.on_action(
             visitor, int(data.removeprefix(f"{ACTION_NO}:")), confirm=False
         )
-    elif data.startswith((EVENT_TAP, INVITE_TAP)):  # B4g: may call eventer-mcp
+    elif data.startswith(INVITE_TAP):  # B4g: makes the invite
         async with keep_typing(context.bot, query.message.chat_id):
             reply = await front.on_choice(visitor, data)
     else:  # not one of ours (application.py filters with TAPS, so this shouldn't happen)
         return
     with suppress(TelegramError):  # the question may be too old to edit: fine
         await query.edit_message_reply_markup(reply_markup=None)
-    await _send(query.message, reply, visitor)
+    await _send(query.message, reply, visitor, context)
 
 
 async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -300,7 +354,7 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     visitor = _visitor(message, user, message.text)
     async with keep_typing(context.bot, message.chat_id):
         reply = await _front(context).on_text(visitor, message.text)
-    await _send(message, reply, visitor)
+    await _send(message, reply, visitor, context)
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:

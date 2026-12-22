@@ -28,7 +28,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Literal
@@ -55,7 +55,7 @@ from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
 from eventer_agent.hosting import new_event
 from eventer_agent.hosting.money import money_view
-from eventer_agent.hosting.new_event import Choices, DbDrafts, Draft
+from eventer_agent.hosting.new_event import DbDrafts, Draft, Keyboard
 from eventer_agent.music.connect import AGAIN_WORDS, SpotifyConnect
 from eventer_agent.notices import (
     GUESTS_LOOKUP,
@@ -69,9 +69,7 @@ from eventer_agent.usage import DAILY_MESSAGE_LIMIT, DbUsage
 
 # Writing things down after the fact (cost, tap notes, outcomes): the reply waits for it.
 BOOKKEEPING_SECONDS = 10
-# The host's own buttons (B4g), in every language: answered by the bot itself
-NEW_EVENT_LABELS = frozenset(texts.menu_new_event for texts in TEXTS.values())
-INVITE_LABELS = frozenset(texts.menu_invite for texts in TEXTS.values())
+# 💰 in every language: answered by the bot itself (B4g)
 MONEY_LABELS = frozenset(texts.menu_money for texts in TEXTS.values())
 INVITE_TAP = "inv"  # inline button data: inv:<event id>
 MAX_EVENT_CHOICES = 5
@@ -115,9 +113,13 @@ class Reply:
     # people who can use the bot - after joining, on /start and /help
     menu: bool = False
     music: bool = False  # the menu has 🎵 (the bot has the music tools, S1)
-    host: bool = False  # the menu has 🎉 New event + 🔗 Invite (someone hosting, B4g)
+    host: bool = False  # this person hosts an event: /newevent + /invite in their ☰ Menu (B4g)
     link_button: tuple[str, str] | None = None  # (label, https url): one tap opens it
-    choices: Choices = ()  # inline quick-answer buttons: rows of (label, callback data)
+    choices: tuple[tuple[tuple[str, str], ...], ...] = ()  # inline: rows of (label, data)
+    # A keyboard under the input field instead of the menu (🎉 New event's steps): rows of
+    # button texts, and the grey example shown in the empty input field
+    keyboard: Keyboard = ()
+    hint: str | None = None
     confirm_name: int | None = None  # "Yes" / "Change" buttons for proposal number N
     confirm_forget: int | None = None  # a "Yes, delete" button, asked at this unix time
     confirm_action: int | None = None  # Confirm / Cancel for this waiting action (actions.py)
@@ -205,6 +207,7 @@ class Front:
 
     async def on_start(self, visitor: Visitor, payload: str | None) -> Reply:
         async with self._serial(visitor.chat_id):
+            await self._drop_draft(visitor)  # the menu comes back: no step is asked any more
             return await self._with_host(visitor, await self._on_start(visitor, payload))
 
     async def on_text(self, visitor: Visitor, text: str) -> Reply:
@@ -217,10 +220,21 @@ class Front:
             return await self._with_host(visitor, await self._on_text(visitor, text))
 
     async def on_choice(self, visitor: Visitor, data: str) -> Reply:
-        """A tap on a quick answer: 🎉 New event's steps ("ev:...") or which event an
-        invite is for ("inv:<event id>")."""
+        """A tap on which event an invite is for ("inv:<event id>")."""
         async with self._serial(visitor.chat_id):
             return await self._with_host(visitor, await self._on_choice(visitor, data))
+
+    async def on_new_event(self, visitor: Visitor) -> Reply:
+        """/newevent: 🎉 the steps, answered by the bot itself (B4g)."""
+        async with self._serial(visitor.chat_id):
+            return await self._command(visitor, lambda _: self._new_event(visitor))
+
+    async def on_invite(self, visitor: Visitor) -> Reply:
+        """/invite: a fresh invite link with 📤 Share (B4g)."""
+        async with self._serial(visitor.chat_id):
+            return await self._command(
+                visitor, lambda account: self._invite(visitor, account, None)
+            )
 
     async def on_help(self, visitor: Visitor) -> Reply:
         """/help in a private chat: the help, with the menu buttons only for someone with an
@@ -234,6 +248,8 @@ class Front:
             except Exception as error:  # noqa: BLE001 - the help itself never fails
                 log.warning("help without menu: error=%s at %s", type(error).__name__, where(error))
                 return Reply(texts.help)
+            if account is not None:
+                await self._drop_draft(visitor)  # the menu comes back: no step is asked
             reply = Reply(texts.help, menu=account is not None, music=self._music)
             return await self._with_host(visitor, reply)
 
@@ -383,16 +399,11 @@ class Front:
         return [e for e in events if not hosting or e.get("my_role") == "host"]
 
     async def _own_button(self, visitor: Visitor, account: Account, text: str) -> Reply | None:
-        """🎉 New event, 🔗 Invite and 💰, and the answers to an open 🎉 draft - or None (the
-        message is for Claude). Any other button or a command ends an open draft."""
+        """💰, and the answers to an open 🎉 draft - or None (the message is for Claude). A
+        menu button or a command ends an open draft."""
         label = text.strip()
-        if label in NEW_EVENT_LABELS and self._drafts is not None:
-            draft = new_event.start(visitor.chat_id, visitor.user_id, visitor.lang)
-            await self._drafts.save(draft)
-            return self._ask(draft)
-        if label in INVITE_LABELS:
-            return await self._invite(visitor, account, None)
         if label in MONEY_LABELS:
+            await self._drop_draft(visitor)
             return await self._money(visitor, account)
         if self._drafts is None:
             return None
@@ -402,7 +413,35 @@ class Front:
         if label.startswith("/") or label in MENU_LABELS:
             await self._drafts.drop(visitor.chat_id)
             return None
-        return await self._step(visitor, account, draft, label, tapped=False)
+        return await self._step(visitor, account, draft, label)
+
+    async def _command(self, visitor: Visitor, run: Callable[[Account], Awaitable[Reply]]) -> Reply:
+        """/newevent and /invite: someone with an account; never "something went wrong"
+        without a reason."""
+        try:
+            with anyio.fail_after(self._timeout):
+                account = await self._accounts.account_for(visitor.user_id)
+                if account is None:
+                    return self._not_open(visitor)
+                return await run(account)
+        except Exception as error:
+            return self._failed("command", visitor, error)
+
+    async def _new_event(self, visitor: Visitor) -> Reply:
+        if self._drafts is None:  # pragma: no cover - wired in cli.build_front
+            return Reply(TEXTS[visitor.lang].our_bug)
+        draft = new_event.start(visitor.chat_id, visitor.user_id, visitor.lang)
+        await self._drafts.save(draft)
+        return self._ask(draft)
+
+    async def _drop_draft(self, visitor: Visitor) -> None:
+        if self._drafts is None:
+            return
+        try:
+            with anyio.fail_after(BOOKKEEPING_SECONDS):
+                await self._drafts.drop(visitor.chat_id)
+        except Exception as error:  # an old draft only expires later
+            log.warning("draft not dropped: error=%s at %s", type(error).__name__, where(error))
 
     async def _on_choice(self, visitor: Visitor, data: str) -> Reply:
         try:
@@ -410,37 +449,32 @@ class Front:
                 account = await self._accounts.account_for(visitor.user_id)
                 if account is None:
                     return self._not_open(visitor)
-                if data.startswith(f"{INVITE_TAP}:"):
-                    return await self._invite(visitor, account, data.split(":", 1)[1])
-                draft = await self._drafts.get(visitor.chat_id) if self._drafts else None
-                _, step, value = (data.split(":", 2) + ["", ""])[:3]
-                if draft is None or step != draft.step:
-                    return self._text(visitor, "ev_old_question")
-                return await self._step(visitor, account, draft, value, tapped=True)
+                return await self._invite(visitor, account, data.split(":", 1)[1])
         except Exception as error:
             return self._failed("choice", visitor, error)
 
     def _ask(self, draft: Draft, problem: str | None = None) -> Reply:
-        """The draft's current question; after a bad answer, what was wrong first."""
-        asked = new_event.question(draft, self._today())
-        if problem is None:
-            return Reply(asked.text, choices=asked.choices)
-        longest = new_event.MAX_PLACE if draft.step == "place" else new_event.MAX_TITLE
-        wrong = getattr(TEXTS[draft.lang], problem).format(max=longest)
-        return Reply(f"{wrong}\n\n{asked.text}", choices=asked.choices)
+        """The draft's current question with its keyboard and grey example; after a bad
+        answer, what was wrong first."""
+        asked = new_event.question(draft)
+        text = asked.text
+        if problem is not None:
+            longest = new_event.MAX_PLACE if draft.step == "place" else new_event.MAX_TITLE
+            wrong = getattr(TEXTS[draft.lang], problem).format(max=longest)
+            text = f"{wrong}\n\n{asked.text}"
+        return Reply(text, keyboard=asked.keyboard, hint=asked.hint)
 
-    async def _step(
-        self, visitor: Visitor, account: Account, draft: Draft, value: str, *, tapped: bool
-    ) -> Reply:
+    async def _step(self, visitor: Visitor, account: Account, draft: Draft, value: str) -> Reply:
         """One answer to the open draft: the next question, the problem and the same one
-        again, or (at the end) the event made with the person's own token."""
+        again, or (at the end) the event made with the person's own token. ✖️ Cancel works
+        at every step and brings the menu back."""
         assert self._drafts is not None  # pragma: no cover - only called with drafts
-        if tapped and value == new_event.CANCEL:
+        if value in new_event.CANCEL_LABELS:
             await self._drafts.drop(visitor.chat_id)
-            return Reply(TEXTS[draft.lang].ev_cancelled)
-        if tapped and value == new_event.CREATE and draft.step == "confirm":
+            return Reply(TEXTS[draft.lang].ev_cancelled, menu=True, music=self._music)
+        if value in new_event.CREATE_LABELS and draft.step == "confirm":
             return await self._create_event(visitor, account, draft)
-        answered = new_event.answer(draft, value, self._today(), tapped=tapped)
+        answered = new_event.answer(draft, value, self._today())
         if isinstance(answered, str):
             return self._ask(draft, answered)
         await self._drafts.save(answered)
@@ -457,7 +491,7 @@ class Front:
         title = json.loads(outcome.text)["event"]["title"]
         text = texts.ev_created.format(title=title)
         summary = new_event.summary(draft).replace("\n", "; ")
-        note = f"(made an event with the 🎉 New event buttons: {summary})"
+        note = f"(made an event with /newevent: {summary})"
         await self._note(visitor, account.display_name, note, text)
         return Reply(text, menu=True, music=self._music, host=True)
 
@@ -484,7 +518,7 @@ class Front:
         code = json.loads(outcome.text)["code"]
         link = f"https://t.me/{self._bot_username}?start={code}" if self._bot_username else code
         text = texts.inv_ready.format(title=event["title"], link=link)
-        await self._note(visitor, account.display_name, "(tapped 🔗 Invite)", text)
+        await self._note(visitor, account.display_name, "(/invite)", text)
         share = self._share_button(link, [code], visitor.lang)
         return Reply(text, link_button=share)
 

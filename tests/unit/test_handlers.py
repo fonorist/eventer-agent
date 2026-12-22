@@ -78,6 +78,16 @@ class FakeFront:
         self.calls.append(("choice", (visitor, data)))
         return self.reply
 
+    async def on_new_event(self, visitor: Visitor) -> Reply:
+        self.calls.append(("new_event", visitor))
+        return self.reply
+
+    async def on_invite(self, visitor: Visitor) -> Reply:
+        self.calls.append(("invite", visitor))
+        return self.reply
+
+    owner_id: int | None = 1
+
 
 def _message(text: str | None = "hi") -> Any:
     # spec=Message: isinstance() checks pass, like a real Telegram message
@@ -337,9 +347,7 @@ def test_the_menu_labels_are_short_and_the_hint_fits(texts: Any) -> None:
     # are a rough proxy for width (wide letters, or an emoji of several code points like
     # 👨‍👩‍👧, count differently): check a new label on a phone.
     with check:
-        assert all(len(label) <= 10 for label in menu_labels(texts, host=False))
-    with check:  # the host's row has two buttons: room for longer labels (B4g)
-        assert all(len(label) <= 16 for label in (texts.menu_new_event, texts.menu_invite))
+        assert all(len(label) <= 10 for label in menu_labels(texts))
     with check:  # Telegram's limit for the input field's placeholder
         assert 1 <= len(texts.menu_placeholder) <= 64
 
@@ -356,10 +364,10 @@ async def test_the_empty_input_field_shows_how_to_add_things() -> None:
     assert markup.input_field_placeholder == EN.menu_placeholder
 
 
-def test_every_language_has_eight_different_menu_buttons() -> None:
+def test_every_language_has_six_different_menu_buttons() -> None:
     labels = [label for texts in (EN, HE, RU) for label in menu_labels(texts)]
-    # Different everywhere, so a tap is never read as another button (6 + the host's 2)
-    assert len(labels) == 24 and len(set(labels)) == len(labels)
+    # Different everywhere, so a tap is never read as another button
+    assert len(labels) == 18 and len(set(labels)) == len(labels)
 
 
 async def test_a_voice_message_gets_the_text_only_reply_without_the_front_desk() -> None:
@@ -741,24 +749,27 @@ async def test_an_empty_reply_sends_nothing() -> None:
     message.reply_text.assert_not_awaited()
 
 
-def test_the_hosts_menu_has_a_third_row() -> None:
+async def test_a_steps_keyboard_shows_its_answers_and_the_example_to_type() -> None:
+    # Arrange - 🎉 New event's date step
+    update, message = _update()
+    reply = Reply(EN.ev_ask_date, keyboard=((EN.ev_cancel,),), hint=EN.ev_hint_date)
+
     # Act
-    guest = handlers.menu_keyboard(EN, music=True)
-    host = handlers.menu_keyboard(EN, music=True, host=True)
+    await handlers.chat(update, _context(FakeFront(reply))[0])
 
-    # Assert
-    with check:
-        assert len(guest.keyboard) == 2
-    with check:
-        assert [b.text for b in host.keyboard[2]] == [EN.menu_new_event, EN.menu_invite]
-
-
-@pytest.mark.parametrize("data", ["ev:date:2026-12-31", "ev:title:0", "inv:evt_ab12cd34"])
-def test_the_new_taps_match_the_handlers_pattern(data: str) -> None:
-    assert re.match(handlers.TAPS, data)
+    # Assert - under the input field, not inline; the grey example in the field
+    markup = message.reply_text.await_args.kwargs["reply_markup"]
+    assert (
+        [[b.text for b in row] for row in markup.keyboard],
+        markup.input_field_placeholder,
+    ) == ([[EN.ev_cancel]], EN.ev_hint_date)
 
 
-@pytest.mark.parametrize("data", ["ev:time:20:00", "inv:evt_ab12cd34"])
+def test_the_invite_tap_matches_the_handlers_pattern() -> None:
+    assert re.match(handlers.TAPS, "inv:evt_ab12cd34")
+
+
+@pytest.mark.parametrize("data", ["inv:evt_ab12cd34"])
 async def test_a_quick_answer_tap_goes_to_the_front_desk(data: str) -> None:
     # Arrange
     front = FakeFront()
@@ -772,3 +783,58 @@ async def test_a_quick_answer_tap_goes_to_the_front_desk(data: str) -> None:
         assert front.calls == [("choice", (DANA, data))]
     with check:
         query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+
+@pytest.mark.parametrize(("command", "call"), [("new_event", "new_event"), ("invite", "invite")])
+async def test_newevent_and_invite_go_to_the_front_desk(command: str, call: str) -> None:
+    # Arrange
+    front = FakeFront()
+    update, message = _update("/x")
+
+    # Act
+    await getattr(handlers, command)(update, _context(front)[0])
+
+    # Assert
+    with check:
+        assert [name for name, _ in front.calls] == [call]
+    with check:
+        message.reply_text.assert_awaited_once()
+
+
+async def test_a_host_gets_newevent_and_invite_in_their_menu_once() -> None:
+    # Arrange - Dana (7) isn't the owner; the reply says she hosts an event
+    front = FakeFront(Reply("Created!", menu=True, host=True))
+    context = _context(front)[0]
+    update, message = _update()
+    bot = SimpleNamespace(set_my_commands=AsyncMock(), send_message=AsyncMock())
+    message.get_bot.return_value = bot
+
+    # Act - twice
+    await handlers.chat(update, context)
+    await handlers.chat(update, context)
+
+    # Assert - her own chat's menu, set once in this process
+    bot.set_my_commands.assert_awaited_once()
+    commands, scope = (
+        bot.set_my_commands.await_args.args[0],
+        bot.set_my_commands.await_args.kwargs["scope"],
+    )
+    assert ([c.command for c in commands], scope.chat_id) == (
+        ["start", "help", "newevent", "invite", "forget"],
+        10,
+    )
+
+
+async def test_the_owners_menu_is_left_to_startup() -> None:
+    # Arrange - the owner's menu (with /reset and /spotify) is set at startup
+    front = FakeFront(Reply("Created!", menu=True, host=True))
+    front.owner_id = 7
+    update, message = _update()
+    bot = SimpleNamespace(set_my_commands=AsyncMock())
+    message.get_bot.return_value = bot
+
+    # Act
+    await handlers.chat(update, _context(front)[0])
+
+    # Assert
+    bot.set_my_commands.assert_not_awaited()

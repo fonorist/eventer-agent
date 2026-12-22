@@ -58,21 +58,24 @@ async def test_new_event_step_by_step_makes_the_event(
     desk = _desk(agent_db, admin, gateway)
     await _sign_up(desk, OWNER, "George")
 
-    # Act - buttons and typing mixed, as a person would
-    asked = await desk.front.on_text(_george(), EN.menu_new_event)
-    await desk.front.on_choice(_george(), "ev:title:0")
-    await desk.front.on_choice(_george(), "ev:date:2026-12-31")
+    # Act - /newevent, then taps (a tap sends the button's text) and typing mixed
+    asked = await desk.front.on_new_event(_george())
+    when = await desk.front.on_text(_george(), "🎄 New Year party")
+    await desk.front.on_text(_george(), "31.12")
     await desk.front.on_text(_george(), "20:30")
-    await desk.front.on_choice(_george(), "ev:place:home")
+    await desk.front.on_text(_george(), EN.ev_at_home)
     summary = await desk.front.on_text(_george(), "1,500")
-    created = await desk.front.on_choice(_george(), "ev:confirm:ok")
+    created = await desk.front.on_text(_george(), EN.ev_create)
 
-    # Assert - the event as answered; the host's menu; no Claude at all
+    # Assert - typed with an example; the event as answered; the menu back; no Claude
     with check:
-        assert (asked.text, asked.choices[0][0]) == (
+        assert (asked.text, asked.keyboard, asked.hint) == (
             EN.ev_ask_title,
-            ("🎄 New Year party", "ev:title:0"),
+            (EN.ev_presets, (EN.ev_skip, EN.ev_cancel)),
+            EN.ev_hint_title,
         )
+    with check:
+        assert (when.keyboard, when.hint) == (((EN.ev_cancel,),), EN.ev_hint_date)
     with check:
         assert summary.text == EN.ev_confirm.format(
             summary="🎉 New Year party\n📅 Thu 31.12.2026\n🕗 20:30\n📍 At my place\n💵 ₪1,500"
@@ -94,7 +97,7 @@ async def test_a_bad_answer_asks_the_same_step_again(
     # Arrange
     desk = _desk(agent_db, admin, gateway)
     await _sign_up(desk, OWNER, "George")
-    await desk.front.on_text(_george(), EN.menu_new_event)
+    await desk.front.on_new_event(_george())
     await desk.front.on_text(_george(), "Birthday")
 
     # Act
@@ -103,61 +106,63 @@ async def test_a_bad_answer_asks_the_same_step_again(
 
     # Assert - what was wrong, then the date question again; then the next step
     with check:
-        assert wrong.text == f"{EN.ev_bad_date}\n\n{EN.ev_ask_date}"
+        assert (wrong.text, wrong.hint) == (
+            f"{EN.ev_bad_date}\n\n{EN.ev_ask_date}",
+            EN.ev_hint_date,
+        )
     with check:
         assert right.text == EN.ev_ask_time
 
 
-async def test_cancel_drops_the_draft_and_the_next_message_goes_to_claude(
+async def test_cancel_brings_the_menu_back_and_the_next_message_goes_to_claude(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway
 ) -> None:
     # Arrange
     desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("Hi!")]))
     await _sign_up(desk, OWNER, "George")
-    await desk.front.on_text(_george(), EN.menu_new_event)
+    await desk.front.on_new_event(_george())
 
     # Act
-    cancelled = await desk.front.on_choice(_george(), "ev:title:x")
+    cancelled = await desk.front.on_text(_george(), EN.ev_cancel)
     later = await desk.front.on_text(_george(), "hello")
 
     # Assert
-    assert (cancelled.text, later.text, len(desk.claude.requests)) == (
-        EN.ev_cancelled,
+    assert (cancelled, later.text, len(desk.claude.requests)) == (
+        Reply(EN.ev_cancelled, menu=True, host=True),
         "Hi!",
         1,
     )
 
 
-async def test_another_button_ends_the_draft(
+async def test_a_menu_button_or_start_ends_the_draft(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway
 ) -> None:
     # Arrange
-    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("The list is empty.")]))
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("The list is empty."), says("ok")]))
     await _sign_up(desk, OWNER, "George")
-    await desk.front.on_text(_george(), EN.menu_new_event)
+    await desk.front.on_new_event(_george())
 
     # Act - 🛒 mid-way: the list (Claude), not a title called "🛒 List"
-    reply = await desk.front.on_text(_george(), EN.menu_list)
-    old = await desk.front.on_choice(_george(), "ev:title:0")
+    listed = await desk.front.on_text(_george(), EN.menu_list)
+    await desk.front.on_new_event(_george())
+    await desk.front.on_start(_george(), None)
+    after_start = await desk.front.on_text(_george(), EN.ev_skip)
 
-    # Assert
-    assert (reply.text, old.text) == ("The list is empty.", EN.ev_old_question)
+    # Assert - after /start, "⏭ Skip" is no step's answer any more: it goes to Claude
+    with check:
+        assert listed.text == "The list is empty."
+    with check:
+        assert len(desk.claude.requests) == 2 and after_start.keyboard == ()
 
 
-async def test_an_old_steps_button_is_refused(
+async def test_newevent_without_an_account_is_not_open(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway
 ) -> None:
-    # Arrange - the title is answered; its buttons are still on screen
     desk = _desk(agent_db, admin, gateway)
-    await _sign_up(desk, OWNER, "George")
-    await desk.front.on_text(_george(), EN.menu_new_event)
-    await desk.front.on_choice(_george(), "ev:title:1")
 
-    # Act
-    again = await desk.front.on_choice(_george(), "ev:title:2")
+    reply = await desk.front.on_new_event(_visitor(DANA))
 
-    # Assert - the title stays "Birthday"
-    assert again.text == EN.ev_old_question
+    assert reply == Reply(EN.not_open.format(user_id=DANA))
 
 
 # --- 🔗 Invite -------------------------------------------------------------------------
@@ -171,7 +176,7 @@ async def test_invite_makes_a_link_with_the_share_button(
     await _owner_with_event(desk, gateway)
 
     # Act
-    reply = await desk.front.on_text(_george(), EN.menu_invite)
+    reply = await desk.front.on_invite(_george())
 
     # Assert - a real code (it joins), a 📤 button for exactly that link
     link = reply.text.split("\n")[1]
@@ -199,7 +204,7 @@ async def test_invite_asks_which_event_when_there_are_two(
         )["event"]["id"]
 
     # Act
-    asked = await desk.front.on_text(_george(), EN.menu_invite)
+    asked = await desk.front.on_invite(_george())
     tapped = await desk.front.on_choice(_george(), f"inv:{second}")
 
     # Assert
@@ -220,7 +225,7 @@ async def test_a_guest_who_hosts_nothing_gets_no_invite_and_no_host_buttons(
     await _owner_and_dana(desk, gateway)
 
     # Act
-    invite = await desk.front.on_text(_visitor(DANA), EN.menu_invite)
+    invite = await desk.front.on_invite(_visitor(DANA))
     hello = await desk.front.on_start(_visitor(DANA), None)
     tapped = await desk.front.on_choice(_visitor(DANA), "inv:evt_notmine")
 

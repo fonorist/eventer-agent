@@ -1,10 +1,12 @@
 """🎉 New event, step by step (B4g, George 2026-12-22): what -> when -> what time -> where
 -> budget -> Create. Every step but the date can be skipped (eventer-mcp needs a date).
 
-Quick answers are inline buttons whose data is "ev:<step>:<value>"; anything typed while a
-draft is open is the answer to its current step. The draft lives in the database (a restart
-mid-way keeps it) and is dropped when the event is made, cancelled, or left for
-DRAFT_MINUTES. Pure steps here; front.py runs them and calls eventer-mcp."""
+Started with /newevent (☰ Menu). Each step is typed into the normal input field, which shows
+a grey example; the keyboard under it holds only that step's quick answers (🎄 / 🏠), ⏭ Skip
+and ✖️ Cancel - George: no ready-made dates, times or budgets ("weird"), an input instead.
+Taps are plain messages, so every answer stays visible in the chat. The draft lives in the
+database (a restart mid-way keeps it) and is dropped when the event is made, cancelled, or
+left for DRAFT_MINUTES. Pure steps here; front.py runs them and calls eventer-mcp."""
 
 import re
 from dataclasses import dataclass, replace
@@ -16,16 +18,18 @@ from sqlmodel import Session, col
 from eventer_agent.agent.texts import TEXTS, Lang, known_lang
 from eventer_agent.db import EventDraft, run_in_session, utcnow
 
-TAP = "ev"  # inline button data: ev:<step>:<value>
 STEPS = ("title", "date", "time", "place", "budget", "confirm")
-SKIP, CANCEL, CREATE, HOME = "-", "x", "ok", "home"
 DRAFT_MINUTES = 30
 MAX_TITLE, MAX_PLACE = 80, 120
-TIMES = ("18:00", "19:00", "20:00", "21:00")
-BUDGETS = ("500", "1000", "2000")
 MAX_BUDGET = 1_000_000
+# The steps' own buttons, in every language (a tap is the button's text as a message)
+SKIP_LABELS = frozenset(texts.ev_skip for texts in TEXTS.values())
+CANCEL_LABELS = frozenset(texts.ev_cancel for texts in TEXTS.values())
+CREATE_LABELS = frozenset(texts.ev_create for texts in TEXTS.values())
+HOME_LABELS = frozenset(texts.ev_at_home for texts in TEXTS.values())
+PRESET_LABELS = frozenset(label for texts in TEXTS.values() for label in texts.ev_presets)
 
-Choices = tuple[tuple[tuple[str, str], ...], ...]  # rows of (label, callback data)
+Keyboard = tuple[tuple[str, ...], ...]  # rows of button texts under the input field
 
 
 @dataclass(frozen=True)
@@ -44,7 +48,8 @@ class Draft:
 @dataclass(frozen=True)
 class Question:
     text: str
-    choices: Choices
+    keyboard: Keyboard
+    hint: str | None  # the grey example in the empty input field
 
 
 class DbDrafts:
@@ -110,74 +115,47 @@ def start(chat_id: int, user_id: int, lang: Lang) -> Draft:
     return Draft(chat_id=chat_id, user_id=user_id, step="title", lang=lang)
 
 
-def question(draft: Draft, today: date) -> Question:
-    """The current step's question and its quick buttons (+ Skip where allowed, + Cancel)."""
+def question(draft: Draft) -> Question:
+    """The current step's question, its keyboard (quick answers, Skip where allowed,
+    Cancel) and the grey example for typing."""
     texts = TEXTS[draft.lang]
-
-    def tap(value: str) -> str:
-        return f"{TAP}:{draft.step}:{value}"
-
-    skip = ((texts.ev_skip, tap(SKIP)),)
-    cancel = ((texts.ev_cancel, tap(CANCEL)),)
+    skip_cancel = (texts.ev_skip, texts.ev_cancel)
     match draft.step:
         case "title":
-            presets = tuple((label, tap(str(n))) for n, label in enumerate(texts.ev_presets))
-            return Question(texts.ev_ask_title, (presets, skip + cancel))
-        case "date":
-            days = tuple(
-                (label, tap(day.isoformat())) for label, day in date_choices(today, draft.lang)
+            return Question(
+                texts.ev_ask_title, (texts.ev_presets, skip_cancel), texts.ev_hint_title
             )
-            return Question(texts.ev_ask_date, (days[:3], days[3:], cancel))
+        case "date":
+            return Question(texts.ev_ask_date, ((texts.ev_cancel,),), texts.ev_hint_date)
         case "time":
-            hours = tuple((hour, tap(hour)) for hour in TIMES)
-            return Question(texts.ev_ask_time, (hours, skip + cancel))
+            return Question(texts.ev_ask_time, (skip_cancel,), texts.ev_hint_time)
         case "place":
-            return Question(texts.ev_ask_place, (((texts.ev_at_home, tap(HOME)),), skip + cancel))
+            return Question(
+                texts.ev_ask_place, ((texts.ev_at_home,), skip_cancel), texts.ev_hint_place
+            )
         case "budget":
-            amounts = tuple((f"₪{int(a):,}", tap(a)) for a in BUDGETS)
-            return Question(texts.ev_ask_budget, (amounts, skip + cancel))
+            return Question(texts.ev_ask_budget, (skip_cancel,), texts.ev_hint_budget)
         case _:  # confirm
-            create = ((texts.ev_create, tap(CREATE)),)
-            return Question(texts.ev_confirm.format(summary=summary(draft)), (create + cancel,))
+            return Question(
+                texts.ev_confirm.format(summary=summary(draft)),
+                ((texts.ev_create, texts.ev_cancel),),
+                None,
+            )
 
 
-def date_choices(today: date, lang: Lang) -> list[tuple[str, date]]:
-    """Today, tomorrow, the coming Friday and Saturday, and Dec 31 - each date once."""
-    texts = TEXTS[lang]
-
-    def coming(weekday: int) -> date:
-        return today + timedelta(days=(weekday - today.weekday()) % 7)
-
-    named = [
-        (texts.ev_today, today),
-        (texts.ev_tomorrow, today + timedelta(days=1)),
-        (texts.ev_weekdays[4], coming(4)),
-        (texts.ev_weekdays[5], coming(5)),
-        ("", date(today.year, 12, 31)),
-    ]
-    seen: set[date] = set()
-    choices = []
-    for name, day in named:
-        if day in seen or day < today:
-            continue
-        seen.add(day)
-        short = f"{day.day:02}.{day.month:02}"
-        choices.append((f"{name} · {short}" if name else short, day))
-    return choices
-
-
-def answer(draft: Draft, value: str, today: date, *, tapped: bool) -> Draft | str:
+def answer(draft: Draft, value: str, today: date) -> Draft | str:
     """The draft with this step answered and the next step set, or the TEXTS key of the
-    problem (asked again). `value`: a button's value (`tapped`) or what was typed."""
+    problem (asked again). `value`: what was typed or tapped (a button sends its text).
+    ✖️ Cancel and ✅ Create are the caller's (front.py)."""
     texts = TEXTS[draft.lang]
     value = " ".join(value.split())
-    skipped = tapped and value == SKIP
+    skipped = value in SKIP_LABELS
     match draft.step:
         case "title":
             if skipped:
                 return _next(draft, title=texts.ev_default_title)
-            if tapped and value.isdecimal() and int(value) < len(texts.ev_presets):
-                return _next(draft, title=_without_emoji(texts.ev_presets[int(value)]))
+            if value in PRESET_LABELS:
+                return _next(draft, title=_without_emoji(value))
             if not value or len(value) > MAX_TITLE:
                 return "ev_too_long"
             return _next(draft, title=value)
@@ -196,7 +174,7 @@ def answer(draft: Draft, value: str, today: date, *, tapped: bool) -> Draft | st
         case "place":
             if skipped:
                 return _next(draft)
-            if tapped and value == HOME:
+            if value in HOME_LABELS:
                 return _next(draft, place=_without_emoji(texts.ev_at_home))
             if not value or len(value) > MAX_PLACE:
                 return "ev_too_long"
@@ -206,7 +184,7 @@ def answer(draft: Draft, value: str, today: date, *, tapped: bool) -> Draft | st
                 return _next(draft)
             amount = _budget_of(value)
             return _next(draft, budget=amount) if amount else "ev_bad_budget"
-        case _:  # confirm: only the buttons answer it
+        case _:  # confirm: only ✅ Create / ✖️ Cancel answer it
             return "ev_use_buttons"
 
 

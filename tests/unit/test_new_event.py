@@ -17,19 +17,6 @@ def _draft(step: str, **answered: str) -> Draft:
     return Draft(chat_id=1, user_id=1, step=step, lang="en", **answered)
 
 
-def test_the_date_buttons_are_the_useful_days_each_once() -> None:
-    # Act - a Saturday: "Sat" would be today again
-    choices = new_event.date_choices(SATURDAY, "en")
-
-    # Assert
-    assert [label for label, _ in choices] == [
-        "Today · 12.12",
-        "Tomorrow · 13.12",
-        "Fri · 18.12",
-        "31.12",
-    ]
-
-
 @pytest.mark.parametrize(
     ("typed", "expected"),
     [
@@ -45,7 +32,7 @@ def test_the_date_buttons_are_the_useful_days_each_once() -> None:
 )
 def test_a_typed_date_is_day_first(typed: str, expected: date | None) -> None:
     # Act
-    answered = new_event.answer(_draft("date"), typed, SATURDAY, tapped=False)
+    answered = new_event.answer(_draft("date"), typed, SATURDAY)
 
     # Assert
     if expected is None:
@@ -55,7 +42,7 @@ def test_a_typed_date_is_day_first(typed: str, expected: date | None) -> None:
 
 
 def test_a_past_date_is_asked_again() -> None:
-    assert new_event.answer(_draft("date"), "1.12.2026", SATURDAY, tapped=False) == "ev_past_date"
+    assert new_event.answer(_draft("date"), "1.12.2026", SATURDAY) == "ev_past_date"
 
 
 @pytest.mark.parametrize(
@@ -63,7 +50,7 @@ def test_a_past_date_is_asked_again() -> None:
     [("20", "20:00"), ("8:30", "08:30"), ("20.15", "20:15"), ("24:00", None), ("soon", None)],
 )
 def test_a_typed_time(typed: str, expected: str | None) -> None:
-    answered = new_event.answer(_draft("time"), typed, SATURDAY, tapped=False)
+    answered = new_event.answer(_draft("time"), typed, SATURDAY)
 
     assert (answered.time if isinstance(answered, Draft) else answered) == (
         expected or "ev_bad_time"
@@ -75,7 +62,7 @@ def test_a_typed_time(typed: str, expected: str | None) -> None:
     [("1,500", "1500"), ("₪ 2000", "2000"), ("0", None), ("lots", None)],
 )
 def test_a_typed_budget(typed: str, expected: str | None) -> None:
-    answered = new_event.answer(_draft("budget"), typed, SATURDAY, tapped=False)
+    answered = new_event.answer(_draft("budget"), typed, SATURDAY)
 
     assert (answered.budget if isinstance(answered, Draft) else answered) == (
         expected or "ev_bad_budget"
@@ -83,19 +70,13 @@ def test_a_typed_budget(typed: str, expected: str | None) -> None:
 
 
 def test_buttons_and_skips_fill_the_steps_in_order() -> None:
-    # Arrange
+    # Arrange - a tap sends the button's text, like typing it
     draft = new_event.start(1, 1, "en")
-    steps: list[tuple[str, bool]] = [
-        ("0", True),  # 🎄 New Year party
-        ("2026-12-31", True),
-        (new_event.SKIP, True),  # no time
-        (new_event.HOME, True),
-        (new_event.SKIP, True),  # no budget
-    ]
+    answers = ["🎄 New Year party", "31.12", EN.ev_skip, EN.ev_at_home, EN.ev_skip]
 
     # Act
-    for value, tapped in steps:
-        answered = new_event.answer(draft, value, SATURDAY, tapped=tapped)
+    for value in answers:
+        answered = new_event.answer(draft, value, SATURDAY)
         assert isinstance(answered, Draft)
         draft = answered
 
@@ -110,29 +91,41 @@ def test_buttons_and_skips_fill_the_steps_in_order() -> None:
     )
 
 
-def test_a_skipped_title_is_the_default_and_a_typed_skip_word_is_a_title() -> None:
-    skipped = new_event.answer(_draft("title"), new_event.SKIP, SATURDAY, tapped=True)
-    typed = new_event.answer(_draft("title"), "-", SATURDAY, tapped=False)
+def test_a_button_of_another_language_still_counts() -> None:
+    answered = new_event.answer(_draft("time"), RU.ev_skip, SATURDAY)
 
-    with check:
-        assert isinstance(skipped, Draft) and skipped.title == EN.ev_default_title
-    with check:
-        assert isinstance(typed, Draft) and typed.title == "-"
+    assert isinstance(answered, Draft) and (answered.step, answered.time) == ("place", None)
 
 
-def test_the_date_has_no_skip_button() -> None:
-    asked = new_event.question(_draft("date"), SATURDAY)
+def test_a_skipped_title_is_the_default() -> None:
+    skipped = new_event.answer(_draft("title"), EN.ev_skip, SATURDAY)
 
-    labels = [label for row in asked.choices for label, _ in row]
-    assert EN.ev_skip not in labels and EN.ev_cancel in labels
+    assert isinstance(skipped, Draft) and skipped.title == EN.ev_default_title
 
 
-def test_every_button_says_its_step() -> None:
+def test_the_date_has_no_skip_and_every_step_has_cancel() -> None:
     for step in new_event.STEPS:
-        asked = new_event.question(_draft(step, title="X", date="2026-12-31"), SATURDAY)
-        datas = [data for row in asked.choices for _, data in row]
+        asked = new_event.question(_draft(step, title="X", date="2026-12-31"))
+        labels = [label for row in asked.keyboard for label in row]
         with check:
-            assert datas and all(data.startswith(f"ev:{step}:") for data in datas), step
+            assert EN.ev_cancel in labels, step
+        with check:
+            assert (EN.ev_skip in labels) == (step in ("title", "time", "place", "budget")), step
+
+
+def test_every_typed_step_shows_an_example_in_the_input_field() -> None:
+    hints = [new_event.question(_draft(step)).hint for step in new_event.STEPS[:-1]]
+
+    assert all(hint and len(hint) <= 64 for hint in hints)
+
+
+def test_no_ready_made_dates_times_or_budgets() -> None:
+    """George, 2026-12-22: those options were "weird" - typed, with an example."""
+    for step in ("date", "time", "budget"):
+        asked = new_event.question(_draft(step))
+        labels = {label for row in asked.keyboard for label in row}
+        with check:
+            assert labels <= {EN.ev_skip, EN.ev_cancel}, step
 
 
 def test_the_time_goes_into_the_notes_in_the_persons_language() -> None:

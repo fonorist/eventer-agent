@@ -84,6 +84,8 @@ def test_handlers_and_the_front_desk_are_registered() -> None:
         "help": handlers.help_command,
         "reset": handlers.reset,
         "forget": handlers.forget,
+        "newevent": handlers.new_event,
+        "invite": handlers.invite,
         "spotify": handlers.spotify,
     }, "commands"
     assert (texts, taps, app.bot_data[handlers.FRONT], list(app.error_handlers)) == (
@@ -206,7 +208,7 @@ async def test_only_the_hosts_chat_lists_spotify() -> None:
     await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={handlers.FRONT: front})))
 
     # Assert
-    host = ["start", "help", "reset", "forget", "spotify"]
+    host = ["start", "help", "newevent", "invite", "reset", "forget", "spotify"]
     with check:
         assert all("spotify" not in names for _, names in bot.menus)
     with check:
@@ -223,7 +225,7 @@ async def test_without_music_the_host_menu_has_no_spotify() -> None:
     await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={handlers.FRONT: front})))
 
     # Assert - set again in every language, with /reset, without /spotify
-    host = ["start", "help", "reset", "forget"]
+    host = ["start", "help", "newevent", "invite", "reset", "forget"]
     with check:
         assert bot.chat_menus == [(42, None, host), (42, "he", host), (42, "ru", host)]
     with check:
@@ -280,12 +282,20 @@ async def test_a_failed_menu_never_stops_the_bot(caplog: pytest.LogCaptureFixtur
 
 
 def test_the_menu_texts_are_in_the_persons_language() -> None:
-    assert [command.description for command in menu_commands("he", host=True)] == [
+    assert [command.description for command in menu_commands("he", owner=True)] == [
         HE.cmd_start,
         HE.cmd_help,
+        HE.cmd_new_event,
+        HE.cmd_invite,
         HE.cmd_reset,
         HE.cmd_forget,
     ]
+
+
+def test_a_hosts_menu_has_newevent_and_invite_but_no_reset() -> None:
+    names = [command.command for command in menu_commands("en", host=True)]
+
+    assert names == ["start", "help", "newevent", "invite", "forget"]
 
 
 @pytest.mark.parametrize("lang", ["en", "he", "ru"])
