@@ -185,6 +185,11 @@ class Front:
             return await self._on_start(visitor, payload)
 
     async def on_text(self, visitor: Visitor, text: str) -> Reply:
+        connect = self._spotify_connect
+        if connect is not None and connect.local and connect.redirect_uri in text:
+            # The dev bot's Spotify address pasted without /spotify (George, 2026-12-22):
+            # it holds a one-time login code - never to Claude or the history.
+            return await self.on_spotify(visitor, text)
         async with self._serial(visitor.chat_id):
             return await self._on_text(visitor, text)
 

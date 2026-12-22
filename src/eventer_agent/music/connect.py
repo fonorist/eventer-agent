@@ -15,6 +15,7 @@ Spotify as the party's.
 import hashlib
 import hmac
 import logging
+import re
 import time
 from collections.abc import Callable
 from urllib.parse import parse_qs, urlsplit
@@ -73,7 +74,8 @@ class SpotifyConnect:
 
     async def finish_pasted(self, address: str) -> bool:
         """The local bot: the address the browser showed after Spotify's login."""
-        parts = urlsplit(address.strip())
+        match = re.search(r"\S*" + re.escape(self.redirect_uri) + r"\S*", address)
+        parts = urlsplit(match.group(0) if match else address.strip())
         if f"{parts.scheme}://{parts.netloc}{parts.path}" != self.redirect_uri:
             return False
         query = parse_qs(parts.query)

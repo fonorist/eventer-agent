@@ -268,7 +268,7 @@ EN = Texts(
     spotify_connect_local=(
         "Open this link and log in (valid for 15 minutes):\n{url}\n\n"
         "The page after it won't load - that's expected. Copy its address from the browser "
-        "and send it to me like this: /spotify <the address>"
+        "and send it to me (just paste it here)."
     ),
     spotify_connected="Spotify is connected ✅ Guests can ask me for songs now.",
     spotify_not_connected="That didn't work (an old or wrong address?). Send /spotify again.",
@@ -402,8 +402,8 @@ HE = Texts(
     spotify_not_set_up="ספוטיפיי עוד לא מוגדר בבוט הזה (SPOTIFY_CLIENT_ID / SECRET).",
     spotify_connect_local=(
         "פתחו את הקישור והתחברו (תקף ל-15 דקות):\n{url}\n\n"
-        "הדף שאחריו לא ייפתח - זה בסדר. העתיקו את הכתובת שלו מהדפדפן ושלחו לי כך: "
-        "/spotify <הכתובת>"
+        "הדף שאחריו לא ייפתח - זה בסדר. העתיקו את הכתובת שלו מהדפדפן ושלחו לי אותה "
+        "(פשוט הדביקו כאן)."
     ),
     spotify_connected="ספוטיפיי מחובר ✅ האורחים יכולים לבקש ממני שירים עכשיו.",
     spotify_not_connected="זה לא עבד (כתובת ישנה או שגויה?). שלחו /spotify שוב.",
@@ -565,7 +565,7 @@ RU = Texts(
     spotify_connect_local=(
         "Открой ссылку и войди (действует 15 минут):\n{url}\n\n"
         "Следующая страница не откроется - так и должно быть. Скопируй её адрес из браузера "
-        "и пришли мне так: /spotify <адрес>"
+        "и пришли мне (просто вставь сюда)."
     ),
     spotify_connected="Spotify подключён ✅ Теперь гости могут просить у меня песни.",
     spotify_not_connected="Не получилось (старый или неверный адрес?). Пришли /spotify ещё раз.",

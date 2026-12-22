@@ -729,3 +729,39 @@ async def test_a_guest_cant_paste_an_address_either(
 
     with Session(agent_db) as session:
         assert (reply.text, session.get(SpotifyLink, 1)) == (EN.spotify_only_host, None)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "{address}",
+        "here it is: {address} ",
+    ],
+    ids=["just the address", "in a sentence"],
+)
+async def test_the_pasted_address_without_the_command_connects_and_never_reaches_claude(
+    agent_db: Engine, admin: Any, gateway: McpGateway, message: str
+) -> None:
+    """George pasted it without /spotify: it went to Claude (and the history)."""
+    from eventer_agent.agent.texts import EN
+    from tests.integration.test_join import OWNER, _visitor
+    from tests.integration.test_join import _desk as join_desk
+
+    # Arrange - the owner has an account; Claude would fail if asked (no script)
+    connect = _local_connect(agent_db, Clock())
+    desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
+    george = _visitor(OWNER, "George")
+    await desk.front.on_start(george, None)
+    await desk.front.on_text(george, "George")
+    address = f"http://127.0.0.1:8888/spotify/callback?code=good-code&state={_state(connect.url())}"
+
+    # Act
+    reply = await desk.front.on_text(george, message.format(address=address))
+
+    # Assert
+    with check:
+        assert reply.text == EN.spotify_connected
+    with check:
+        assert desk.claude.requests == []
+    with check:
+        assert "good-code" not in json.dumps(await desk.history.messages(OWNER))
