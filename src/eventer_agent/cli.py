@@ -155,6 +155,7 @@ def build_front(settings: Settings, *, bot_username: str | None = None) -> Front
         owner_id=settings.owner_telegram_id,
         spotify_connect=connect,
         music=music is not None,
+        bot_username=bot_username,
     )
 
 

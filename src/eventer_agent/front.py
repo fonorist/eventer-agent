@@ -32,6 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
 from typing import Literal
+from urllib.parse import quote, urlencode
 from weakref import WeakValueDictionary
 
 import anyio
@@ -144,6 +145,7 @@ class Front:
         now: Callable[[], float] = time.time,
         spotify_connect: SpotifyConnect | None = None,
         music: bool = False,
+        bot_username: str | None = None,
     ) -> None:
         self._accounts = accounts
         self._history = history
@@ -159,6 +161,12 @@ class Front:
         self._now = now
         self._spotify_connect = spotify_connect  # /spotify's login (S1)
         self._music = music  # the music tools are on: 🎵 in the menu
+        # Invite links t.me/<bot>?start=<code> in Claude's answers get a 📤 Share button
+        self._invite_link = (
+            re.compile(rf"https://t\.me/{re.escape(bot_username)}\?start=[A-Za-z0-9_-]+", re.I)
+            if bot_username
+            else None
+        )
         # A lock lives while someone holds or waits for it; idle chats cost nothing.
         self._chat_locks: WeakValueDictionary[int, anyio.Lock] = WeakValueDictionary()
         # The language last saved per person (in this process): saves a write per message.
@@ -312,8 +320,21 @@ class Front:
         finally:
             await self._record_cost(cost_row, progress)
         if progress.proposal is None:
-            return Reply(text)
+            return Reply(text, link_button=self._share_button(text, visitor.lang))
         return await self._offer(visitor, text, progress.proposal, account.display_name)
+
+    def _share_button(self, text: str, lang: Lang) -> tuple[str, str] | None:
+        """📤 Share under an answer with ONE invite link of this bot: Telegram's share page
+        (pick a chat, the link is sent with a short line). Several different links (two
+        events) - no button: which one would it share?"""
+        if self._invite_link is None:
+            return None
+        links = set(self._invite_link.findall(text))
+        if len(links) != 1:
+            return None
+        texts = TEXTS[lang]
+        query = urlencode({"url": links.pop(), "text": texts.share_invite_text}, quote_via=quote)
+        return texts.share_invite, f"https://t.me/share/url?{query}"
 
     async def _remember_lang(self, visitor: Visitor) -> None:
         """For the bot's own messages to this person later (notices). Best effort, and only

@@ -103,6 +103,9 @@ class Texts:
     cmd_reset: str
     cmd_forget: str
     cmd_spotify: str  # only in the host's menu (S1)
+    # Under a reply with an invite link: Telegram's share page (pick a chat, it's sent)
+    share_invite: str
+    share_invite_text: str  # sent along with the link
     # The menu buttons under the input field in a private chat (bot/handlers.py): only
     # buttons that are complete by themselves (a tap always SENDS its text - Telegram can't
     # put it into the input field). Short, so a label never wraps under its emoji. The
@@ -156,7 +159,7 @@ EN = Texts(
         "Please check before asking again."
     ),
     empty="Sorry, I have no answer for that. Could you say it differently?",
-    reset_done="Done - I've forgotten our recent conversation.",
+    reset_done="Done - starting our chat fresh. Your events, list and money stay as they were.",
     ask_name=(
         "Hi! I'm EventerBot, I help plan the party. First: what name should the others see? "
         "Just the name - tap the button to use your Telegram name, or type another one.\n\n"
@@ -199,17 +202,34 @@ EN = Texts(
     ),
     hello="Hi {name}! Just write to me in plain words. /help shows what I can do.",
     help=(
-        "I'm EventerBot, I help plan the party. Write to me in plain words (English, Hebrew "
-        "or Russian). For example:\n"
+        "I'm EventerBot - I help plan the party. Just write to me in plain words, in "
+        "English, Hebrew or Russian.\n\n"
+        "🛒 Shopping list\n"
         "• what should I bring?\n"
         "• I'll bring 2 bottles of wine\n"
         "• add chips and cola to the list\n"
+        "• I bought the cola\n\n"
+        "💰 Money\n"
         "• pizza 200, split with everyone\n"
-        "• who owes whom?\n"
-        "• who is my Santa target?\n\n"
-        "Money, Santa and deleting things wait for your tap on ✅ Confirm.\n\n"
-        "/reset - forget our recent conversation\n"
-        "/forget - delete your messages and your account here\n\n"
+        "• I paid Dana 50\n"
+        "• who owes whom?\n\n"
+        "🎅 Secret Santa\n"
+        "• who is my Santa target?\n"
+        "• my wishlist: books, socks\n"
+        "• I'm not taking part\n\n"
+        "🎵 Music (once the host has connected Spotify)\n"
+        "• add Despacito - or send a link to a song\n"
+        "• remove my last song\n\n"
+        "The buttons under the chat ask the same in one tap: 🛒 the list, 💰 who pays whom, "
+        "🎅 your Santa target, 👥 the guests, 🎵 the playlist.\n\n"
+        "Money, Santa changes and deleting things wait for your tap on ✅ Confirm.\n\n"
+        "Want a friend to join? Ask the host for an invite link - they can send it with the "
+        "📤 Share button.\n"
+        'Hosts: "create a party on Dec 31 at my place", "invite link", "start Secret '
+        'Santa".\n\n'
+        "/start - bring the buttons back\n"
+        "/reset - start our chat fresh if I get confused (your events, list and money stay)\n"
+        "/forget - delete your account and messages here\n\n"
         "I send your messages to Claude (Anthropic's AI) to answer them, and keep them until "
         "Jan 31."
     ),
@@ -256,9 +276,11 @@ EN = Texts(
     ),
     cmd_start="Show the buttons",
     cmd_help="What I can do",
-    cmd_reset="Forget our recent conversation",
+    cmd_reset="Start our chat fresh (if I get confused)",
     cmd_forget="Delete your messages and account here",
     cmd_spotify="Connect Spotify for the party playlists",
+    share_invite="📤 Share invite",
+    share_invite_text="Join the party! Tap the link to sign up in the bot 🎉",
     menu_list="🛒 List",
     menu_money="💰 Debts",
     menu_santa="🎅 Santa",
@@ -311,7 +333,7 @@ HE = Texts(
         "כדאי לבדוק לפני שמבקשים שוב."
     ),
     empty="סליחה, אין לי תשובה לזה. אפשר לנסח את זה אחרת?",
-    reset_done="בוצע - שכחתי את השיחה האחרונה שלנו.",
+    reset_done="בוצע - מתחילים את השיחה מחדש. האירועים, הרשימה והכסף נשארים כמו שהיו.",
     ask_name=(
         "היי! אני EventerBot, אני עוזר לתכנן את המסיבה. קודם כול: איזה שם האחרים יראו? "
         "רק השם - אפשר ללחוץ על הכפתור כדי להשתמש בשם שלך בטלגרם, או לכתוב שם אחר.\n\n"
@@ -349,17 +371,32 @@ HE = Texts(
     ),
     hello="היי {name}! פשוט כתבו לי במילים רגילות. ‎/help מראה מה אני יודע לעשות.",
     help=(
-        "אני EventerBot, אני עוזר לתכנן את המסיבה. כתבו לי במילים רגילות (עברית, רוסית או "
-        "אנגלית). למשל:\n"
+        "אני EventerBot, אני עוזר לתכנן את המסיבה. כתבו לי במילים רגילות - בעברית, ברוסית "
+        "או באנגלית.\n\n"
+        "🛒 רשימת קניות\n"
         "• מה כדאי לי להביא?\n"
         "• אביא 2 בקבוקי יין\n"
         "• תוסיף צ'יפס וקולה לרשימה\n"
+        "• קניתי את הקולה\n\n"
+        "💰 כסף\n"
         "• פיצה 200, לחלק בין כולם\n"
-        "• מי חייב למי?\n"
-        "• למי אני הסנטה הסודי?\n\n"
-        "כסף, סנטה ומחיקות מחכים ללחיצה שלכם על ✅ לאשר.\n\n"
-        "/reset - לשכוח את השיחה האחרונה שלנו\n"
-        "/forget - למחוק את ההודעות והחשבון שלך כאן\n\n"
+        "• שילמתי לדנה 50\n"
+        "• מי חייב למי?\n\n"
+        "🎅 סנטה סודי\n"
+        "• למי אני הסנטה הסודי?\n"
+        "• רשימת המשאלות שלי: ספרים, גרביים\n"
+        "• אני לא משתתף/ת\n\n"
+        "🎵 מוזיקה (אחרי שהמארח חיבר את ספוטיפיי)\n"
+        "• תוסיף את Despacito - או שלחו קישור לשיר\n"
+        "• תוריד את השיר האחרון שלי\n\n"
+        "הכפתורים מתחת לצ'אט שואלים את אותו הדבר בלחיצה אחת: 🛒 הרשימה, 💰 מי משלם למי, "
+        "🎅 למי אתם הסנטה, 👥 האורחים, 🎵 הפלייליסט.\n\n"
+        "כסף, שינויים בסנטה ומחיקות מחכים ללחיצה שלכם על ✅ לאשר.\n\n"
+        "רוצים להביא חבר? בקשו מהמארח קישור הזמנה - הוא יכול לשלוח אותו עם הכפתור 📤 שיתוף.\n"
+        'למארחים: "תיצור מסיבה ב-31.12 אצלי", "קישור הזמנה", "תפעיל סנטה סודי".\n\n'
+        "/start - להחזיר את הכפתורים\n"
+        "/reset - להתחיל את השיחה מחדש אם התבלבלתי (האירועים, הרשימה והכסף נשארים)\n"
+        "/forget - למחוק את החשבון וההודעות שלך כאן\n\n"
         "אני שולח את ההודעות שלך ל-Claude (הבינה המלאכותית של Anthropic) כדי לענות עליהן, "
         "ושומר אותן עד 31 בינואר."
     ),
@@ -399,9 +436,11 @@ HE = Texts(
     ),
     cmd_start="להציג את הכפתורים",
     cmd_help="מה אני יודע לעשות",
-    cmd_reset="לשכוח את השיחה האחרונה שלנו",
+    cmd_reset="להתחיל את השיחה מחדש (אם התבלבלתי)",
     cmd_forget="למחוק את ההודעות והחשבון שלך כאן",
     cmd_spotify="לחבר את ספוטיפיי לפלייליסטים של המסיבות",
+    share_invite="📤 לשתף הזמנה",
+    share_invite_text="בואו למסיבה! לחצו על הקישור כדי להצטרף בבוט 🎉",
     menu_list="🛒 רשימה",
     menu_money="💰 חובות",
     menu_santa="🎅 סנטה",
@@ -459,7 +498,7 @@ RU = Texts(
         "Проверь, прежде чем просить снова."
     ),
     empty="Извини, мне нечего на это ответить. Можешь сказать по-другому?",
-    reset_done="Готово - я забыл наш недавний разговор.",
+    reset_done="Готово - начинаем разговор заново. События, список и деньги остались как были.",
     ask_name=(
         "Привет! Я EventerBot, помогаю планировать вечеринку. Сначала: какое имя будут видеть "
         "остальные? Только имя - нажми на кнопку, чтобы взять имя из Telegram, или напиши "
@@ -505,17 +544,35 @@ RU = Texts(
     ),
     hello="Привет, {name}! Просто пиши мне обычными словами. /help покажет, что я умею.",
     help=(
-        "Я EventerBot, помогаю планировать вечеринку. Пиши мне обычными словами (по-русски, "
-        "на иврите или по-английски). Например:\n"
+        "Я EventerBot, помогаю планировать вечеринку. Пиши мне обычными словами - по-русски, "
+        "на иврите или по-английски.\n\n"
+        "🛒 Список покупок\n"
         "• что мне принести?\n"
         "• я принесу 2 бутылки вина\n"
         "• добавь чипсы и колу в список\n"
+        "• я купил колу\n\n"
+        "💰 Деньги\n"
         "• пицца 200, делим на всех\n"
-        "• кто кому должен?\n"
-        "• кому я Тайный Санта?\n\n"
-        "Деньги, Санта и удаление ждут, пока ты нажмёшь ✅ Подтвердить.\n\n"
-        "/reset - забыть наш недавний разговор\n"
-        "/forget - удалить твои сообщения и аккаунт здесь\n\n"
+        "• я отдал Дане 50\n"
+        "• кто кому должен?\n\n"
+        "🎅 Тайный Санта\n"
+        "• кто мой подопечный?\n"
+        "• мой список желаний: книги, носки\n"
+        "• я не участвую\n\n"
+        "🎵 Музыка (когда организатор подключит Spotify)\n"
+        "• добавь Despacito - или пришли ссылку на песню\n"
+        "• убери мою последнюю песню\n\n"
+        "Кнопки под чатом спрашивают то же самое одним нажатием: 🛒 список, 💰 кто кому "
+        "платит, 🎅 твой подопечный, 👥 гости, 🎵 плейлист.\n\n"
+        "Деньги, изменения в Санте и удаление ждут, пока ты нажмёшь ✅ Подтвердить.\n\n"
+        "Хочешь позвать друга? Попроси у организатора ссылку-приглашение - он может отправить "
+        "её кнопкой 📤 Поделиться.\n"
+        "Организатору: «создай вечеринку 31 декабря у меня», «ссылка-приглашение», «включи "
+        "Тайного Санту».\n\n"
+        "/start - вернуть кнопки\n"
+        "/reset - начать разговор заново, если я запутался (события, список и деньги "
+        "остаются)\n"
+        "/forget - удалить твой аккаунт и сообщения здесь\n\n"
         "Я отправляю твои сообщения Claude (ИИ от Anthropic), чтобы ответить на них, и храню "
         "их до 31 января."
     ),
@@ -563,9 +620,11 @@ RU = Texts(
     ),
     cmd_start="Показать кнопки",
     cmd_help="Что я умею",
-    cmd_reset="Забыть наш недавний разговор",
+    cmd_reset="Начать разговор заново (если я запутался)",
     cmd_forget="Удалить твои сообщения и аккаунт здесь",
     cmd_spotify="Подключить Spotify для плейлистов вечеринок",
+    share_invite="📤 Поделиться приглашением",
+    share_invite_text="Приходи на вечеринку! Нажми на ссылку, чтобы записаться в боте 🎉",
     menu_list="🛒 Список",
     menu_money="💰 Долги",
     menu_santa="🎅 Санта",

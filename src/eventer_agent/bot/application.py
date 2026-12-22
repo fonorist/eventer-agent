@@ -33,36 +33,32 @@ PRIVATE_NOT_TEXT = filters.UpdateType.MESSAGE & PRIVATE & ~filters.TEXT & ~filte
 ALLOWED_UPDATES = ["message", "callback_query"]
 
 
-def menu_commands(lang: Lang, *, host: bool = False) -> list[BotCommand]:
-    """What Telegram's "Menu" button lists. /start brings the buttons back (the keyboard);
-    /spotify only in the host's own chat (`host`), and only when the bot has music."""
+def menu_commands(lang: Lang, *, host: bool = False, music: bool = False) -> list[BotCommand]:
+    """What Telegram's "Menu" button lists. /start brings the buttons back (the keyboard).
+    Guests don't see /reset (George, 2026-12-22: they rarely need it; typed, it still
+    works); the host's own chat (`host`) has it, and /spotify when the bot has `music`."""
     texts = TEXTS[lang]
-    commands = [
-        BotCommand("start", texts.cmd_start),
-        BotCommand("help", texts.cmd_help),
-        BotCommand("reset", texts.cmd_reset),
-        BotCommand("forget", texts.cmd_forget),
-    ]
+    commands = [BotCommand("start", texts.cmd_start), BotCommand("help", texts.cmd_help)]
     if host:
+        commands.append(BotCommand("reset", texts.cmd_reset))
+    commands.append(BotCommand("forget", texts.cmd_forget))
+    if host and music:
         commands.append(BotCommand("spotify", texts.cmd_spotify))
     return commands
 
 
 async def _host_menu(app: Application, owner: int, *, music: bool) -> None:
-    """The host's own chat: the menu with /spotify while the bot has music - and without
-    music, his chat's own menu is deleted (Telegram keeps chat menus: a /spotify would
-    stay and answer "not set up"). A chat's menu wins over the default, per language too.
-    Telegram refuses a chat that never wrote to the bot: that only costs this menu."""
+    """The host's own chat: his menu (/reset, and /spotify while the bot has music - set
+    again at every start, so a /spotify never stays when music is off). A chat's menu wins
+    over the default, per language too. Telegram refuses a chat that never wrote to the
+    bot: that only costs this menu."""
     scope = BotCommandScopeChat(owner)
     codes: tuple[tuple[Lang, str | None], ...] = (("en", None), ("he", "he"), ("ru", "ru"))
     try:
         for lang, code in codes:
-            if music:
-                await app.bot.set_my_commands(
-                    menu_commands(lang, host=True), scope=scope, language_code=code
-                )
-            else:
-                await app.bot.delete_my_commands(scope=scope, language_code=code)
+            await app.bot.set_my_commands(
+                menu_commands(lang, host=True, music=music), scope=scope, language_code=code
+            )
     except TelegramError as error:
         log.warning("host menu not set: error=%s", type(error).__name__)
 

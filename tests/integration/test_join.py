@@ -1086,6 +1086,68 @@ async def test_someone_with_an_account_typing_a_code_talks_to_claude(
     assert (reply, len(desk.claude.requests)) == (Reply("Let me join that for you."), 1)
 
 
+# --- 📤 Share under an invite link (George, 2026-12-22) ------------------------------------
+
+LINK = "https://t.me/eventer_bot?start=X7K2P9AB"
+SHARE = (
+    "https://t.me/share/url?url=https%3A%2F%2Ft.me%2Feventer_bot%3Fstart%3DX7K2P9AB"
+    "&text=Join%20the%20party%21%20Tap%20the%20link%20to%20sign%20up%20in%20the%20bot%20%F0%9F%8E%89"
+)
+
+
+async def test_an_answer_with_an_invite_link_gets_a_share_button(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange
+    answer = f"Here's the link: {LINK}"
+    claude = ScriptedClaude([says(answer)])
+    desk = _desk(agent_db, admin, gateway, claude, bot_username="Eventer_Bot")  # any case
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "invite link")
+
+    # Assert - Telegram's share page: pick a chat, the link goes with a short line
+    assert reply == Reply(answer, link_button=("📤 Share invite", SHARE))
+
+
+@pytest.mark.parametrize(
+    ("answer", "username"),
+    [
+        ("Nothing to share here.", "eventer_bot"),
+        (f"{LINK} and https://t.me/eventer_bot?start=QQQQ2222", "eventer_bot"),  # which one?
+        ("https://t.me/other_bot?start=X7K2P9AB", "eventer_bot"),  # not ours
+        (LINK, None),  # the bot's name isn't known
+    ],
+    ids=["no link", "two links", "another bot", "no username"],
+)
+async def test_no_share_button_without_one_clear_invite_link(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, answer: str, username: str | None
+) -> None:
+    # Arrange
+    claude = ScriptedClaude([says(answer)])
+    desk = _desk(agent_db, admin, gateway, claude, bot_username=username)
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "invite link")
+
+    # Assert
+    assert reply.link_button is None
+
+
+async def test_the_same_link_twice_still_gets_the_button(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    claude = ScriptedClaude([says(f"{LINK}\n(again: {LINK})")])
+    desk = _desk(agent_db, admin, gateway, claude, bot_username="eventer_bot")
+    await _sign_up(desk, OWNER, "George")
+
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "invite link")
+
+    assert reply.link_button is not None and reply.link_button[0] == "📤 Share invite"
+
+
 def test_every_code_eventer_mcp_makes_is_found() -> None:
     """The code alphabet is copied from eventer-mcp: catch a change on its side."""
     from eventer_mcp.ids import new_invite_code
@@ -2340,6 +2402,9 @@ async def test_a_failing_history_write_still_sends_the_notices(
     )
 
 
+BUDGET, SLOW = 3.0, 1.8
+
+
 async def test_a_slow_santa_lookup_costs_only_its_own_budget(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2361,7 +2426,10 @@ async def test_a_slow_santa_lookup_costs_only_its_own_budget(
     ]
     proposed = await desk.front.on_text(_visitor(OWNER, "George"), "draw and pay Dana")
     assert proposed.confirm_action is not None
-    monkeypatch.setattr(front_module, "BOOKKEEPING_SECONDS", 1.0)
+    # Each wait is 60% of ITS stage's budget: the real work keeps 1.2 s (a slow CI runner
+    # needed more than 0.3 s), and the two waits together (3.6 s) are over ONE budget - so a
+    # shared budget would still lose a line.
+    monkeypatch.setattr(front_module, "BOOKKEEPING_SECONDS", BUDGET)
     real_connect = desk.front._gateway.connect  # pyright: ignore[reportPrivateUsage]
     real_contacts = desk.accounts.contacts
     opened: list[str] = []
@@ -2369,13 +2437,13 @@ async def test_a_slow_santa_lookup_costs_only_its_own_budget(
     @asynccontextmanager
     async def slow_second(token_: str) -> AsyncIterator[Any]:
         opened.append(token_)
-        if len(opened) == 2:  # the lookup's own connection: 0.7 of its 1.0 s
-            await anyio.sleep(0.7)
+        if len(opened) == 2:  # the lookup's own connection
+            await anyio.sleep(SLOW)
         async with real_connect(token_) as mcp:
             yield mcp
 
-    async def slow_contacts(ids: Any) -> Any:  # 0.7 of its own 1.0 s
-        await anyio.sleep(0.7)
+    async def slow_contacts(ids: Any) -> Any:
+        await anyio.sleep(SLOW)
         return await real_contacts(ids)
 
     monkeypatch.setattr(desk.front._gateway, "connect", slow_second)  # pyright: ignore[reportPrivateUsage]
