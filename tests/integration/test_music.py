@@ -1133,6 +1133,7 @@ async def test_a_failing_telegram_message_still_connects(agent_db: Engine) -> No
 # --- removing songs (George, 2026-12-22: guests their own, the host any) ------------------
 
 GASOLINA = Track("2RcbwKhRnBdpGOAGzbqFvW", "Gasolina", "Daddy Yankee")
+DANA, MAX, GEORGE_ID, NOBODY = 202, 303, 101, 404
 PERFECT = Track("0tgVpDi06FyKpA1z0VMD4v", "Perfect", "Ed Sheeran")
 
 
@@ -1140,7 +1141,7 @@ async def _with_songs(agent_db: Engine) -> tuple[MusicDesk, FakeSpotify]:
     """Dana added Gasolina, then Despacito; Max added Shape of You."""
     spotify = FakeSpotify(found={"Gasolina": GASOLINA, "Shape of You": OTHER})
     desk = await _connected(agent_db, spotify)
-    for song, who in (("Gasolina", "dana"), ("Despacito", "dana"), ("Shape of You", "max")):
+    for song, who in (("Gasolina", DANA), ("Despacito", DANA), ("Shape of You", MAX)):
         await desk.add(event_id="evt_1", title="NY", song_text=song, added_by=who)
     return desk, spotify
 
@@ -1150,7 +1151,7 @@ async def test_a_guest_removes_their_last_song(agent_db: Engine) -> None:
     desk, spotify = await _with_songs(agent_db)
 
     # Act - "remove the last song I added": no name
-    result = await desk.remove(event_id="evt_1", song_text="", removed_by="dana", is_host=False)
+    result = await desk.remove(event_id="evt_1", song_text="", removed_by=DANA, is_host=False)
 
     # Assert - Despacito (her LAST one), out of Spotify and out of the notes
     with check:
@@ -1170,9 +1171,9 @@ async def test_a_guest_removes_their_song_by_name_and_can_add_it_again(agent_db:
 
     # Act
     removed = await desk.remove(
-        event_id="evt_1", song_text="gasolina", removed_by="dana", is_host=False
+        event_id="evt_1", song_text="gasolina", removed_by=DANA, is_host=False
     )
-    again = await desk.add(event_id="evt_1", title="NY", song_text="Gasolina", added_by="dana")
+    again = await desk.add(event_id="evt_1", title="NY", song_text="Gasolina", added_by=DANA)
 
     # Assert
     with check:
@@ -1185,7 +1186,7 @@ async def test_a_guest_cant_remove_someone_elses_song(agent_db: Engine) -> None:
     desk, spotify = await _with_songs(agent_db)
 
     result = await desk.remove(
-        event_id="evt_1", song_text="Shape of You", removed_by="dana", is_host=False
+        event_id="evt_1", song_text="Shape of You", removed_by=DANA, is_host=False
     )
 
     assert (result, spotify.removed) == ({"error": PROBLEMS["not_theirs"]}, [])
@@ -1195,7 +1196,7 @@ async def test_the_host_removes_any_song(agent_db: Engine) -> None:
     desk, spotify = await _with_songs(agent_db)
 
     result = await desk.remove(
-        event_id="evt_1", song_text="ed sheeran", removed_by="george", is_host=True
+        event_id="evt_1", song_text="ed sheeran", removed_by=GEORGE_ID, is_host=True
     )
 
     assert (result["removed"], spotify.removed) == (
@@ -1207,12 +1208,12 @@ async def test_the_host_removes_any_song(agent_db: Engine) -> None:
 @pytest.mark.parametrize(
     ("song", "who", "problem"),
     [
-        ("Bohemian Rhapsody", "dana", "no_such_song"),  # never added: never "the closest"
-        ("", "nobody", "nothing_to_remove"),
-        ("Gasolina", "nobody", "not_theirs"),
-        ("shape", "max", "no_such_song"),  # review: a loose word ("love") removed Love Story
-        ("the song", "dana", "no_such_song"),  # review: "the" removed Hey Jude
-        ("despa", "dana", "no_such_song"),
+        ("Bohemian Rhapsody", DANA, "no_such_song"),  # never added: never "the closest"
+        ("", NOBODY, "nothing_to_remove"),
+        ("Gasolina", NOBODY, "not_theirs"),
+        ("shape", MAX, "no_such_song"),  # review: a loose word ("love") removed Love Story
+        ("the song", DANA, "no_such_song"),  # review: "the" removed Hey Jude
+        ("despa", DANA, "no_such_song"),
     ],
     ids=[
         "not added",
@@ -1224,7 +1225,7 @@ async def test_the_host_removes_any_song(agent_db: Engine) -> None:
     ],
 )
 async def test_nothing_is_removed_by_a_guess(
-    agent_db: Engine, song: str, who: str, problem: str
+    agent_db: Engine, song: str, who: int, problem: str
 ) -> None:
     desk, spotify = await _with_songs(agent_db)
 
@@ -1239,7 +1240,7 @@ async def test_no_answer_to_a_removal_may_have_happened(agent_db: Engine) -> Non
     spotify.fail = SpotifyError("remove", 0)
 
     # Act
-    result = await desk.remove(event_id="evt_1", song_text="", removed_by="dana", is_host=False)
+    result = await desk.remove(event_id="evt_1", song_text="", removed_by=DANA, is_host=False)
 
     # Assert - "it MAY be gone", and still noted as there (nothing known for sure)
     with check:
@@ -1285,7 +1286,7 @@ async def test_the_loop_remembers_who_added_a_song_and_only_lets_them_remove_it(
     # the host could take hers out
     assert noted is not None
     with check:
-        assert noted.added_by == "202"
+        assert noted.added_by == 202
     with check:
         assert mine == {"error": PROBLEMS["nothing_to_remove"]}
     with check:
@@ -1418,11 +1419,11 @@ async def test_removing_from_a_deleted_playlist_says_so(agent_db: Engine) -> Non
     # Arrange
     spotify = PlaylistDeleted()
     desk = await _connected(agent_db, spotify)
-    await desk.add(event_id="evt_1", title="NY", song_text="Despacito", added_by="dana")
+    await desk.add(event_id="evt_1", title="NY", song_text="Despacito", added_by=DANA)
     spotify.playlists_deleted = True
 
     # Act
-    result = await desk.remove(event_id="evt_1", song_text="", removed_by="dana", is_host=False)
+    result = await desk.remove(event_id="evt_1", song_text="", removed_by=DANA, is_host=False)
 
     # Assert - said plainly; the bot forgot the gone playlist
     with check:
@@ -1436,12 +1437,12 @@ async def test_the_hosts_last_song_is_his_own(agent_db: Engine) -> None:
     # Arrange - Dana's and Max's songs, then the host's Perfect
     desk, spotify = await _with_songs(agent_db)
     spotify.found["Perfect"] = PERFECT
-    await desk.add(event_id="evt_1", title="NY", song_text="Perfect", added_by="george")
+    await desk.add(event_id="evt_1", title="NY", song_text="Perfect", added_by=GEORGE_ID)
     spotify.found["Hey Jude"] = Track("0aym2LBJBk9DAYuHHutrIl", "Hey Jude", "The Beatles")
-    await desk.add(event_id="evt_1", title="NY", song_text="Hey Jude", added_by="max")
+    await desk.add(event_id="evt_1", title="NY", song_text="Hey Jude", added_by=MAX)
 
     # Act - the host; a guest's song is the newest
-    result = await desk.remove(event_id="evt_1", song_text="", removed_by="george", is_host=True)
+    result = await desk.remove(event_id="evt_1", song_text="", removed_by=GEORGE_ID, is_host=True)
 
     # Assert
     assert (result.get("removed"), spotify.removed) == (
@@ -1455,11 +1456,11 @@ async def test_two_songs_by_one_name_ask_which(agent_db: Engine) -> None:
     spotify = FakeSpotify(found={"Shape of You": OTHER, "Perfect": PERFECT})
     desk = await _connected(agent_db, spotify)
     for song in ("Shape of You", "Perfect"):
-        await desk.add(event_id="evt_1", title="NY", song_text=song, added_by="dana")
+        await desk.add(event_id="evt_1", title="NY", song_text=song, added_by=DANA)
 
     # Act
     result = await desk.remove(
-        event_id="evt_1", song_text="ed sheeran", removed_by="dana", is_host=False
+        event_id="evt_1", song_text="ed sheeran", removed_by=DANA, is_host=False
     )
 
     # Assert - nothing removed; Claude gets both to ask
@@ -1481,7 +1482,7 @@ async def test_a_404_from_a_playlist_that_still_exists_forgets_nothing(
     # Arrange - every add/remove to pl1 is a 404, but the playlist is still there
     spotify = PlaylistDeleted(found={"Shape of You": OTHER})
     desk = await _connected(agent_db, spotify)
-    await desk.add(event_id="evt_1", title="NY", song_text="Despacito", added_by="dana")
+    await desk.add(event_id="evt_1", title="NY", song_text="Despacito", added_by=DANA)
     spotify.playlists_deleted = True
     spotify.playlist_exists = _exists  # type: ignore[method-assign]
 
@@ -1489,11 +1490,12 @@ async def test_a_404_from_a_playlist_that_still_exists_forgets_nothing(
     if act == "add":
         result = await desk.add(event_id="evt_1", title="NY", song_text="Shape of You")
     else:
-        result = await desk.remove(event_id="evt_1", song_text="", removed_by="dana", is_host=False)
+        result = await desk.remove(event_id="evt_1", song_text="", removed_by=DANA, is_host=False)
 
-    # Assert - an error; no new playlist; the notes kept
+    # Assert - its own message (not "try again": it won't pass by itself); no new
+    # playlist; the notes kept
     with check:
-        assert "error" in result
+        assert result == {"error": PROBLEMS["playlist_stuck"]}
     with check:
         assert spotify.playlists == ["NY Playlist"]
     with check:
@@ -1505,3 +1507,68 @@ async def test_a_404_from_a_playlist_that_still_exists_forgets_nothing(
 
 async def _exists(access: str, playlist_id: str) -> bool:
     return True
+
+
+async def test_a_name_of_filler_words_only_never_matches(agent_db: Engine) -> None:
+    """Review: with "Infinity – The The" in the playlist, "remove the hey jude" (not there)
+    removed Infinity at once. "Tyler, The Creator" stays a real name (Tyler, Creator)."""
+    # Arrange
+    spotify = FakeSpotify(
+        found={
+            "Infinity": Track("1" * 22, "Infinity", "The The"),
+            "Earfquake": Track("2" * 22, "Earfquake", "Tyler, The Creator"),
+            "My Song": Track("5" * 22, "My Song", "Labi Siffre"),
+        }
+    )
+    desk = await _connected(agent_db, spotify)
+    for song in ("Infinity", "Earfquake", "My Song"):
+        await desk.add(event_id="evt_1", title="NY", song_text=song, added_by=DANA)
+
+    # Act
+    results = [
+        await desk.remove(event_id="evt_1", song_text=text, removed_by=DANA, is_host=False)
+        for text in ("the hey jude", "the despacito", "my song despacito")
+    ]
+
+    # Assert
+    assert (results, spotify.removed) == ([{"error": PROBLEMS["no_such_song"]}] * 3, [])
+
+
+async def test_a_guest_is_offered_only_their_own_songs(agent_db: Engine) -> None:
+    # Arrange - Dana added Shape of You, Max added Perfect: both Ed Sheeran
+    spotify = FakeSpotify(found={"Shape of You": OTHER, "Perfect": PERFECT})
+    desk = await _connected(agent_db, spotify)
+    await desk.add(event_id="evt_1", title="NY", song_text="Shape of You", added_by=DANA)
+    await desk.add(event_id="evt_1", title="NY", song_text="Perfect", added_by=MAX)
+
+    # Act - Dana can only take out hers: no question
+    result = await desk.remove(
+        event_id="evt_1", song_text="ed sheeran", removed_by=DANA, is_host=False
+    )
+
+    # Assert
+    assert (result.get("removed"), spotify.removed) == (
+        "Shape of You – Ed Sheeran",
+        [("pl1", OTHER.uri)],
+    )
+
+
+async def test_a_whole_title_beats_a_shorter_one(agent_db: Engine) -> None:
+    # Arrange - "Love" and "Love Story" both in the playlist
+    love = Track("3" * 22, "Love", "Kendrick Lamar")
+    story = Track("4" * 22, "Love Story", "Taylor Swift")
+    spotify = FakeSpotify(found={"Love": love, "Love Story": story})
+    desk = await _connected(agent_db, spotify)
+    for song in ("Love", "Love Story"):
+        await desk.add(event_id="evt_1", title="NY", song_text=song, added_by=DANA)
+
+    # Act
+    result = await desk.remove(
+        event_id="evt_1", song_text="remove love story", removed_by=DANA, is_host=False
+    )
+
+    # Assert
+    assert (result.get("removed"), spotify.removed) == (
+        "Love Story – Taylor Swift",
+        [("pl1", story.uri)],
+    )

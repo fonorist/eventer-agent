@@ -122,8 +122,8 @@ class EventTrack(AgentTable, table=True):
     event_id: str = Field(primary_key=True)
     track_id: str = Field(primary_key=True)
     label: str = ""  # "Despacito – Luis Fonsi": to remove it by name
-    # who added it: their Telegram user id (music/tools.py)
-    added_by: str | None = None
+    # who added it: their Telegram user id (music/tools.py); NULL after their /forget
+    added_by: int | None = Field(default=None, sa_column=Column(BigInteger, nullable=True))
     added_at: datetime = Field(default_factory=utcnow)
 
 

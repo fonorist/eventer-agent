@@ -125,9 +125,8 @@ class MusicTools:
         self, name: str, arguments: dict[str, Any], mcp: Caller, sender: int | None = None
     ) -> ToolOutcome:
         """Never raises: a problem is an error result Claude can explain. `sender`: the
-        asking guest's Telegram id - who added a song (stays the same after /forget and
-        joining again, unlike a token)."""
-        who = str(sender) if sender is not None else None
+        asking guest's Telegram id - who added a song (cleared by their /forget)."""
+        who = sender
         event_id = arguments.get("event_id")
         if not isinstance(event_id, str) or not event_id:
             return ToolOutcome("event_id is required.", True)
@@ -152,7 +151,7 @@ class MusicTools:
                 result = await self._desk.remove(
                     event_id=event_id,
                     song_text=song[:MAX_SONG] if isinstance(song, str) else "",
-                    removed_by=who or "",
+                    removed_by=who,
                     is_host=_is_host(event.text),
                 )
             else:

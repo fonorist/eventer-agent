@@ -274,7 +274,7 @@ WORD = re.compile(r"[^\W_]+", re.UNICODE)
 VERSION = re.compile(r"\s[-–]\s.*$|\([^)]*\)|\[[^\]]*\]")
 
 
-def _words(text: str) -> list[str]:
+def words(text: str) -> list[str]:
     return WORD.findall(text.casefold())
 
 
@@ -282,15 +282,15 @@ def best_match(query: str, tracks: list[Track], *, strict: bool = False) -> Trac
     """The track whose TITLE best matches what was asked; the artist breaks ties, then
     Spotify's order. "despacito" -> Despacito, not the first result Gasolina. `strict`
     (removing a song): None unless a word of the title or artist was asked."""
-    asked = _words(query)
+    asked = words(query)
     if not tracks or not asked:
         return None if strict or not tracks else tracks[0]
     wanted = set(asked)
     joined = " ".join(asked)
 
     def score(index: int, track: Track) -> float:
-        title = " ".join(_words(VERSION.sub("", track.name))) or " ".join(_words(track.name))
-        title_words, artist_words = set(title.split()), set(_words(track.artists))
+        title = " ".join(words(VERSION.sub("", track.name))) or " ".join(words(track.name))
+        title_words, artist_words = set(title.split()), set(words(track.artists))
         points = 0.0
         if title and (title in joined or joined in title):  # the whole title was asked
             points += 4

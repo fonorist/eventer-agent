@@ -32,8 +32,8 @@ from eventer_agent.music.spotify import (
     Spotify,
     SpotifyError,
     Track,
-    _words,
     best_match,
+    words,
 )
 
 log = logging.getLogger(__name__)
@@ -70,6 +70,8 @@ PROBLEMS: dict[Problem | str, str] = {
     "no_such_song": "No song like that was added through the bot here. Ask which one - "
     "the 🎵 link shows the playlist.",
     "not_theirs": "Only the guest who added that song, or the host, can take it out.",
+    "playlist_stuck": "Spotify refuses changes to this party's playlist although it's still "
+    "there. Tell the host to check it in Spotify (or send /spotify again).",
     "which_one": "More than one song fits that - ask which one (see candidates).",
     "spotify_slow_remove": "Spotify was too slow, and the song MAY already be gone. Ask the "
     "person to check the playlist before asking again.",
@@ -209,7 +211,7 @@ class MusicDesk:
     # --- what guests ask for ---------------------------------------------------------------
 
     async def add(
-        self, *, event_id: str, title: str, song_text: str, added_by: str | None = None
+        self, *, event_id: str, title: str, song_text: str, added_by: int | None = None
     ) -> dict[str, Any]:
         """Add a song to the event's playlist. A result for Claude (never raises for a
         Spotify problem: it says so in `error`)."""
@@ -235,7 +237,7 @@ class MusicDesk:
                     # Spotify CONFIRMS it (GET 404 too) - a 404 from a changed endpoint must
                     # never erase who added what. Then a new one, same name, once.
                     if await self._spotify.playlist_exists(access, playlist.id):
-                        raise
+                        return self._stuck("add")
                     log.info("playlist gone in spotify: made again")
                     await self._forget_playlist(event_id)
                     playlist = await self._playlist(access, event_id, title)
@@ -296,7 +298,7 @@ class MusicDesk:
             return {"error": PROBLEMS["spotify_slow"]}
 
     async def remove(
-        self, *, event_id: str, song_text: str, removed_by: str, is_host: bool
+        self, *, event_id: str, song_text: str, removed_by: int | None, is_host: bool
     ) -> dict[str, Any]:
         """Take a song the bot added out of the event's playlist. Whoever added it may, and
         the event's host (any song). `song_text` empty = the last song this person added.
@@ -316,6 +318,11 @@ class MusicDesk:
             named = _rows_named(song_text, rows)
             if not named:
                 return {"error": PROBLEMS["no_such_song"]}
+            if not is_host:  # a guest can only take out their own: offer only those
+                named = [row for row in named if row.added_by == removed_by] or named[:1]
+            exact = [row for row in named if _title_words(row) == set(words(song_text)) - FILLER]
+            if len(named) > 1 and len(exact) == 1:  # "love story" beats "Love"
+                named = exact
             if len(named) > 1:  # "love": Love Story AND Lovely - never pick one by guess
                 return {
                     "error": PROBLEMS["which_one"],
@@ -341,13 +348,20 @@ class MusicDesk:
                     if error.status != 404:
                         raise
                     if await self._spotify.playlist_exists(access, playlist.playlist_id):
-                        raise
+                        return self._stuck("remove")
                     await self._forget_playlist(event_id)  # deleted in Spotify: nothing left
                     return {"error": PROBLEMS["playlist_gone"]}
                 await self._forget_track(event_id, row.track_id)
             return {"removed": row.label or row.track_id, "playlist_url": playlist.url}
 
         return await self._guarded(work)
+
+    @staticmethod
+    def _stuck(where: str) -> dict[str, Any]:
+        """A 404 on a change, yet GET says the playlist is there: not "try again" - it won't
+        pass by itself (review)."""
+        log.error("playlist refuses: where=%s status=404 though it exists", where)
+        return {"error": PROBLEMS["playlist_stuck"]}
 
     async def _forget_playlist(self, event_id: str) -> None:
         """The event's playlist is gone in Spotify: forget it and its songs (the next song
@@ -406,7 +420,7 @@ class MusicDesk:
             is not None
         )
 
-    async def _remember(self, event_id: str, track: Track, added_by: str | None) -> None:
+    async def _remember(self, event_id: str, track: Track, added_by: int | None) -> None:
         """Never raises: the song is already in the playlist - "failed" would be false (a
         lost note only means the same song could be added once more)."""
 
@@ -448,17 +462,24 @@ FILLER = frozenset(
 
 
 def _rows_named(song_text: str, rows: list[EventTrack]) -> list[EventTrack]:
-    """The added songs `song_text` names WHOLE: every word of the song's title (version
-    words aside), or of one of its artists, was asked. "despacito" and "ed sheeran" fit;
-    "love" does not fit Love Story, "the" fits nothing. Removing is at once, so never
-    "the closest" (review). Several fits come back - the caller asks which one."""
-    asked = set(_words(song_text))
+    """The added songs `song_text` names WHOLE: every real word of the song's title (version
+    and filler words aside), or of one of its artists, was asked. "despacito" and "ed sheeran"
+    fit; "love" does not fit Love Story, "the" fits nothing, and a name of filler words only
+    ("The The") fits nothing either. Removing is at once, so never "the closest" (review).
+    Several fits come back, oldest first - the caller asks which one."""
+    asked = set(words(song_text))
     if not asked - FILLER:
         return []
 
     def named(row: EventTrack) -> bool:
-        title, artists = _split(row.label)
-        names = [VERSION.sub("", title), *artists.split(", ")]
-        return any((words := set(_words(name))) and words <= asked for name in names)
+        _, artists = _split(row.label)
+        names = [_title_words(row), *(set(words(a)) - FILLER for a in artists.split(", "))]
+        return any(name and name <= asked for name in names)
 
     return sorted((row for row in rows if named(row)), key=lambda row: row.added_at)
+
+
+def _title_words(row: EventTrack) -> set[str]:
+    """The title's real words: version words ("- 2008 Remastered") and fillers aside."""
+    title, _ = _split(row.label)
+    return set(words(VERSION.sub("", title))) - FILLER

@@ -165,10 +165,13 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   eventer-mcp's (`Agent(local_tools=...)`, listed AFTER the server's tools so the list stays
   stable). Never Confirm-first (George's choice: a song is harmless). `music_playlist` only reads.
 - `music_remove` runs at once, so it never guesses: the asked words must cover a song's WHOLE
-  title or one artist; several fits -> `candidates`, Claude asks. "The last one" is the sender's
+  title or one artist, filler words ("the", "song", "эту") aside - a name of fillers only ("The
+  The") never fits; a guest is offered only their own songs, a whole-title match wins; several
+  fits left -> `candidates`, Claude asks. "The last one" is the sender's
   OWN, the host's too. "Own songs only, the host any" is a rule kept ONLY in the bot
-  (`EventTrack.added_by` = the Telegram user id; eventer-mcp knows nothing of songs). The loop
-  passes local tools the sender's Telegram id, never their eventer token.
+  (`EventTrack.added_by` = the Telegram user id, BigInteger; `/forget` sets it to NULL - the song
+  stays, the host can still remove it). The loop passes local tools the sender's Telegram id,
+  never their eventer token.
 - Who may use them is asked of eventer-mcp, never decided here: `get_event` as the GUEST (a
   member?) and as the HOST with his own token (the bot's owner in that party?). Music is only for
   the host's own parties - otherwise any guest's event would make public playlists in his Spotify.
@@ -177,7 +180,8 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   with the SAME account (`GET /me`) keeps the playlists; another account forgets them.
 - A 404 on add/remove forgets a playlist only when `GET /playlists/{id}` is a 404 too (deleted
   in Spotify) - a 404 from a changed endpoint must never erase who added what. Then the next song
-  makes a new one with the same name.
+  makes a new one with the same name. A 404 while GET says it's there = `playlist_stuck` +
+  `log.error` (it won't pass by itself, so never "try again").
 - Guest links are fetched ONLY from the listed music sites, https only, redirects only within them,
   with a whole-fetch time limit and a size cap (`music/links.py`). Spotify share links are read for
   their first redirect, never followed. Never add a host without the same rules.
