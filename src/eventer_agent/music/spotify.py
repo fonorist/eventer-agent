@@ -1,0 +1,205 @@
+"""Spotify's Web API - only what the party playlist needs, acting as the host (the
+bot's owner, connected once with /spotify; Spotify's Personal tier needs his Premium).
+
+Endpoints as of Dec 2026 (Feb 2026 changelog): POST /me/playlists (POST /users/{id}/
+playlists was removed), POST /playlists/{id}/items (/tracks was removed), GET /search
+(limit at most 10), GET /tracks/{id}. Re-check the changelog when Spotify changes it.
+
+Tokens are secrets: never logged, never put in an error's text (errors say where and
+which status, nothing else).
+"""
+
+import base64
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx2
+
+AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
+TOKEN_URL = "https://accounts.spotify.com/api/token"
+API_URL = "https://api.spotify.com/v1"
+SCOPES = "playlist-modify-public playlist-modify-private"
+TIMEOUT_SECONDS = 10.0
+TRACK_ID_LENGTH = 22
+
+MakeHttp = Callable[[], httpx2.AsyncClient]
+
+
+def network_http() -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(timeout=TIMEOUT_SECONDS)
+
+
+class SpotifyError(Exception):
+    """Spotify said no, or answered something we can't read. `status` 0 = no usable
+    answer (an odd body)."""
+
+    def __init__(self, where: str, status: int) -> None:
+        super().__init__(f"Spotify {where}: status {status}")
+        self.where = where
+        self.status = status
+
+
+@dataclass(frozen=True)
+class Track:
+    id: str
+    name: str
+    artists: str
+
+    @property
+    def uri(self) -> str:
+        return f"spotify:track:{self.id}"
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} – {self.artists}" if self.artists else self.name
+
+
+@dataclass(frozen=True)
+class Playlist:
+    id: str
+    url: str
+
+
+@dataclass(frozen=True)
+class Tokens:
+    access: str = field(repr=False)
+    # Spotify may send a NEW refresh token with a refresh (then the old one stops working)
+    refresh: str | None = field(repr=False)
+    expires_in: float
+
+
+def _dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def track_of(value: object) -> Track | None:
+    """A track object from Spotify's answer, read leniently (None if it isn't one)."""
+    track = _dict(value)
+    track_id, name = track.get("id"), track.get("name")
+    if not isinstance(track_id, str) or len(track_id) != TRACK_ID_LENGTH:
+        return None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    artists = track.get("artists")
+    names = [
+        artist["name"]
+        for artist in (artists if isinstance(artists, list) else [])
+        if isinstance(artist, dict) and isinstance(artist.get("name"), str)
+    ]
+    return Track(track_id, name.strip(), ", ".join(names))
+
+
+class Spotify:
+    """The bot's Spotify app (SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET)."""
+
+    def __init__(
+        self, client_id: str, client_secret: str, make_http: MakeHttp = network_http
+    ) -> None:
+        self._client_id = client_id
+        self._secret = client_secret
+        self._make_http = make_http
+
+    def __repr__(self) -> str:  # never shows the secret
+        return "Spotify(...)"
+
+    # --- connecting the host's account (OAuth authorization code) -------------------------
+
+    def authorize_url(self, redirect_uri: str, state: str) -> str:
+        query = urlencode(
+            {
+                "response_type": "code",
+                "client_id": self._client_id,
+                "scope": SCOPES,
+                "redirect_uri": redirect_uri,
+                "state": state,
+            }
+        )
+        return f"{AUTHORIZE_URL}?{query}"
+
+    async def exchange(self, code: str, redirect_uri: str) -> Tokens:
+        return await self._token(
+            "exchange",
+            {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri},
+        )
+
+    async def refresh(self, refresh_token: str) -> Tokens:
+        return await self._token(
+            "refresh", {"grant_type": "refresh_token", "refresh_token": refresh_token}
+        )
+
+    async def _token(self, where: str, form: dict[str, str]) -> Tokens:
+        basic = base64.b64encode(f"{self._client_id}:{self._secret}".encode()).decode()
+        async with self._make_http() as http:
+            response = await http.post(
+                TOKEN_URL, data=form, headers={"Authorization": f"Basic {basic}"}
+            )
+        if response.status_code != 200:
+            raise SpotifyError(where, response.status_code)
+        body = _dict(_json(response))
+        access, refresh = body.get("access_token"), body.get("refresh_token")
+        expires_in = body.get("expires_in")
+        if not isinstance(access, str) or not access:
+            raise SpotifyError(where, 0)
+        return Tokens(
+            access=access,
+            refresh=refresh if isinstance(refresh, str) and refresh else None,
+            expires_in=float(expires_in) if isinstance(expires_in, int | float) else 3600.0,
+        )
+
+    # --- the calls, with an access token ---------------------------------------------------
+
+    async def search_track(self, access: str, query: str) -> Track | None:
+        body = await self._call(
+            access, "GET", "/search", "search", params={"q": query, "type": "track", "limit": 1}
+        )
+        items = _dict(body.get("tracks")).get("items")
+        first = items[0] if isinstance(items, list) and items else None
+        return track_of(first)
+
+    async def track(self, access: str, track_id: str) -> Track | None:
+        try:
+            body = await self._call(access, "GET", f"/tracks/{track_id}", "track")
+        except SpotifyError as error:
+            if error.status in (400, 404):  # no such track
+                return None
+            raise
+        return track_of(body)
+
+    async def create_playlist(self, access: str, name: str, description: str) -> Playlist:
+        body = await self._call(
+            access,
+            "POST",
+            "/me/playlists",
+            "create playlist",
+            json={"name": name, "description": description, "public": True},
+        )
+        playlist_id = body.get("id")
+        url = _dict(body.get("external_urls")).get("spotify")
+        if not isinstance(playlist_id, str) or not isinstance(url, str):
+            raise SpotifyError("create playlist", 0)
+        return Playlist(playlist_id, url)
+
+    async def add(self, access: str, playlist_id: str, uri: str) -> None:
+        await self._call(
+            access, "POST", f"/playlists/{playlist_id}/items", "add", json={"uris": [uri]}
+        )
+
+    async def _call(
+        self, access: str, method: str, path: str, where: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        async with self._make_http() as http:
+            response = await http.request(
+                method, API_URL + path, headers={"Authorization": f"Bearer {access}"}, **kwargs
+            )
+        if response.status_code not in (200, 201):
+            raise SpotifyError(where, response.status_code)
+        return _dict(_json(response))
+
+
+def _json(response: httpx2.Response) -> object:
+    try:
+        return response.json()
+    except ValueError:
+        return None

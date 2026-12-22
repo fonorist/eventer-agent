@@ -219,6 +219,15 @@ async def forget(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _send(message, _front(context).on_forget(visitor), visitor)
 
 
+async def spotify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/spotify: the host connects his Spotify (S1). The front desk checks who asks."""
+    message, user = update.effective_message, update.effective_user
+    if message is None or user is None:
+        return
+    visitor = _visitor(message, user)
+    await _send(message, _front(context).on_spotify(visitor), visitor)
+
+
 async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """An inline button: "Yes, delete" (/forget) or "Yes" / "Change" (a typed name). Acts
     on whoever TAPPED (the update's user) - in a private chat that's the only person who

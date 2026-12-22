@@ -18,6 +18,7 @@ from typing import cast
 
 import anthropic
 import uvicorn
+from sqlalchemy import Engine
 from telegram import Bot
 from telegram.error import InvalidToken, TelegramError
 
@@ -36,6 +37,11 @@ from eventer_agent.gateway.admin import AdminClient
 from eventer_agent.gateway.keep_warm import KeepWarm
 from eventer_agent.gateway.mcp_client import McpGateway
 from eventer_agent.history_store import DbHistory
+from eventer_agent.music.connect import SpotifyConnect
+from eventer_agent.music.desk import MusicDesk
+from eventer_agent.music.links import LinkReader
+from eventer_agent.music.spotify import Spotify
+from eventer_agent.music.tools import MusicTools
 from eventer_agent.usage import DbUsage
 from eventer_agent.web import build_web_app
 
@@ -124,22 +130,49 @@ def build_front(settings: Settings, *, bot_username: str | None = None) -> Front
     """Everything the bot needs, wired together. Creates missing database tables."""
     engine = make_engine(settings.database_url)
     init_db(engine)
-    accounts = DbAccounts(engine, TokenBox(settings.token_encryption_key))
+    box = TokenBox(settings.token_encryption_key)
+    accounts = DbAccounts(engine, box)
     history = DbHistory(engine)
     gateway = McpGateway(settings.eventer_mcp_url)
+    music, connect = _music(settings, engine, box)
+    agent = _agent(settings, gateway, bot_username, music)
     return Front(
         accounts=accounts,
         history=history,
-        conversation=Conversation(_agent(settings, gateway, bot_username), history=history),
+        conversation=Conversation(agent, history=history),
         admin=AdminClient(settings.eventer_mcp_url, settings.eventer_admin_key),
         gateway=gateway,
         usage=DbUsage(engine, model=settings.model),
         actions=DbActions(engine),
         owner_id=settings.owner_telegram_id,
+        music=music is not None,
+        spotify_connect=connect,
     )
 
 
-def _agent(settings: Settings, gateway: McpGateway, bot_username: str | None) -> Agent:
+def _music(
+    settings: Settings, engine: Engine, box: TokenBox
+) -> tuple[MusicTools | None, SpotifyConnect | None]:
+    """S1, when the Spotify app is set: the music tools, and (hosted only - it needs the
+    public callback page) the /spotify login link."""
+    if settings.spotify_client_id is None or settings.spotify_client_secret is None:
+        return None, None
+    spotify = Spotify(settings.spotify_client_id, settings.spotify_client_secret)
+    desk = MusicDesk(engine, box, spotify, LinkReader().title)
+    connect = None
+    if settings.webhook_url is not None:
+        connect = SpotifyConnect(
+            spotify, desk, settings.webhook_url, settings.spotify_client_secret
+        )
+    return MusicTools(desk), connect
+
+
+def _agent(
+    settings: Settings,
+    gateway: McpGateway,
+    bot_username: str | None,
+    music: MusicTools | None = None,
+) -> Agent:
     # The SDK's default timeout is 10 minutes per request; one answer makes up to 8 calls.
     client = anthropic.AsyncAnthropic(
         api_key=settings.anthropic_api_key,
@@ -153,6 +186,7 @@ def _agent(settings: Settings, gateway: McpGateway, bot_username: str | None) ->
         gateway,
         model=settings.model,
         bot_username=bot_username,
+        local_tools=music,
     )
 
 
@@ -200,6 +234,7 @@ def serve(settings: Settings) -> None:
         public_url=public_url,
         secret=secret,
         keep_warm=KeepWarm(settings.eventer_mcp_url),
+        spotify_connect=front.spotify_connect,
     )
     # log_config None: uvicorn logs through our handler (NoErrorText). No access log: a line
     # per update is noise (nothing private in it).

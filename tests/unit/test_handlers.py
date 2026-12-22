@@ -231,7 +231,7 @@ def _menu(texts: Any) -> Any:
         "keyboard",
         [
             [texts.menu_list, texts.menu_money, texts.menu_santa],
-            [texts.menu_guests, texts.menu_help],
+            [texts.menu_guests, texts.menu_music, texts.menu_help],
         ],
         (True, None),
     )
@@ -348,10 +348,10 @@ async def test_the_empty_input_field_shows_how_to_add_things() -> None:
     assert markup.input_field_placeholder == EN.menu_placeholder
 
 
-def test_every_language_has_five_different_menu_buttons() -> None:
+def test_every_language_has_six_different_menu_buttons() -> None:
     labels = [label for texts in (EN, HE, RU) for label in menu_labels(texts)]
     # Different everywhere, so a tap is never read as another button
-    assert len(labels) == 15 and len(set(labels)) == len(labels)
+    assert len(labels) == 18 and len(set(labels)) == len(labels)
 
 
 async def test_a_voice_message_gets_the_text_only_reply_without_the_front_desk() -> None:

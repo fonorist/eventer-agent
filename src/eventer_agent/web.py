@@ -24,7 +24,7 @@ from contextlib import asynccontextmanager, suppress
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 from telegram import Update
 from telegram.ext import Application
@@ -33,11 +33,22 @@ from eventer_agent import __version__
 from eventer_agent.agent.errors import where
 from eventer_agent.bot.application import ALLOWED_UPDATES, set_menu
 from eventer_agent.gateway.keep_warm import KeepWarm
+from eventer_agent.music.connect import CALLBACK_PATH, SpotifyConnect
 
 log = logging.getLogger(__name__)
 
 WEBHOOK_PATH = "/telegram/webhook"
 SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
+CONNECTED_PAGE = (
+    "<!doctype html><meta charset=utf-8><title>EventerBot</title>"
+    "<p style='font:18px sans-serif;margin:3em'>Spotify is connected ✅<br>"
+    "You can close this page and go back to Telegram.</p>"
+)
+NOT_CONNECTED_PAGE = (
+    "<!doctype html><meta charset=utf-8><title>EventerBot</title>"
+    "<p style='font:18px sans-serif;margin:3em'>That didn't work (an old or wrong link?).<br>"
+    "Send /spotify to the bot again and open the new link.</p>"
+)
 RECENT_UPDATES = 1000  # remembered update ids: Telegram resends an update it thinks got lost
 
 
@@ -79,7 +90,12 @@ async def _set_menu_quietly(application: Application) -> None:
 
 
 def build_web_app(
-    application: Application, *, public_url: str, secret: str, keep_warm: KeepWarm
+    application: Application,
+    *,
+    public_url: str,
+    secret: str,
+    keep_warm: KeepWarm,
+    spotify_connect: SpotifyConnect | None = None,
 ) -> Starlette:
     recent = RecentUpdates()
 
@@ -101,6 +117,15 @@ def build_web_app(
                 "webhook update not queued: error=%s at %s", type(error).__name__, where(error)
             )
         return Response(status_code=200)
+
+    async def spotify_callback(request: Request) -> Response:
+        """Spotify sends the host back here after /spotify's login (S1)."""
+        if spotify_connect is None:
+            return Response(status_code=404)
+        params = request.query_params
+        done = await spotify_connect.finish(params.get("code"), params.get("state"))
+        page = CONNECTED_PAGE if done else NOT_CONNECTED_PAGE
+        return HTMLResponse(page, status_code=200 if done else 400)
 
     async def health(request: Request) -> Response:
         return JSONResponse({"status": "ok", "version": __version__})
@@ -146,6 +171,7 @@ def build_web_app(
             # "Application loading" page and doesn't wake it; a POST is held until the
             # service is up (like Telegram's webhook). The keep-alive job pings with POST.
             Route("/health", health, methods=["GET", "POST"]),
+            Route(CALLBACK_PATH, spotify_callback, methods=["GET"]),
         ],
         lifespan=lifespan,
     )

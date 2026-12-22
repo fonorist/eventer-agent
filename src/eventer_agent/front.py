@@ -52,6 +52,7 @@ from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, us
 from eventer_agent.agent.texts import MENU_LABELS, TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
+from eventer_agent.music.connect import SpotifyConnect
 from eventer_agent.notices import (
     GUESTS_LOOKUP,
     Notice,
@@ -139,6 +140,8 @@ class Front:
         timeout: float = ANSWER_TIMEOUT_SECONDS,
         today: Callable[[], date] = today_in_israel,
         now: Callable[[], float] = time.time,
+        music: bool = False,
+        spotify_connect: SpotifyConnect | None = None,
     ) -> None:
         self._accounts = accounts
         self._history = history
@@ -152,6 +155,8 @@ class Front:
         self._timeout = timeout
         self._today = today
         self._now = now
+        self._music = music  # the music tools are on (S1)
+        self._spotify_connect = spotify_connect  # hosted only: /spotify's login link
         # A lock lives while someone holds or waits for it; idle chats cost nothing.
         self._chat_locks: WeakValueDictionary[int, anyio.Lock] = WeakValueDictionary()
         # The language last saved per person (in this process): saves a write per message.
@@ -477,6 +482,20 @@ class Front:
 
     async def _reset(self, chat_id: int) -> None:
         await self._history.forget_chat(chat_id)
+
+    def on_spotify(self, visitor: Visitor) -> Reply:
+        """/spotify: the host connects his Spotify once (S1). Only the owner: whoever
+        connects decides whose account holds every party playlist."""
+        texts = TEXTS[visitor.lang]
+        if not self._is_owner(visitor):
+            return Reply(texts.spotify_only_host)
+        if self._spotify_connect is None:
+            return Reply(texts.spotify_hosted_only if self._music else texts.spotify_not_set_up)
+        return Reply(texts.spotify_connect.format(url=self._spotify_connect.url()))
+
+    @property
+    def spotify_connect(self) -> SpotifyConnect | None:
+        return self._spotify_connect
 
     def on_forget(self, visitor: Visitor) -> Reply:
         return Reply(TEXTS[visitor.lang].forget_ask, confirm_forget=int(self._now()))

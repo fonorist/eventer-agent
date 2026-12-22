@@ -203,3 +203,17 @@ def test_any_postgres_url_counts_as_hosted(url: str) -> None:
 def test_bad_webhook_settings_are_refused(name: str, value: str, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         load_settings({**REQUIRED, name: value})
+
+
+@pytest.mark.parametrize("given", ["SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"])
+def test_spotify_needs_both_or_neither(given: str) -> None:
+    with pytest.raises(ConfigError, match="both SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET"):
+        load_settings({**REQUIRED, given: "value"})
+
+
+def test_spotify_settings_are_read_and_the_secret_never_shown() -> None:
+    settings = load_settings(
+        {**REQUIRED, "SPOTIFY_CLIENT_ID": "the-id", "SPOTIFY_CLIENT_SECRET": "the-spotify-secret"}
+    )
+
+    assert (settings.spotify_client_id, "the-spotify-secret" in repr(settings)) == ("the-id", False)

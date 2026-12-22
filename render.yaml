@@ -38,3 +38,8 @@ services:
         sync: false
       - key: EVENTER_MCP_URL
         value: https://eventer-mcp.onrender.com/mcp
+      # S1, optional: the Spotify app (developer.spotify.com). Both or neither.
+      - key: SPOTIFY_CLIENT_ID
+        sync: false
+      - key: SPOTIFY_CLIENT_SECRET
+        sync: false

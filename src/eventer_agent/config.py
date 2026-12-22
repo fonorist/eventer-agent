@@ -51,6 +51,10 @@ class Settings:
     webhook_url: str | None = None
     webhook_secret: str | None = field(default=None, repr=False)
     port: int = DEFAULT_PORT
+    # S1, optional: the bot's Spotify app (developer.spotify.com). Both or neither; without
+    # them there are no music tools.
+    spotify_client_id: str | None = None
+    spotify_client_secret: str | None = field(default=None, repr=False)
 
     def require_hosted(self) -> tuple[str, str]:
         """(public URL, secret) for `serve`, or ONE ConfigError listing everything missing.
@@ -179,6 +183,12 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     encryption_key = _require(env, "TOKEN_ENCRYPTION_KEY", HOW_TO_MAKE_ENCRYPTION_KEY)
     _check_encryption_key(encryption_key)
     webhook_url, webhook_secret = _webhook(env)
+    spotify_id, spotify_secret = _get(env, "SPOTIFY_CLIENT_ID"), _get(env, "SPOTIFY_CLIENT_SECRET")
+    if (spotify_id is None) != (spotify_secret is None):
+        raise ConfigError(
+            "Set both SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET (your app on "
+            "developer.spotify.com), or neither (no music tools)."
+        )
     log_level = (_get(env, "LOG_LEVEL") or "INFO").upper()
     if log_level not in LOG_LEVELS:
         raise ConfigError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}.")
@@ -195,4 +205,6 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         webhook_url=webhook_url,
         webhook_secret=webhook_secret,
         port=_port(env),
+        spotify_client_id=spotify_id,
+        spotify_client_secret=spotify_secret,
     )

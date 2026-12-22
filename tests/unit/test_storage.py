@@ -77,7 +77,17 @@ def test_only_the_bots_own_tables_are_created(engine: Engine) -> None:
 
     # Assert
     assert (tables, "user" in SQLModel.metadata.tables) == (
-        ["answercost", "pendingaction", "person", "personlang", "signup", "turn"],
+        [
+            "answercost",
+            "eventplaylist",
+            "eventtrack",
+            "pendingaction",
+            "person",
+            "personlang",
+            "signup",
+            "spotifylink",
+            "turn",
+        ],
         True,
     )
 

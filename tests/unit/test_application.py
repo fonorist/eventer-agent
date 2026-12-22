@@ -84,6 +84,7 @@ def test_handlers_and_the_front_desk_are_registered() -> None:
         "help": handlers.help_command,
         "reset": handlers.reset,
         "forget": handlers.forget,
+        "spotify": handlers.spotify,
     }, "commands"
     assert (texts, taps, app.bot_data[handlers.FRONT], list(app.error_handlers)) == (
         [handlers.chat, handlers.not_text],

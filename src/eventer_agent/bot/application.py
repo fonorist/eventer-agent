@@ -88,6 +88,8 @@ def build_application(telegram_token: str, front: Front) -> Application:
     # /reset in a group (who may restart the group's memory?) is B3's decision.
     app.add_handler(CommandHandler("reset", handlers.reset, filters=PRIVATE))
     app.add_handler(CommandHandler("forget", handlers.forget, filters=PRIVATE))
+    # Not in the menu: only the host uses it, once.
+    app.add_handler(CommandHandler("spotify", handlers.spotify, filters=PRIVATE))
     app.add_handler(CallbackQueryHandler(handlers.tapped, pattern=handlers.TAPS))
     app.add_handler(MessageHandler(PRIVATE_TEXT, handlers.chat))
     app.add_handler(MessageHandler(PRIVATE_NOT_TEXT, handlers.not_text))

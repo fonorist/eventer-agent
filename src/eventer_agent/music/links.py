@@ -1,0 +1,173 @@
+"""What song a guest means: a name ("Despacito"), or a link from a music service.
+
+- a Spotify track link (or spotify:track:<id>) is used as it is;
+- a YouTube link: its title from YouTube's oEmbed (no key needed);
+- Apple Music, Yandex Music, Deezer, SoundCloud, Shazam: the page's og:title;
+then the title is cleaned ("(Official Video)", "on Apple Music"...) and searched on
+Spotify. Only these sites are ever fetched (SECURITY: a guest's link must not make the
+bot fetch anything else - no internal addresses, no redirects to other hosts), with a
+short timeout and a size cap.
+"""
+
+import html
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Literal
+from urllib.parse import urljoin, urlsplit
+
+import httpx2
+
+FETCH_SECONDS = 6.0
+MAX_PAGE_BYTES = 512_000
+MAX_REDIRECTS = 3
+MAX_QUERY = 200
+
+SPOTIFY_TRACK = re.compile(
+    r"(?:https?://open\.spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2,4})?/)?track/|spotify:track:)"
+    r"([A-Za-z0-9]{22})"
+)
+SPOTIFY_HOSTS = frozenset({"open.spotify.com", "spotify.link", "spotify.app.link"})
+YOUTUBE_HOSTS = frozenset(
+    {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+)
+PAGE_HOSTS = frozenset(
+    {
+        "music.apple.com",
+        "music.yandex.ru",
+        "music.yandex.com",
+        "music.yandex.by",
+        "music.yandex.kz",
+        "deezer.com",
+        "www.deezer.com",
+        "link.deezer.com",
+        "deezer.page.link",
+        "soundcloud.com",
+        "m.soundcloud.com",
+        "on.soundcloud.com",
+        "shazam.com",
+        "www.shazam.com",
+    }
+)
+URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+OG_TITLE = re.compile(
+    r"<meta[^>]+(?:property|name)=[\"']og:title[\"'][^>]*content=[\"']([^\"']+)[\"']"
+    r"|<meta[^>]+content=[\"']([^\"']+)[\"'][^>]*(?:property|name)=[\"']og:title[\"']",
+    re.IGNORECASE,
+)
+HTML_TITLE = re.compile(r"<title[^>]*>([^<]+)</title>", re.IGNORECASE)
+# Words in brackets that are about the video, not the song
+NOISE_IN_BRACKETS = re.compile(
+    r"[\(\[][^\)\]]*\b(official|video|audio|lyrics?|lyric video|visualizer|hd|4k|hq|clip|"
+    r"клип|премьера|mv)\b[^\)\]]*[\)\]]",
+    re.IGNORECASE,
+)
+SITE_TAILS = re.compile(
+    r"\s*(?:[-|–—]\s*(?:YouTube|YouTube Music|SoundCloud|Deezer|Shazam|Яндекс Музыка)"
+    r"|\bon Apple Music|\bon Deezer|\bon SoundCloud|\bon Shazam)\s*$",
+    re.IGNORECASE,
+)
+
+Problem = Literal["not_a_song", "unknown_site", "no_title", "empty"]
+FetchTitle = Callable[[str], Awaitable[str | None]]
+
+
+@dataclass(frozen=True)
+class Song:
+    """A Spotify track id, or words to search for."""
+
+    spotify_id: str | None = None
+    query: str | None = None
+
+
+def host_of(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower()
+
+
+def clean_title(title: str) -> str:
+    """A page or video title -> words Spotify search finds the song by."""
+    text = html.unescape(" ".join(title.split()))
+    text = SITE_TAILS.sub("", text)
+    text = NOISE_IN_BRACKETS.sub(" ", text)
+    text = re.sub(r"\s+by\s+", " ", text)  # "Song by Artist" (Apple, SoundCloud)
+    text = re.sub(r"\s*[-–—|:]\s*", " ", text)  # "Artist - Song" -> "Artist Song"
+    return " ".join(text.split())[:MAX_QUERY]
+
+
+async def read_song(text: str, fetch_title: FetchTitle) -> Song | Problem:
+    """What `text` (a guest's words or link) asks for."""
+    if match := SPOTIFY_TRACK.search(text):
+        return Song(spotify_id=match.group(1))
+    url_match = URL.search(text)
+    if url_match is None:
+        query = " ".join(text.split())[:MAX_QUERY]
+        return Song(query=query) if query else "empty"
+    url = url_match.group(0).rstrip(".,!?)")
+    host = host_of(url)
+    if host in SPOTIFY_HOSTS:
+        return "not_a_song"  # an album, a playlist, an artist - or a short link we don't open
+    if host not in YOUTUBE_HOSTS and host not in PAGE_HOSTS:
+        words = " ".join(URL.sub(" ", text).split())  # "Despacito <odd link>": the words
+        return Song(query=words[:MAX_QUERY]) if words else "unknown_site"
+    title = await fetch_title(url)
+    query = clean_title(title) if title else ""
+    return Song(query=query) if query else "no_title"
+
+
+MakeHttp = Callable[[], httpx2.AsyncClient]
+
+
+def network_http() -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(timeout=FETCH_SECONDS, follow_redirects=False)
+
+
+class LinkReader:
+    """Reads a music link's title from the allowed sites only."""
+
+    def __init__(self, make_http: MakeHttp = network_http) -> None:
+        self._make_http = make_http
+
+    async def title(self, url: str) -> str | None:
+        """None when the site gives no title (or refuses, or is slow). Never raises for a
+        network problem: a link we can't read is just "no title"."""
+        try:
+            if host_of(url) in YOUTUBE_HOSTS:
+                return await self._youtube(url)
+            return await self._page_title(url)
+        except (httpx2.HTTPError, ValueError, UnicodeError):
+            return None
+
+    async def _youtube(self, url: str) -> str | None:
+        watch = url.replace("music.youtube.com", "www.youtube.com", 1)
+        async with self._make_http() as http:
+            response = await http.get(
+                "https://www.youtube.com/oembed", params={"url": watch, "format": "json"}
+            )
+        if response.status_code != 200:
+            return None
+        title = response.json().get("title")
+        return title if isinstance(title, str) else None
+
+    async def _page_title(self, url: str) -> str | None:
+        async with self._make_http() as http:
+            for _ in range(MAX_REDIRECTS + 1):
+                if host_of(url) not in PAGE_HOSTS or urlsplit(url).scheme != "https":
+                    return None  # a redirect off the allowed sites (or to plain http)
+                async with http.stream("GET", url, headers={"User-Agent": "Mozilla/5.0"}) as r:
+                    if r.is_redirect:
+                        url = urljoin(url, r.headers.get("location", ""))
+                        continue
+                    if r.status_code != 200:
+                        return None
+                    page = b""
+                    async for chunk in r.aiter_bytes():
+                        page += chunk
+                        if len(page) >= MAX_PAGE_BYTES:
+                            break
+                text = page[:MAX_PAGE_BYTES].decode("utf-8", errors="replace")
+                if match := OG_TITLE.search(text):
+                    return match.group(1) or match.group(2)
+                if match := HTML_TITLE.search(text):
+                    return match.group(1)
+                return None
+        return None

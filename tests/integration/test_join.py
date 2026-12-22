@@ -81,6 +81,7 @@ def _desk(
     join_gateway: McpGateway | None = None,
     now: Callable[[], float] = time.time,
     daily_limit: int = 60,
+    **front_options: Any,
 ) -> Desk:
     claude = claude or ScriptedClaude([])
     accounts = DbAccounts(engine, TokenBox(key))
@@ -98,6 +99,7 @@ def _desk(
         daily_limit=daily_limit,
         today=lambda: TODAY,
         now=now,
+        **front_options,
     )
     return Desk(front, accounts, history, claude)
 

@@ -112,8 +112,14 @@ class Texts:
     menu_money: str
     menu_santa: str
     menu_guests: str
+    menu_music: str
     menu_help: str
     menu_placeholder: str  # grey hint in the empty input field, at most 64 characters
+    # /spotify (S1): only the host, once - connects his Spotify for the party playlists
+    spotify_connect: str  # {url}
+    spotify_only_host: str
+    spotify_not_set_up: str
+    spotify_hosted_only: str
     # The bot's profile, set at startup (bot/application.py)
     about: str  # the short text on the bot's profile, at most 120 characters
     description: str  # what people see before they press Start, at most 512 characters
@@ -247,8 +253,17 @@ EN = Texts(
     menu_money="💰 Debts",
     menu_santa="🎅 Santa",
     menu_guests="👥 Guests",
+    menu_music="🎵 Music",
     menu_help="❓ Help",
     menu_placeholder="e.g. add milk · pizza 200 for all",
+    spotify_connect=(
+        "Open this link to connect your Spotify (once, valid for 15 minutes):\n{url}\n\n"
+        "After that, guests can ask me for songs, and I make one playlist per event in your "
+        "account."
+    ),
+    spotify_only_host="Only the party's host connects Spotify. Just ask me for a song!",
+    spotify_not_set_up="Spotify isn't set up on this bot yet (SPOTIFY_CLIENT_ID / SECRET).",
+    spotify_hosted_only="Connecting Spotify only works on the hosted bot (it needs its web page).",
     about="Party planner: who brings what, the shopping list, shared expenses, Secret Santa.",
     description=(
         "I help friends plan a party: who brings what, the shopping list, shared expenses "
@@ -368,8 +383,16 @@ HE = Texts(
     menu_money="💰 חובות",
     menu_santa="🎅 סנטה",
     menu_guests="👥 אורחים",
+    menu_music="🎵 מוזיקה",
     menu_help="❓ עזרה",
     menu_placeholder="למשל: תוסיף חלב · פיצה 200 לכולם",
+    spotify_connect=(
+        "פתחו את הקישור כדי לחבר את הספוטיפיי שלכם (פעם אחת, תקף ל-15 דקות):\n{url}\n\n"
+        "אחרי זה האורחים יוכלו לבקש ממני שירים, ואני אצור פלייליסט לכל אירוע בחשבון שלכם."
+    ),
+    spotify_only_host="רק מארח המסיבה מחבר את ספוטיפיי. פשוט בקשו ממני שיר!",
+    spotify_not_set_up="ספוטיפיי עוד לא מוגדר בבוט הזה (SPOTIFY_CLIENT_ID / SECRET).",
+    spotify_hosted_only="חיבור ספוטיפיי עובד רק בבוט שרץ בשרת (הוא צריך את דף האינטרנט שלו).",
     about="מתכנן מסיבות: מי מביא מה, רשימת קניות, הוצאות משותפות, סנטה סודי.",
     description=(
         "אני עוזר לחברים לתכנן מסיבה: מי מביא מה, רשימת הקניות, הוצאות משותפות ומי חייב "
@@ -513,8 +536,21 @@ RU = Texts(
     menu_money="💰 Долги",
     menu_santa="🎅 Санта",
     menu_guests="👥 Гости",
+    menu_music="🎵 Музыка",
     menu_help="❓ Помощь",
     menu_placeholder="напр. добавь молоко · пицца 200 на всех",
+    spotify_connect=(
+        "Открой ссылку, чтобы подключить свой Spotify (один раз, действует 15 минут):\n"
+        "{url}\n\nПосле этого гости смогут просить у меня песни, а я сделаю плейлист для "
+        "каждого события в твоём аккаунте."
+    ),
+    spotify_only_host=(
+        "Spotify подключает только организатор вечеринки. Просто попроси у меня песню!"
+    ),
+    spotify_not_set_up="Spotify в этом боте ещё не настроен (SPOTIFY_CLIENT_ID / SECRET).",
+    spotify_hosted_only=(
+        "Подключить Spotify можно только в боте на сервере (нужна его веб-страница)."
+    ),
     about="Планировщик вечеринок: кто что приносит, список покупок, общие расходы, Тайный Санта.",
     description=(
         "Помогаю друзьям планировать вечеринку: кто что приносит, список покупок, общие "
@@ -529,8 +565,15 @@ TEXTS: dict[Lang, Texts] = {"en": EN, "he": HE, "ru": RU}
 
 
 def menu_labels(texts: Texts) -> tuple[str, ...]:
-    """The five menu buttons, in keyboard order (three, then two)."""
-    return (texts.menu_list, texts.menu_money, texts.menu_santa, texts.menu_guests, texts.menu_help)
+    """The six menu buttons, in keyboard order (two rows of three)."""
+    return (
+        texts.menu_list,
+        texts.menu_money,
+        texts.menu_santa,
+        texts.menu_guests,
+        texts.menu_music,
+        texts.menu_help,
+    )
 
 
 # Every menu button's text in every language: never a name (front.py), and the ones
@@ -543,6 +586,12 @@ MENU_LABELS: frozenset[str] = frozenset(
 # tools are never shown. A test checks every changing tool of the real server is here.
 TOOL_WORDS: dict[str, dict[Lang, str]] = {
     "add_expense": {"en": "add an expense", "he": "הוספת הוצאה", "ru": "добавить расход"},
+    "music_add": {"en": "add a song", "he": "הוספת שיר", "ru": "добавить песню"},
+    "music_playlist": {
+        "en": "make the playlist",
+        "he": "יצירת הפלייליסט",
+        "ru": "создать плейлист",
+    },
     "add_item": {"en": "add an item", "he": "הוספת פריט", "ru": "добавить пункт"},
     "claim_item": {"en": "take an item", "he": "לקיחת פריט", "ru": "взять пункт"},
     "create_event": {"en": "create the event", "he": "יצירת האירוע", "ru": "создать событие"},

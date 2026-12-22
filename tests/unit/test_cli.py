@@ -80,7 +80,17 @@ def test_build_front_creates_the_tables_and_connects_nothing_else(tmp_path: Path
     tables = inspect(create_engine(url)).get_table_names()
     assert (isinstance(front, Front), sorted(tables)) == (
         True,
-        ["answercost", "pendingaction", "person", "personlang", "signup", "turn"],
+        [
+            "answercost",
+            "eventplaylist",
+            "eventtrack",
+            "pendingaction",
+            "person",
+            "personlang",
+            "signup",
+            "spotifylink",
+            "turn",
+        ],
     )
 
 
@@ -130,7 +140,9 @@ def test_run_refuses_the_hosted_bots_token(
     # Arrange
     polled: list[str] = []
     monkeypatch.setattr(cli, "check_telegram", _telegram("https://eventer-agent.onrender.com/x"))
-    monkeypatch.setattr(cli, "build_front", lambda settings, bot_username: "front")
+    monkeypatch.setattr(
+        cli, "build_front", lambda settings, bot_username: SimpleNamespace(spotify_connect=None)
+    )
     monkeypatch.setattr(cli, "build_application", lambda token, front: polled.append("built"))
 
     # Act
@@ -276,7 +288,9 @@ def test_serve_wires_the_web_app_and_listens_on_port(monkeypatch: pytest.MonkeyP
     served: list[tuple[Any, str, int, Any]] = []
     monkeypatch.setattr(cli, "setup_logging", lambda settings: None)
     monkeypatch.setattr(cli, "check_telegram", _telegram("https://bot.example/telegram/webhook"))
-    monkeypatch.setattr(cli, "build_front", lambda settings, bot_username: "front")
+    monkeypatch.setattr(
+        cli, "build_front", lambda settings, bot_username: SimpleNamespace(spotify_connect=None)
+    )
     monkeypatch.setattr(cli, "build_application", lambda token, front: "application")
 
     def run(app: Any, *, host: str, port: int, log_config: Any, **options: Any) -> None:

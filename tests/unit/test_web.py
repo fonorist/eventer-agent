@@ -378,3 +378,49 @@ async def test_keep_warm_pings_at_once_then_again_and_again() -> None:
 
     # Assert - the first ping right away, more after
     assert len(pings) >= 3 and set(pings) == {"http://mcp/health"}
+
+
+class FakeConnect:
+    def __init__(self, ok: bool) -> None:
+        self.ok = ok
+        self.asked: list[tuple[str | None, str | None]] = []
+
+    async def finish(self, code: str | None, state: str | None) -> bool:
+        self.asked.append((code, state))
+        return self.ok
+
+
+@pytest.mark.parametrize(
+    ("ok", "status", "says"), [(True, 200, "connected"), (False, 400, "again")]
+)
+async def test_spotify_sends_the_host_back_to_the_callback_page(
+    ok: bool, status: int, says: str
+) -> None:
+    # Arrange
+    application, warm, connect = FakeApplication(), FakeKeepWarm(), FakeConnect(ok)
+    web = build_web_app(
+        application,  # type: ignore[arg-type]
+        public_url=PUBLIC,
+        secret=SECRET,
+        keep_warm=warm,  # type: ignore[arg-type]
+        spotify_connect=connect,  # type: ignore[arg-type]
+    )
+
+    # Act
+    async with _running(web) as http:
+        page = await http.get("/spotify/callback", params={"code": "c", "state": "s"})
+
+    # Assert
+    with check:
+        assert (page.status_code, says in page.text) == (status, True)
+    with check:
+        assert connect.asked == [("c", "s")]
+
+
+async def test_without_spotify_the_callback_page_doesnt_exist() -> None:
+    web, _, _ = _app()
+
+    async with _running(web) as http:
+        page = await http.get("/spotify/callback", params={"code": "c", "state": "s"})
+
+    assert page.status_code == 404
