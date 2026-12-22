@@ -71,7 +71,7 @@ PROBLEMS: dict[Problem | str, str] = {
     "the 🎵 link shows the playlist.",
     "not_theirs": "Only the guest who added that song, or the host, can take it out.",
     "playlist_stuck": "Spotify refuses changes to this party's playlist although it's still "
-    "there. Tell the host to check it in Spotify (or send /spotify again).",
+    "there. Tell the host to check it in Spotify.",
     "which_one": "More than one song fits that - ask which one (see candidates).",
     "spotify_slow_remove": "Spotify was too slow, and the song MAY already be gone. Ask the "
     "person to check the playlist before asking again.",
@@ -309,6 +309,8 @@ class MusicDesk:
                 session.exec(select(EventTrack).where(EventTrack.event_id == event_id)).all()
             ),
         )
+        if removed_by is None:  # nobody known: NULL rows are /forget-cleared, never "theirs"
+            return {"error": PROBLEMS["nothing_to_remove"]}
         own = [row for row in rows if row.added_by == removed_by]
         if not song_text.strip():  # "the last one I added": their OWN, the host's too
             if not own:
@@ -319,6 +321,7 @@ class MusicDesk:
             if not named:
                 return {"error": PROBLEMS["no_such_song"]}
             if not is_host:  # a guest can only take out their own: offer only those
+                # none of theirs: keep one, only so the check below says "not theirs"
                 named = [row for row in named if row.added_by == removed_by] or named[:1]
             exact = [row for row in named if _title_words(row) == set(words(song_text)) - FILLER]
             if len(named) > 1 and len(exact) == 1:  # "love story" beats "Love"

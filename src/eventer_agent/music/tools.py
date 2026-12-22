@@ -126,7 +126,6 @@ class MusicTools:
     ) -> ToolOutcome:
         """Never raises: a problem is an error result Claude can explain. `sender`: the
         asking guest's Telegram id - who added a song (cleared by their /forget)."""
-        who = sender
         event_id = arguments.get("event_id")
         if not isinstance(event_id, str) or not event_id:
             return ToolOutcome("event_id is required.", True)
@@ -144,14 +143,14 @@ class MusicTools:
                 if not isinstance(song, str) or not song.strip():
                     return ToolOutcome("song is required.", True)
                 result = await self._desk.add(
-                    event_id=event_id, title=title, song_text=song[:MAX_SONG], added_by=who
+                    event_id=event_id, title=title, song_text=song[:MAX_SONG], added_by=sender
                 )
             elif name == REMOVE:
                 song = arguments.get("song")
                 result = await self._desk.remove(
                     event_id=event_id,
                     song_text=song[:MAX_SONG] if isinstance(song, str) else "",
-                    removed_by=who,
+                    removed_by=sender,
                     is_host=_is_host(event.text),
                 )
             else:

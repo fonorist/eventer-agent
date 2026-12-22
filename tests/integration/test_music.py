@@ -1572,3 +1572,24 @@ async def test_a_whole_title_beats_a_shorter_one(agent_db: Engine) -> None:
         "Love Story – Taylor Swift",
         [("pl1", story.uri)],
     )
+
+
+@pytest.mark.parametrize("song", ["", "Gasolina"], ids=["the last one", "by name"])
+async def test_no_sender_removes_nothing(agent_db: Engine, song: str) -> None:
+    """Review: with no sender, songs of people who used /forget (NULL) counted as "theirs"."""
+    # Arrange - Gasolina's adder used /forget
+    desk, spotify = await _with_songs(agent_db)
+    with Session(agent_db) as session:
+        from eventer_agent.db import EventTrack
+
+        row = session.get(EventTrack, ("evt_1", GASOLINA.id))
+        assert row is not None
+        row.added_by = None
+        session.add(row)
+        session.commit()
+
+    # Act
+    result = await desk.remove(event_id="evt_1", song_text=song, removed_by=None, is_host=False)
+
+    # Assert
+    assert (result, spotify.removed) == ({"error": PROBLEMS["nothing_to_remove"]}, [])
