@@ -173,8 +173,16 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   "weird"). Taps are plain messages, so answers stay visible. A menu button, a command, /start
   or /help drops the draft; Cancel and Create bring the menu back. The time goes into the
   event's notes (eventer-mcp has no time field).
+- eventer-mcp calls live in `hosting/desk.py` (HostDesk: my_events, invite, money, create) with
+  plain results; Front only routes and builds replies. ✅ Create marks the draft "sent" BEFORE
+  create_event goes out; no answer = "it MAY be made, check first" (never "try again"); only a
+  refusal keeps the draft. A draft is per PERSON in a chat (like Confirm, for groups); a
+  question ("?") ends it and goes to Claude.
 - 💰 is written from list_expenses + settle_up (`hosting/money.py`) - Claude retelling debts could
-  flip a direction. Money changes still go through ✅ Confirm as before.
+  flip a direction. Directions are WORDS, never arrows ("→" isn't mirrored in a Hebrew line and
+  reads backwards), and each line starts with its language's direction mark. Coming events
+  first; a refused event is left out, not the whole answer. Money changes still go through ✅
+  Confirm as before.
 - The bot's buttons are built from what the bot knows (a tool's result), never from Claude's words
   alone: the 📤 Share button needs the code create_invite made in that answer.
 

@@ -2,8 +2,13 @@
 step by step, 🔗 Invite, and 💰 written by the bot. No Claude in any of them."""
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import date
 from typing import Any
 
+import httpx2
 import pytest
 from pytest_check import check
 from sqlalchemy import Engine
@@ -11,7 +16,11 @@ from sqlalchemy import Engine
 from eventer_agent.agent.texts import EN
 from eventer_agent.front import Reply
 from eventer_agent.gateway.admin import AdminClient
-from eventer_agent.gateway.mcp_client import McpGateway
+from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
+from eventer_agent.hosting import new_event
+from eventer_agent.hosting.desk import HostDesk
+from eventer_agent.hosting.money import money_view
+from eventer_agent.hosting.new_event import DbDrafts
 from tests.fakes import ScriptedClaude, says
 from tests.integration.test_join import (
     DANA,
@@ -261,16 +270,16 @@ async def test_money_shows_the_servers_numbers_without_claude(
     # Assert
     with check:
         assert reply.text == (
-            "💰 New Year party\n"
+            "\u200e💰 New Year party\n"
             "Expenses:\n"
-            "• Pizza — ₪200 — George\n"
+            "\u200e• Pizza — ₪200, paid by George\n"
             "Total: ₪200\n"
             "\n"
             "Already paid back:\n"
-            "• Dana → George ₪70\n"
+            "\u200e• Dana paid George ₪70\n"
             "\n"
             "Who pays whom:\n"
-            "• Dana → George ₪30"
+            "\u200e• Dana pays George ₪30"
         )
     with check:
         assert len(desk.claude.requests) == calls_before
@@ -286,4 +295,262 @@ async def test_money_without_expenses_says_how_to_add_one(
 
     reply = await desk.front.on_text(_george(), EN.menu_money)
 
-    assert reply.text == f"💰 New Year party\n{EN.money_no_expenses}"
+    assert reply.text == f"\u200e💰 New Year party\n{EN.money_no_expenses}"
+
+
+# --- review fixes (PR #19) ---------------------------------------------------------------
+
+
+class LosesCreate(McpGateway):
+    """create_event HAPPENS on the server, but its answer never arrives (every time)."""
+
+    def __init__(self, real: McpGateway) -> None:
+        self._real = real
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[Any]:
+        async with self._real.connect(token) as session:
+            yield _LosesCreateAnswer(session)
+
+
+class _LosesCreateAnswer:
+    def __init__(self, session: McpSession) -> None:
+        self._session = session
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> ToolOutcome:
+        outcome = await self._session.call(name, arguments)
+        if name == "create_event":
+            raise httpx2.ReadTimeout("the answer was lost")
+        return outcome
+
+
+async def _to_create(desk: Desk) -> None:
+    """George's draft, every step answered: one tap from ✅ Create."""
+    await desk.front.on_new_event(_george())
+    for answer in ("BBQ", "31.12", EN.ev_skip, EN.ev_skip, EN.ev_skip):
+        await desk.front.on_text(_george(), answer)
+
+
+async def test_a_lost_answer_to_create_never_makes_the_event_twice(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: the draft stayed at Create after a dropped connection, so a second tap made
+    a second event. Now it's marked sent BEFORE the call, and no answer = "it MAY be made"."""
+    # Arrange - George signs up on the real gateway; the desk's create answers get lost
+    desk = _desk(
+        agent_db, admin, gateway, ScriptedClaude([says("ok")]), join_gateway=LosesCreate(gateway)
+    )
+    await _sign_up(desk, OWNER, "George")
+    await _to_create(desk)
+
+    # Act - Create, then Create again
+    first = await desk.front.on_text(_george(), EN.ev_create)
+    second = await desk.front.on_text(_george(), EN.ev_create)
+
+    # Assert - "may have been made", never "try again"; ONE event on the server
+    with check:
+        assert first == Reply(EN.ev_maybe_created, menu=True, host=True)
+    with check:
+        assert second.text == "ok"  # no draft any more: a normal message for Claude
+    with check:
+        assert [e["title"] for e in await _events(gateway, await _token(desk, OWNER))] == ["BBQ"]
+
+
+async def test_a_draft_cut_off_while_sent_says_it_may_be_made(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - a restart cut Create off: the draft is left "sent"
+    desk = _desk(agent_db, admin, gateway)
+    await _sign_up(desk, OWNER, "George")
+    await _to_create(desk)
+    drafts = DbDrafts(agent_db)
+    draft = await drafts.get(OWNER, OWNER)
+    assert draft is not None
+    await drafts.save(replace(draft, step="sent"))
+
+    # Act
+    reply = await desk.front.on_text(_george(), EN.ev_create)
+
+    # Assert - nothing made again; the draft is gone
+    with check:
+        assert reply.text == EN.ev_maybe_created
+    with check:
+        assert await _events(gateway, await _token(desk, OWNER)) == []
+    with check:
+        assert await drafts.get(OWNER, OWNER) is None
+
+
+async def test_a_question_ends_an_open_draft(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: a forgotten draft made "who brings cola?" the event's title."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway, ScriptedClaude([says("Dana brings cola.")]))
+    await _sign_up(desk, OWNER, "George")
+    await desk.front.on_new_event(_george())
+
+    # Act
+    reply = await desk.front.on_text(_george(), "who brings cola?")
+
+    # Assert
+    assert (reply.text, await DbDrafts(agent_db).get(OWNER, OWNER)) == ("Dana brings cola.", None)
+
+
+async def test_a_draft_is_one_persons_even_in_the_same_chat(agent_db: Engine) -> None:
+    """Review: keyed by chat alone, anyone's text in a group (B3) would answer it."""
+    # Arrange
+    drafts = DbDrafts(agent_db)
+    await drafts.save(new_event.start(chat_id=-100, user_id=OWNER, lang="en"))
+
+    # Act + Assert
+    with check:
+        assert await drafts.get(-100, DANA) is None
+    with check:
+        assert (await drafts.get(-100, OWNER)) is not None
+    await drafts.forget(OWNER)
+    with check:
+        assert await drafts.get(-100, OWNER) is None
+
+
+def test_hebrew_money_lines_say_the_direction_in_words() -> None:
+    """Review: "• סקמ → הנד" shows the arrow the other way round in a Hebrew line."""
+    # Arrange
+    spent = {
+        "expenses": [{"description": "פיצה", "amount": "₪200.00", "paid_by": "דנה"}],
+        "payments": [{"from_name": "מקס", "to_name": "דנה", "amount": "₪50.00"}],
+        "total": "₪200.00",
+    }
+    settle = {"transfers": [{"payer": "מקס", "payee": "דנה", "amount": "₪50.00"}]}
+
+    # Act
+    view = money_view("מסיבה", spent, settle, "he")
+
+    # Assert - no arrow; who pays / who gets it named; every line starts right to left
+    lines = view.split("\n")
+    with check:
+        assert "→" not in view and "←" not in view
+    with check:
+        assert lines[-1] == "\u200f• משלם/ת: מקס, מקבל/ת: דנה, ₪50"
+    with check:
+        assert all(line.startswith("\u200f") for line in lines if line.startswith(("\u200f", "•")))
+
+
+async def test_a_refused_event_is_left_out_of_money_not_the_whole_answer(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - two events; the server refuses the second one's expenses
+    desk = _desk(agent_db, admin, gateway, join_gateway=RefusesExpensesOf("BBQ", gateway))
+    token, _ = await _owner_with_event(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        await mcp.call("create_event", {"title": "BBQ", "date": "2027-01-15"})
+
+    # Act
+    reply = await desk.front.on_text(_george(), EN.menu_money)
+
+    # Assert - the good one is there, the refused one left out
+    with check:
+        assert "New Year party" in reply.text
+    with check:
+        assert "BBQ" not in reply.text
+
+
+class RefusesExpensesOf(McpGateway):
+    """The real server, but list_expenses of the event called `title` is refused."""
+
+    def __init__(self, title: str, real: McpGateway) -> None:
+        self.title, self._real = title, real
+        self.ids: set[str] = set()  # learned from list_my_events (connections differ)
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[Any]:
+        async with self._real.connect(token) as session:
+            yield _Refuses(self, session)
+
+
+class _Refuses:
+    def __init__(self, owner: RefusesExpensesOf, session: McpSession) -> None:
+        self._owner, self._session = owner, session
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> ToolOutcome:
+        outcome = await self._session.call(name, arguments)
+        if name == "list_my_events":
+            events = json.loads(outcome.text)["events"]
+            self._owner.ids |= {e["id"] for e in events if e["title"] == self._owner.title}
+        if name == "list_expenses" and arguments.get("event_id") in self._owner.ids:
+            return ToolOutcome(text="refused", is_error=True)
+        return outcome
+
+
+class _Listed:
+    """A fake session: three events out of order, every money call answered empty."""
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> ToolOutcome:
+        if name == "list_my_events":
+            events = [
+                {"id": f"evt_{d}", "title": f"T{d}", "date": d, "my_role": "guest"}
+                for d in ("2026-01-01", "2027-01-15", "2026-12-31")
+            ]
+            return ToolOutcome(json.dumps({"events": events}), False)
+        if name == "settle_up":
+            return ToolOutcome(json.dumps({"transfers": []}), False)
+        return ToolOutcome(json.dumps({"expenses": [], "payments": [], "total": "₪0.00"}), False)
+
+
+class ListedGateway(McpGateway):
+    def __init__(self) -> None:
+        pass
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[Any]:
+        yield _Listed()
+
+
+async def test_money_shows_coming_events_first_then_past_ones() -> None:
+    # Act
+    view = await HostDesk(ListedGateway()).money("tok", "en", date(2026, 12, 12))
+
+    # Assert - Dec 31, then Jan 15, then the past one
+    assert view is not None
+    titles = [line.split("💰 ")[1] for line in view.split("\n") if "💰" in line]
+    assert titles == ["T2026-12-31", "T2027-01-15", "T2026-01-01"]
+
+
+class SeesTheDraft(McpGateway):
+    """Records the draft's step at the moment create_event goes out."""
+
+    def __init__(self, real: McpGateway, drafts: DbDrafts) -> None:
+        self._real, self.drafts = real, drafts
+        self.step_when_sent: str | None = None
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[Any]:
+        async with self._real.connect(token) as session:
+            yield _SeesTheDraft(self, session)
+
+
+class _SeesTheDraft:
+    def __init__(self, owner: SeesTheDraft, session: McpSession) -> None:
+        self._owner, self._session = owner, session
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> ToolOutcome:
+        if name == "create_event":
+            draft = await self._owner.drafts.get(OWNER, OWNER)
+            self._owner.step_when_sent = draft.step if draft else None
+        return await self._session.call(name, arguments)
+
+
+async def test_the_draft_is_marked_sent_before_create_goes_out(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """A restart during the call must find "sent", never "confirm" (it could make it twice)."""
+    # Arrange
+    seen = SeesTheDraft(gateway, DbDrafts(agent_db))
+    desk = _desk(agent_db, admin, gateway, join_gateway=seen)
+    await _sign_up(desk, OWNER, "George")
+    await _to_create(desk)
+
+    # Act
+    created = await desk.front.on_text(_george(), EN.ev_create)
+
+    # Assert
+    assert (seen.step_when_sent, created.text) == ("sent", EN.ev_created.format(title="BBQ"))
