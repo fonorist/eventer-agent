@@ -104,6 +104,7 @@ class Conversation:
                     history=await self.history.messages(incoming.chat_id),
                     turn=turn,
                     progress=progress,
+                    sender=incoming.user_id,
                 )
         except Exception as error:
             return await self._failed(incoming, turn, progress, error)

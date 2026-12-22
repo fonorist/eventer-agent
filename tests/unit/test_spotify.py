@@ -311,3 +311,32 @@ async def test_spotifys_reason_is_kept_cleaned_and_short() -> None:
     # Assert
     reason = raised.value.reason
     assert reason.startswith("Insufficient client scope script") and len(reason) == 120
+
+
+@pytest.mark.parametrize(("status", "exists"), [(200, True), (404, False)])
+async def test_a_playlist_is_checked_with_a_get(status: int, exists: bool) -> None:
+    # Arrange
+    spotify, seen = _spotify(lambda r: httpx2.Response(status, json={"id": "pl1"}))
+
+    # Act
+    found = await spotify.playlist_exists("acc", "pl1")
+
+    # Assert
+    assert (found, seen[0].method, seen[0].url.path) == (exists, "GET", "/v1/playlists/pl1")
+
+
+async def test_any_other_trouble_checking_a_playlist_raises() -> None:
+    spotify, _ = _spotify(lambda r: httpx2.Response(502))
+
+    with pytest.raises(SpotifyError):
+        await spotify.playlist_exists("acc", "pl1")
+
+
+async def test_spotifys_reason_is_kept_only_for_4xx() -> None:
+    body = {"error": {"status": 500, "message": "Server trouble"}}
+    spotify, _ = _spotify(lambda r: httpx2.Response(500, json=body))
+
+    with pytest.raises(SpotifyError) as raised:
+        await spotify.search_tracks("acc", "x")
+
+    assert raised.value.reason == ""

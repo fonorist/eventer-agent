@@ -153,20 +153,31 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - Logs: `cli.NoErrorText` is on the root handler - any record with an exception keeps the first
   line of its format string (placeholders blanked) plus the error's type and place; its
   arguments, text and traceback are dropped. Records WITHOUT an exception are not touched, so
-  our own lines must still log errors by type and `where()`, never `%s` of an error.
+  our own lines must still log errors by type and `where()`, never `%s` of an error. The ONE
+  outside text allowed in logs: Spotify's `error.message` for its 4xx answers (`SpotifyError.reason`,
+  cleaned to plain characters, ≤ 120) - it says WHY Spotify refused ("Insufficient client scope"),
+  which nothing else can tell us. Never add another.
 - On Windows the working tree is CRLF; when inspecting from Linux use `git -c core.autocrlf=true status`.
 
 ## Music (S1, `music/`)
 
-- The bot's own tools (`music_add`, `music_playlist`) run in the bot, next to eventer-mcp's
-  (`Agent(local_tools=...)`, listed AFTER the server's tools so the list stays stable). Never
-  Confirm-first (George's choice: adding a song is harmless). `music_playlist` only reads.
+- The bot's own tools (`music_add`, `music_remove`, `music_playlist`) run in the bot, next to
+  eventer-mcp's (`Agent(local_tools=...)`, listed AFTER the server's tools so the list stays
+  stable). Never Confirm-first (George's choice: a song is harmless). `music_playlist` only reads.
+- `music_remove` runs at once, so it never guesses: the asked words must cover a song's WHOLE
+  title or one artist; several fits -> `candidates`, Claude asks. "The last one" is the sender's
+  OWN, the host's too. "Own songs only, the host any" is a rule kept ONLY in the bot
+  (`EventTrack.added_by` = the Telegram user id; eventer-mcp knows nothing of songs). The loop
+  passes local tools the sender's Telegram id, never their eventer token.
 - Who may use them is asked of eventer-mcp, never decided here: `get_event` as the GUEST (a
   member?) and as the HOST with his own token (the bot's owner in that party?). Music is only for
   the host's own parties - otherwise any guest's event would make public playlists in his Spotify.
 - Spotify acts as the host only: `/spotify` is owner-only; the login `state` is signed and expires;
   the refresh token is encrypted (`SpotifyLink`), the access token only in memory. Connecting again
-  forgets the old playlists (maybe another account).
+  with the SAME account (`GET /me`) keeps the playlists; another account forgets them.
+- A 404 on add/remove forgets a playlist only when `GET /playlists/{id}` is a 404 too (deleted
+  in Spotify) - a 404 from a changed endpoint must never erase who added what. Then the next song
+  makes a new one with the same name.
 - Guest links are fetched ONLY from the listed music sites, https only, redirects only within them,
   with a whole-fetch time limit and a size cap (`music/links.py`). Spotify share links are read for
   their first redirect, never followed. Never add a host without the same rules.

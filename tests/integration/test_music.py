@@ -76,6 +76,9 @@ class FakeSpotify:
     async def add(self, access: str, playlist_id: str, uri: str) -> None:
         self.added.append((playlist_id, uri))
 
+    async def playlist_exists(self, access: str, playlist_id: str) -> bool:
+        return True
+
     async def remove(self, access: str, playlist_id: str, uri: str) -> None:
         if self.fail:
             raise self.fail
@@ -1130,6 +1133,7 @@ async def test_a_failing_telegram_message_still_connects(agent_db: Engine) -> No
 # --- removing songs (George, 2026-12-22: guests their own, the host any) ------------------
 
 GASOLINA = Track("2RcbwKhRnBdpGOAGzbqFvW", "Gasolina", "Daddy Yankee")
+PERFECT = Track("0tgVpDi06FyKpA1z0VMD4v", "Perfect", "Ed Sheeran")
 
 
 async def _with_songs(agent_db: Engine) -> tuple[MusicDesk, FakeSpotify]:
@@ -1205,9 +1209,19 @@ async def test_the_host_removes_any_song(agent_db: Engine) -> None:
     [
         ("Bohemian Rhapsody", "dana", "no_such_song"),  # never added: never "the closest"
         ("", "nobody", "nothing_to_remove"),
-        ("Gasolina", "nobody", "nothing_to_remove"),
+        ("Gasolina", "nobody", "not_theirs"),
+        ("shape", "max", "no_such_song"),  # review: a loose word ("love") removed Love Story
+        ("the song", "dana", "no_such_song"),  # review: "the" removed Hey Jude
+        ("despa", "dana", "no_such_song"),
     ],
-    ids=["not added", "no songs of theirs", "named, but none of theirs"],
+    ids=[
+        "not added",
+        "no songs of theirs",
+        "named, but not theirs",
+        "one word of a title",
+        "filler words only",
+        "part of a word",
+    ],
 )
 async def test_nothing_is_removed_by_a_guess(
     agent_db: Engine, song: str, who: str, problem: str
@@ -1237,8 +1251,8 @@ async def test_no_answer_to_a_removal_may_have_happened(agent_db: Engine) -> Non
 async def test_the_loop_remembers_who_added_a_song_and_only_lets_them_remove_it(
     agent_db: Engine, gateway: McpGateway, new_user: NewUser
 ) -> None:
-    """Through the real loop and eventer-mcp: the sender is told apart by their token
-    (kept only as a hash)."""
+    """Through the real loop and eventer-mcp: the sender is their Telegram id (review: no
+    token, not even hashed, reaches the bot's own tools)."""
     # Arrange - George's party; Dana is a guest
     george, dana = await new_user("George"), await new_user("Dana")
     event_id = await _event(gateway, george)
@@ -1249,24 +1263,31 @@ async def test_the_loop_remembers_who_added_a_song_and_only_lets_them_remove_it(
     spotify = FakeSpotify()
     tools = MusicTools(await _connected(agent_db, spotify), gateway, _token_of(george))
 
-    async def answer(token: str, *steps: Any) -> Any:
+    async def answer(token: str, sender: int, *steps: Any) -> Any:
         claude = ScriptedClaude([*steps, says("ok")])
         agent = Agent(claude, gateway, model="claude-test", local_tools=tools)
-        await agent.answer(token=token, history=[], turn=_turn("x"), progress=Progress())
+        progress = Progress()
+        await agent.answer(
+            token=token, history=[], turn=_turn("x"), progress=progress, sender=sender
+        )
         return json.loads(last_tool_results(claude.requests[-1])[0]["content"])
 
     # Act - Dana adds; George (not the adder, but the event's HOST) removes it
-    await answer(dana, calls("music_add", event_id=event_id, song="Despacito"))
+    await answer(dana, 202, calls("music_add", event_id=event_id, song="Despacito"))
     with Session(agent_db) as session:
         from eventer_agent.db import EventTrack
 
         noted = session.get(EventTrack, (event_id, DESPACITO.id))
-    removed = await answer(george, calls("music_remove", event_id=event_id))
+    mine = await answer(george, 101, calls("music_remove", event_id=event_id))
+    removed = await answer(george, 101, calls("music_remove", event_id=event_id, song="despacito"))
 
-    # Assert - a hash, not the token; the host could take it out
+    # Assert - her Telegram id; "my last song" is the host's OWN (he has none); by name
+    # the host could take hers out
     assert noted is not None
     with check:
-        assert noted.added_by and dana not in noted.added_by and len(noted.added_by) == 32
+        assert noted.added_by == "202"
+    with check:
+        assert mine == {"error": PROBLEMS["nothing_to_remove"]}
     with check:
         assert noted.label == "Despacito – Luis Fonsi"
     with check:
@@ -1360,6 +1381,9 @@ class PlaylistDeleted(FakeSpotify):
             raise SpotifyError("remove", 404, "Resource not found")
         await super().remove(access, playlist_id, uri)
 
+    async def playlist_exists(self, access: str, playlist_id: str) -> bool:
+        return not (playlist_id == "pl1" and self.playlists_deleted)
+
     playlists_deleted: bool = False
 
 
@@ -1405,3 +1429,79 @@ async def test_removing_from_a_deleted_playlist_says_so(agent_db: Engine) -> Non
         assert result == {"error": PROBLEMS["playlist_gone"]}
     with check:
         assert await desk.playlist(event_id="evt_1") == {"no_playlist": PROBLEMS["no_playlist"]}
+
+
+async def test_the_hosts_last_song_is_his_own(agent_db: Engine) -> None:
+    """Review: for the host, "my last song" removed anyone's newest song."""
+    # Arrange - Dana's and Max's songs, then the host's Perfect
+    desk, spotify = await _with_songs(agent_db)
+    spotify.found["Perfect"] = PERFECT
+    await desk.add(event_id="evt_1", title="NY", song_text="Perfect", added_by="george")
+    spotify.found["Hey Jude"] = Track("0aym2LBJBk9DAYuHHutrIl", "Hey Jude", "The Beatles")
+    await desk.add(event_id="evt_1", title="NY", song_text="Hey Jude", added_by="max")
+
+    # Act - the host; a guest's song is the newest
+    result = await desk.remove(event_id="evt_1", song_text="", removed_by="george", is_host=True)
+
+    # Assert
+    assert (result.get("removed"), spotify.removed) == (
+        "Perfect – Ed Sheeran",
+        [("pl1", PERFECT.uri)],
+    )
+
+
+async def test_two_songs_by_one_name_ask_which(agent_db: Engine) -> None:
+    # Arrange - two Ed Sheeran songs
+    spotify = FakeSpotify(found={"Shape of You": OTHER, "Perfect": PERFECT})
+    desk = await _connected(agent_db, spotify)
+    for song in ("Shape of You", "Perfect"):
+        await desk.add(event_id="evt_1", title="NY", song_text=song, added_by="dana")
+
+    # Act
+    result = await desk.remove(
+        event_id="evt_1", song_text="ed sheeran", removed_by="dana", is_host=False
+    )
+
+    # Assert - nothing removed; Claude gets both to ask
+    assert (result, spotify.removed) == (
+        {
+            "error": PROBLEMS["which_one"],
+            "candidates": ["Shape of You – Ed Sheeran", "Perfect – Ed Sheeran"],
+        },
+        [],
+    )
+
+
+@pytest.mark.parametrize("act", ["add", "remove"])
+async def test_a_404_from_a_playlist_that_still_exists_forgets_nothing(
+    agent_db: Engine, act: str
+) -> None:
+    """Review: a 404 from a changed endpoint must not erase who added what. Only when
+    Spotify confirms the playlist is gone (GET 404 too) is it forgotten."""
+    # Arrange - every add/remove to pl1 is a 404, but the playlist is still there
+    spotify = PlaylistDeleted(found={"Shape of You": OTHER})
+    desk = await _connected(agent_db, spotify)
+    await desk.add(event_id="evt_1", title="NY", song_text="Despacito", added_by="dana")
+    spotify.playlists_deleted = True
+    spotify.playlist_exists = _exists  # type: ignore[method-assign]
+
+    # Act
+    if act == "add":
+        result = await desk.add(event_id="evt_1", title="NY", song_text="Shape of You")
+    else:
+        result = await desk.remove(event_id="evt_1", song_text="", removed_by="dana", is_host=False)
+
+    # Assert - an error; no new playlist; the notes kept
+    with check:
+        assert "error" in result
+    with check:
+        assert spotify.playlists == ["NY Playlist"]
+    with check:
+        assert await desk.playlist(event_id="evt_1") == {
+            "playlist_url": "https://open.spotify.com/playlist/pl1",
+            "songs_added": 1,
+        }
+
+
+async def _exists(access: str, playlist_id: str) -> bool:
+    return True

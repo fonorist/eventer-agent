@@ -210,6 +210,18 @@ class Spotify:
             access, "POST", f"/playlists/{playlist_id}/items", "add", json={"uris": [uri]}
         )
 
+    async def playlist_exists(self, access: str, playlist_id: str) -> bool:
+        """GET /playlists/{id}: False only on a 404 - any other trouble raises."""
+        try:
+            await self._call(
+                access, "GET", f"/playlists/{playlist_id}", "playlist", params={"fields": "id"}
+            )
+        except SpotifyError as error:
+            if error.status == 404:
+                return False
+            raise
+        return True
+
     async def remove(self, access: str, playlist_id: str, uri: str) -> None:
         """DELETE /playlists/{id}/items (the /tracks one was removed in Feb 2026); the body
         is `items` of `{uri}` - every copy of that song goes."""
@@ -232,7 +244,11 @@ class Spotify:
         except httpx2.HTTPError:  # no answer: a POST may still have been done
             raise SpotifyError(where, 0) from None
         if response.status_code not in (200, 201):
-            raise SpotifyError(where, response.status_code, _reason(response))
+            # Spotify's own reason, only for its 4xx answers ("Insufficient client scope"):
+            # the one outside text allowed in our logs (CLAUDE.md)
+            status = response.status_code
+            reason = _reason(response) if 400 <= status < 500 else ""
+            raise SpotifyError(where, status, reason)
         return _dict(_json(response))
 
 

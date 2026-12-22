@@ -155,7 +155,7 @@ class LocalTools(Protocol):
     def read_only(self) -> frozenset[str]: ...
 
     async def call(
-        self, name: str, arguments: dict[str, Any], mcp: McpSession, sender: str = ""
+        self, name: str, arguments: dict[str, Any], mcp: McpSession, sender: int | None = None
     ) -> ToolOutcome: ...
 
 
@@ -194,9 +194,11 @@ class Agent:
         history: list[MessageParam],
         turn: MessageParam,
         progress: Progress,
+        sender: int | None = None,
     ) -> AgentReply:
         """Answer `turn` (the new message, built by prompts.user_turn) for the person who
-        owns `token`. `progress` is filled in as tools run."""
+        owns `token`. `progress` is filled in as tools run. `sender` (their Telegram id) goes
+        to the bot's own tools only - never the token."""
         reply = AgentReply(text="", stop="done")
         async with self._gateway.connect(token) as mcp:
             server_tools = await mcp.tools()
@@ -258,7 +260,7 @@ class Agent:
                     # real error only surfaces after the connection closes.)
                     arguments = cast(dict[str, Any], call.input)
                     if local is not None and call.name in local.names:
-                        outcome = await local.call(call.name, arguments, mcp, token)
+                        outcome = await local.call(call.name, arguments, mcp, sender)
                     else:
                         outcome = await mcp.call(call.name, arguments)
                     progress.in_flight = None  # answered: we know whether it happened

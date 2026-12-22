@@ -13,7 +13,6 @@ they're private-chat only, as the whole bot is.
 Never Confirm-first (adding a song is harmless; George, 2026-12-22: "add at once").
 """
 
-import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -63,8 +62,9 @@ DEFINITIONS: list[ToolParam] = [
         "description": (
             "Take a song out of the event's shared playlist, at once. Only songs added "
             "through the bot: the person's own, or any if they're the event's host. `song`: "
-            "its name or artist; leave it out for the last song this person added. Say "
-            "which song was taken out."
+            "its FULL title or artist, as the person named it; leave it out for the last "
+            "song THIS person added (the host's too). If more than one fits, the result has "
+            "`candidates`: ask which one, don't pick. Say which song was taken out."
         ),
         "input_schema": {
             "type": "object",
@@ -122,11 +122,12 @@ class MusicTools:
         return not event.is_error
 
     async def call(
-        self, name: str, arguments: dict[str, Any], mcp: Caller, sender: str = ""
+        self, name: str, arguments: dict[str, Any], mcp: Caller, sender: int | None = None
     ) -> ToolOutcome:
         """Never raises: a problem is an error result Claude can explain. `sender`: the
-        asking guest's eventer token - only its hash is kept (who added a song)."""
-        who = hashlib.sha256(sender.encode()).hexdigest()[:32] if sender else None
+        asking guest's Telegram id - who added a song (stays the same after /forget and
+        joining again, unlike a token)."""
+        who = str(sender) if sender is not None else None
         event_id = arguments.get("event_id")
         if not isinstance(event_id, str) or not event_id:
             return ToolOutcome("event_id is required.", True)

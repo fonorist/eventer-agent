@@ -90,7 +90,14 @@ async def test_the_owner_gets_the_agents_answer_as_his_eventer_user() -> None:
     # Assert
     assert (reply, agent.calls) == (
         "Sure!",
-        [{"token": "etk_george", "history": [], "turn": _turn("my events?")}],
+        [
+            {
+                "token": "etk_george",
+                "history": [],
+                "turn": _turn("my events?"),
+                "sender": OWNER,  # his Telegram id for the bot's own tools - never a token
+            }
+        ],
     )
 
 

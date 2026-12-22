@@ -26,7 +26,15 @@ from eventer_agent.agent.errors import where
 from eventer_agent.crypto import TokenBox
 from eventer_agent.db import EventPlaylist, EventTrack, SpotifyLink, run_in_session, utcnow
 from eventer_agent.music.links import Expand, FetchTitle, Problem, Song, no_expand, read_song
-from eventer_agent.music.spotify import Playlist, Spotify, SpotifyError, Track, best_match
+from eventer_agent.music.spotify import (
+    VERSION,
+    Playlist,
+    Spotify,
+    SpotifyError,
+    Track,
+    _words,
+    best_match,
+)
 
 log = logging.getLogger(__name__)
 
@@ -50,8 +58,8 @@ PROBLEMS: dict[Problem | str, str] = {
     "spotify_refused": "Spotify refused (the host's Spotify may need Premium, or connecting "
     "again with /spotify). Songs can't be added until the host fixes it.",
     "spotify_down": "Spotify didn't answer - try again in a minute.",
-    "search_refused": "Spotify refused the search. Ask for a link to the song instead, or "
-    "try again later.",
+    "search_refused": "Spotify refused the search. Ask for a SPOTIFY link to the song (other "
+    "links are searched too), or try again later.",
     "spotify_slow": "Spotify was too slow, and the song MAY already be in the playlist. Ask "
     "the person to check the playlist before asking again (so it isn't added twice).",
     "no_playlist": "There's no playlist yet: it's made with the first song.",
@@ -62,6 +70,7 @@ PROBLEMS: dict[Problem | str, str] = {
     "no_such_song": "No song like that was added through the bot here. Ask which one - "
     "the 🎵 link shows the playlist.",
     "not_theirs": "Only the guest who added that song, or the host, can take it out.",
+    "which_one": "More than one song fits that - ask which one (see candidates).",
     "spotify_slow_remove": "Spotify was too slow, and the song MAY already be gone. Ask the "
     "person to check the playlist before asking again.",
 }
@@ -222,8 +231,11 @@ class MusicDesk:
                 except SpotifyError as error:
                     if error.status != 404:
                         raise
-                    # The host deleted the playlist in Spotify (George, 2026-12-22): forget
-                    # it, make a new one with the same name, add there - once
+                    # The host deleted the playlist in Spotify (George, 2026-12-22)? Only if
+                    # Spotify CONFIRMS it (GET 404 too) - a 404 from a changed endpoint must
+                    # never erase who added what. Then a new one, same name, once.
+                    if await self._spotify.playlist_exists(access, playlist.id):
+                        raise
                     log.info("playlist gone in spotify: made again")
                     await self._forget_playlist(event_id)
                     playlist = await self._playlist(access, event_id, title)
@@ -295,16 +307,22 @@ class MusicDesk:
                 session.exec(select(EventTrack).where(EventTrack.event_id == event_id)).all()
             ),
         )
-        allowed = [row for row in rows if is_host or row.added_by == removed_by]
-        if not allowed:
-            return {"error": PROBLEMS["nothing_to_remove"]}
-        if not song_text.strip():
-            row = max(allowed, key=lambda row: row.added_at)
+        own = [row for row in rows if row.added_by == removed_by]
+        if not song_text.strip():  # "the last one I added": their OWN, the host's too
+            if not own:
+                return {"error": PROBLEMS["nothing_to_remove"]}
+            row = max(own, key=lambda row: row.added_at)
         else:
-            row = self._row_like(song_text, rows)
-            if row is None:
+            named = _rows_named(song_text, rows)
+            if not named:
                 return {"error": PROBLEMS["no_such_song"]}
-            if row not in allowed:
+            if len(named) > 1:  # "love": Love Story AND Lovely - never pick one by guess
+                return {
+                    "error": PROBLEMS["which_one"],
+                    "candidates": [r.label for r in named],
+                }
+            row = named[0]
+            if not is_host and row.added_by != removed_by:
                 return {"error": PROBLEMS["not_theirs"]}
 
         async def work() -> dict[str, Any]:
@@ -322,19 +340,14 @@ class MusicDesk:
                 except SpotifyError as error:
                     if error.status != 404:
                         raise
+                    if await self._spotify.playlist_exists(access, playlist.playlist_id):
+                        raise
                     await self._forget_playlist(event_id)  # deleted in Spotify: nothing left
                     return {"error": PROBLEMS["playlist_gone"]}
                 await self._forget_track(event_id, row.track_id)
             return {"removed": row.label or row.track_id, "playlist_url": playlist.url}
 
         return await self._guarded(work)
-
-    @staticmethod
-    def _row_like(song_text: str, rows: list[EventTrack]) -> EventTrack | None:
-        """The added song `song_text` names (by its title or artist), or None."""
-        tracks = [Track(row.track_id, *_split(row.label)) for row in rows]
-        found = best_match(song_text, tracks, strict=True)
-        return next((row for row in rows if found and row.track_id == found.id), None)
 
     async def _forget_playlist(self, event_id: str) -> None:
         """The event's playlist is gone in Spotify: forget it and its songs (the next song
@@ -422,3 +435,30 @@ def _split(label: str) -> tuple[str, str]:
     """ "Despacito – Luis Fonsi" -> (title, artists)."""
     name, _, artists = label.partition(" – ")
     return name, artists
+
+
+# Words that name no song ("remove THE song", "убери ЭТУ песню") - never a match by themselves
+FILLER = frozenset(
+    {
+        *("the", "a", "an", "of", "my", "this", "that", "song", "track", "please"),
+        *("remove", "take", "out", "эту", "эта", "этот", "песню", "песня", "трек"),
+        *("убери", "удали", "את", "השיר", "הזה", "שיר"),
+    }
+)
+
+
+def _rows_named(song_text: str, rows: list[EventTrack]) -> list[EventTrack]:
+    """The added songs `song_text` names WHOLE: every word of the song's title (version
+    words aside), or of one of its artists, was asked. "despacito" and "ed sheeran" fit;
+    "love" does not fit Love Story, "the" fits nothing. Removing is at once, so never
+    "the closest" (review). Several fits come back - the caller asks which one."""
+    asked = set(_words(song_text))
+    if not asked - FILLER:
+        return []
+
+    def named(row: EventTrack) -> bool:
+        title, artists = _split(row.label)
+        names = [VERSION.sub("", title), *artists.split(", ")]
+        return any((words := set(_words(name))) and words <= asked for name in names)
+
+    return sorted((row for row in rows if named(row)), key=lambda row: row.added_at)
