@@ -166,7 +166,7 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   startup, `bot/menus.py`) and of anyone hosting an event (handlers set that chat's menu once per
   process when a reply says `host`; `_with_host` asks eventer-mcp whenever a reply brings the
   menu). Typed, both work for everyone with an account.
-- /newevent is a draft per chat (`EventDraft`, 30 min): what -> when -> time -> where -> budget ->
+- /newevent is a draft per person in a chat (`EventDraft`, 30 min): what -> when -> time -> where -> budget ->
   Create, every step skippable but the date. Each step is TYPED into the input field, which
   shows a grey example (`Reply.hint`); the keyboard under it holds only that step's quick
   answers (🎄 / 🏠), ⏭ Skip and ✖️ Cancel - no ready-made dates, times or budgets (George:

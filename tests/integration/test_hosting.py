@@ -646,3 +646,23 @@ async def test_a_step_button_without_an_open_draft_brings_the_menu_back(
         Reply(EN.ev_nothing_open, menu=True, host=True),
         [],
     )
+
+
+async def test_a_question_over_a_sent_draft_still_gets_the_warning(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: a "?" (or a command) dropped a draft left "sent" without its warning."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway)
+    await _sign_up(desk, OWNER, "George")
+    await _to_create(desk)
+    drafts = DbDrafts(agent_db)
+    draft = await drafts.get(OWNER, OWNER)
+    assert draft is not None
+    await drafts.save(replace(draft, step="sent"))
+
+    # Act
+    reply = await desk.front.on_text(_george(), "is it made?")
+
+    # Assert
+    assert (reply.text, desk.claude.requests) == (EN.ev_maybe_created, [])

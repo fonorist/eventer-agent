@@ -415,6 +415,8 @@ class Front:
                     TEXTS[visitor.lang].ev_nothing_open, menu=True, music=self._music
                 ), False
             return None, False
+        if draft.step == "sent":  # its Create got no answer: the warning before anything
+            return await self._step(visitor, account, drafts, draft, label), False
         if label.startswith("/") or label in MENU_LABELS or "?" in label:
             await drafts.drop(visitor.chat_id, visitor.user_id)
             return None, True
