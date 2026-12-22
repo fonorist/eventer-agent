@@ -16,6 +16,7 @@ answer (network, API, time limit) are raised to the caller - which can still see
 was created (asking again would create it twice).
 """
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, cast
@@ -110,12 +111,27 @@ class Progress:
     # Only to be offered if the answer itself succeeded: the conversation clears it on
     # failure (no button without the words saying what it does).
     proposal: Proposal | None = None
+    # Invite codes eventer-mcp made in this answer (create_invite): the 📤 Share button is
+    # built from these, never from Claude's words alone (front.py)
+    invite_codes: list[str] = field(default_factory=list)
 
 
 @dataclass
 class AgentReply:
     text: str  # "" if Claude gave no text (the caller says so in the person's language)
     stop: Stop  # "done", or why it stopped early
+
+
+INVITE_TOOL = "create_invite"
+
+
+def _invite_code(result: str) -> str | None:
+    """The code in create_invite's result (its JSON `code`), or None if it isn't there."""
+    try:
+        code = json.loads(result).get("code")
+    except (ValueError, AttributeError):
+        return None
+    return code if isinstance(code, str) and code else None
 
 
 def _text_of(message: Message) -> str:
@@ -266,6 +282,10 @@ class Agent:
                     progress.in_flight = None  # answered: we know whether it happened
                     if changing and not outcome.is_error:
                         progress.changes.append(call.name)
+                    if call.name == INVITE_TOOL and not outcome.is_error:
+                        code = _invite_code(outcome.text)
+                        if code is not None:
+                            progress.invite_codes.append(code)
                     results.append(
                         {
                             "type": "tool_result",

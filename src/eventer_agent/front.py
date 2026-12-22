@@ -162,8 +162,9 @@ class Front:
         self._spotify_connect = spotify_connect  # /spotify's login (S1)
         self._music = music  # the music tools are on: 🎵 in the menu
         # Invite links t.me/<bot>?start=<code> in Claude's answers get a 📤 Share button
+        self._bot_username = bot_username
         self._invite_link = (
-            re.compile(rf"https://t\.me/{re.escape(bot_username)}\?start=[A-Za-z0-9_-]+", re.I)
+            re.compile(rf"https://t\.me/{re.escape(bot_username)}\?start=([A-Za-z0-9_-]+)", re.I)
             if bot_username
             else None
         )
@@ -320,20 +321,26 @@ class Front:
         finally:
             await self._record_cost(cost_row, progress)
         if progress.proposal is None:
-            return Reply(text, link_button=self._share_button(text, visitor.lang))
+            share = self._share_button(text, progress.invite_codes, visitor.lang)
+            return Reply(text, link_button=share)
         return await self._offer(visitor, text, progress.proposal, account.display_name)
 
-    def _share_button(self, text: str, lang: Lang) -> tuple[str, str] | None:
-        """📤 Share under an answer with ONE invite link of this bot: Telegram's share page
-        (pick a chat, the link is sent with a short line). Several different links (two
-        events) - no button: which one would it share?"""
-        if self._invite_link is None:
+    def _share_button(self, text: str, made: list[str], lang: Lang) -> tuple[str, str] | None:
+        """📤 Share under an answer with ONE invite link of this bot whose code eventer-mcp
+        made in this answer (`made`, from create_invite): Telegram's share page (pick a
+        chat, the link is sent with a short line). The bot's own button is built from what
+        the bot knows - a link only in Claude's words (an old one, a mistyped code, a link
+        inside a guest's list item) gets none (review). Two codes: which one? None."""
+        if self._invite_link is None or not made:
             return None
-        links = set(self._invite_link.findall(text))
-        if len(links) != 1:
+        known = {code.upper(): code for code in made}
+        shown = {code.upper() for code in self._invite_link.findall(text)}
+        codes = [known[code] for code in shown if code in known]
+        if len(codes) != 1:
             return None
+        link = f"https://t.me/{self._bot_username}?start={codes[0]}"
         texts = TEXTS[lang]
-        query = urlencode({"url": links.pop(), "text": texts.share_invite_text}, quote_via=quote)
+        query = urlencode({"url": link, "text": texts.share_invite_text}, quote_via=quote)
         return texts.share_invite, f"https://t.me/share/url?{query}"
 
     async def _remember_lang(self, visitor: Visitor) -> None:
