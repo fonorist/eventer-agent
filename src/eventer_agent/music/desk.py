@@ -20,7 +20,7 @@ from weakref import WeakValueDictionary
 
 import anyio
 from sqlalchemy import Engine, delete
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from eventer_agent.agent.errors import where
 from eventer_agent.crypto import TokenBox
@@ -50,9 +50,13 @@ PROBLEMS: dict[Problem | str, str] = {
     "spotify_refused": "Spotify refused (the host's Spotify may need Premium, or connecting "
     "again with /spotify). Songs can't be added until the host fixes it.",
     "spotify_down": "Spotify didn't answer - try again in a minute.",
+    "search_refused": "Spotify refused the search. Ask for a link to the song instead, or "
+    "try again later.",
     "spotify_slow": "Spotify was too slow, and the song MAY already be in the playlist. Ask "
     "the person to check the playlist before asking again (so it isn't added twice).",
     "no_playlist": "There's no playlist yet: it's made with the first song.",
+    "playlist_gone": "The playlist was deleted in Spotify, so there's nothing to take out. "
+    "The next song makes a new one.",
     "nothing_to_remove": "There are no songs from this person to take out (each guest can "
     "remove the songs they added; the host any).",
     "no_such_song": "No song like that was added through the bot here. Ask which one - "
@@ -213,7 +217,17 @@ class MusicDesk:
                 playlist = await self._playlist(access, event_id, title)
                 if await self._has(event_id, track.id):
                     return {"already_in_playlist": track.label, "playlist_url": playlist.url}
-                await self._spotify.add(access, playlist.id, track.uri)
+                try:
+                    await self._spotify.add(access, playlist.id, track.uri)
+                except SpotifyError as error:
+                    if error.status != 404:
+                        raise
+                    # The host deleted the playlist in Spotify (George, 2026-12-22): forget
+                    # it, make a new one with the same name, add there - once
+                    log.info("playlist gone in spotify: made again")
+                    await self._forget_playlist(event_id)
+                    playlist = await self._playlist(access, event_id, title)
+                    await self._spotify.add(access, playlist.id, track.uri)
                 await self._remember(event_id, track, added_by)  # best effort: it IS added
             result: dict[str, Any] = {"added": track.label, "playlist_url": playlist.url}
             if song.query:
@@ -244,8 +258,12 @@ class MusicDesk:
             if error.status in (401, 403):
                 self._access = None  # maybe revoked: the next call refreshes again
             if error.status == 403:
-                log.error("spotify refused: where=%s status=403", error.where)
-                return {"error": PROBLEMS["spotify_refused"]}
+                log.error(
+                    "spotify refused: where=%s status=403 reason=%s", error.where, error.reason
+                )
+                # only a refused CHANGE is about the host's account (Premium, his login)
+                problem = "search_refused" if error.where == "search" else "spotify_refused"
+                return {"error": PROBLEMS[problem]}
             changes = ("add", "create playlist", "remove")
             unclear = error.status == 0 or (error.status >= 500 and error.where != "search")
             if unclear and error.where in changes:
@@ -254,7 +272,12 @@ class MusicDesk:
                 log.warning("spotify gave no answer: where=%s", error.where)
                 slow = "spotify_slow_remove" if error.where == "remove" else "spotify_slow"
                 return {"error": PROBLEMS[slow]}
-            log.warning("spotify failed: where=%s status=%s", error.where, error.status)
+            log.warning(
+                "spotify failed: where=%s status=%s reason=%s",
+                error.where,
+                error.status,
+                error.reason,
+            )
             return {"error": PROBLEMS["spotify_down"]}
         except TimeoutError:  # maybe mid-add: never a plain "try again" (CLAUDE.md)
             log.warning("spotify too slow")
@@ -292,9 +315,15 @@ class MusicDesk:
                 )
                 if playlist is None:
                     return {"error": PROBLEMS["no_playlist"]}
-                await self._spotify.remove(
-                    access, playlist.playlist_id, f"spotify:track:{row.track_id}"
-                )
+                try:
+                    await self._spotify.remove(
+                        access, playlist.playlist_id, f"spotify:track:{row.track_id}"
+                    )
+                except SpotifyError as error:
+                    if error.status != 404:
+                        raise
+                    await self._forget_playlist(event_id)  # deleted in Spotify: nothing left
+                    return {"error": PROBLEMS["playlist_gone"]}
                 await self._forget_track(event_id, row.track_id)
             return {"removed": row.label or row.track_id, "playlist_url": playlist.url}
 
@@ -306,6 +335,16 @@ class MusicDesk:
         tracks = [Track(row.track_id, *_split(row.label)) for row in rows]
         found = best_match(song_text, tracks, strict=True)
         return next((row for row in rows if found and row.track_id == found.id), None)
+
+    async def _forget_playlist(self, event_id: str) -> None:
+        """The event's playlist is gone in Spotify: forget it and its songs (the next song
+        makes a new one)."""
+
+        def drop(session: Session) -> None:
+            session.execute(delete(EventTrack).where(col(EventTrack.event_id) == event_id))
+            session.execute(delete(EventPlaylist).where(col(EventPlaylist.event_id) == event_id))
+
+        await run_in_session(self._engine, drop)
 
     async def _forget_track(self, event_id: str, track_id: str) -> None:
         """Best effort, like _remember: it IS gone from the playlist."""

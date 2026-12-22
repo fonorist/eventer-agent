@@ -38,10 +38,13 @@ class SpotifyError(Exception):
     answer: an odd body, or no answer at all (a network error or httpx's timeout - the
     request may still have been done by Spotify)."""
 
-    def __init__(self, where: str, status: int) -> None:
+    def __init__(self, where: str, status: int, reason: str = "") -> None:
         super().__init__(f"Spotify {where}: status {status}")
         self.where = where
         self.status = status
+        # Spotify's own short reason ("Insufficient client scope"): never our data or a
+        # token - only letters, digits and plain punctuation, capped
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -163,15 +166,17 @@ class Spotify:
         return user_id if isinstance(user_id, str) and user_id else None
 
     async def search_tracks(self, access: str, query: str) -> list[Track]:
-        """Up to SEARCH_LIMIT tracks, in Spotify's order, in the host's market. Spotify's
-        first result can be a popular neighbour ("Despacito" -> "Gasolina"): desk.py picks
-        the best match by title (`best_match`)."""
+        """Up to SEARCH_LIMIT tracks, in Spotify's order. No `market`: with the host's
+        token Spotify uses his account's country anyway, and `market=from_token` was
+        refused (403, George's dev test 2026-12-22). Spotify's first result can be a
+        popular neighbour ("Despacito" -> "Gasolina"): desk.py picks the best match by
+        title (`best_match`)."""
         body = await self._call(
             access,
             "GET",
             "/search",
             "search",
-            params={"q": query, "type": "track", "limit": SEARCH_LIMIT, "market": "from_token"},
+            params={"q": query, "type": "track", "limit": SEARCH_LIMIT},
         )
         items = _dict(body.get("tracks")).get("items")
         tracks = [track_of(item) for item in (items if isinstance(items, list) else [])]
@@ -227,8 +232,18 @@ class Spotify:
         except httpx2.HTTPError:  # no answer: a POST may still have been done
             raise SpotifyError(where, 0) from None
         if response.status_code not in (200, 201):
-            raise SpotifyError(where, response.status_code)
+            raise SpotifyError(where, response.status_code, _reason(response))
         return _dict(_json(response))
+
+
+REASON = re.compile(r"[^A-Za-z0-9 .,:;'()_-]")
+
+
+def _reason(response: httpx2.Response) -> str:
+    """Spotify's error message ({"error": {"message": ...}}), cleaned and capped."""
+    error = _dict(_json(response)).get("error")
+    message = error.get("message") if isinstance(error, dict) else error
+    return REASON.sub("", message)[:120] if isinstance(message, str) else ""
 
 
 def _json(response: httpx2.Response) -> object:

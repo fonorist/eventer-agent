@@ -513,12 +513,29 @@ async def test_a_revoked_login_says_the_host_must_connect_again(agent_db: Engine
     assert result == {"error": PROBLEMS["not_connected"]}
 
 
-async def test_a_403_says_the_host_must_fix_spotify(agent_db: Engine) -> None:
+async def test_a_403_on_a_change_says_the_host_must_fix_spotify(agent_db: Engine) -> None:
+    # Arrange - the search works, adding is refused
+    class AddRefused(FakeSpotify):
+        async def add(self, access: str, playlist_id: str, uri: str) -> None:
+            raise SpotifyError("add", 403)
+
+    desk = MusicDesk(agent_db, TokenBox(KEY), AddRefused(), _no_fetch, now=Clock())  # type: ignore[arg-type]
+    await desk.connect("good-code", "https://bot/spotify/callback")
+
+    # Act + Assert
+    assert await desk.add(event_id="evt_1", title="NY", song_text="x") == {
+        "error": PROBLEMS["spotify_refused"]
+    }
+
+
+async def test_a_refused_search_doesnt_blame_the_hosts_account(agent_db: Engine) -> None:
+    """George's dev test: a 403 on the SEARCH said "the host may need Premium or
+    /spotify" - his login was fine."""
     spotify = FakeSpotify(fail=SpotifyError("search", 403))
     desk = await _connected(agent_db, spotify)
 
     assert await desk.add(event_id="evt_1", title="NY", song_text="x") == {
-        "error": PROBLEMS["spotify_refused"]
+        "error": PROBLEMS["search_refused"]
     }
 
 
@@ -1328,3 +1345,63 @@ async def test_a_changed_asker_in_the_state_is_refused(agent_db: Engine, change:
     )
 
     assert await connect.finish("good-code", forged) is False
+
+
+class PlaylistDeleted(FakeSpotify):
+    """pl1 was deleted in Spotify by the host: adding to or removing from it is a 404."""
+
+    async def add(self, access: str, playlist_id: str, uri: str) -> None:
+        if playlist_id == "pl1" and self.playlists_deleted:
+            raise SpotifyError("add", 404, "Resource not found")
+        await super().add(access, playlist_id, uri)
+
+    async def remove(self, access: str, playlist_id: str, uri: str) -> None:
+        if playlist_id == "pl1" and self.playlists_deleted:
+            raise SpotifyError("remove", 404, "Resource not found")
+        await super().remove(access, playlist_id, uri)
+
+    playlists_deleted: bool = False
+
+
+async def test_a_playlist_deleted_in_spotify_is_made_again_on_the_next_song(
+    agent_db: Engine,
+) -> None:
+    """George deleted the playlist in Spotify: every add said "try again" (404)."""
+    # Arrange
+    spotify = PlaylistDeleted(found={"Shape of You": OTHER})
+    desk = await _connected(agent_db, spotify)
+    await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
+    spotify.playlists_deleted = True
+
+    # Act
+    again = await desk.add(event_id="evt_1", title="NY", song_text="Shape of You")
+    link = await desk.playlist(event_id="evt_1")
+
+    # Assert - a new playlist with the same name; the song in it; the old songs forgotten
+    with check:
+        assert spotify.playlists == ["NY Playlist", "NY Playlist"]
+    with check:
+        assert again == {
+            "added": "Shape of You – Ed Sheeran",
+            "playlist_url": "https://open.spotify.com/playlist/pl2",
+            "searched_for": "Shape of You",
+        }
+    with check:
+        assert link == {"playlist_url": "https://open.spotify.com/playlist/pl2", "songs_added": 1}
+
+
+async def test_removing_from_a_deleted_playlist_says_so(agent_db: Engine) -> None:
+    # Arrange
+    spotify = PlaylistDeleted()
+    desk = await _connected(agent_db, spotify)
+    await desk.add(event_id="evt_1", title="NY", song_text="Despacito", added_by="dana")
+    spotify.playlists_deleted = True
+
+    # Act
+    result = await desk.remove(event_id="evt_1", song_text="", removed_by="dana", is_host=False)
+
+    # Assert - said plainly; the bot forgot the gone playlist
+    with check:
+        assert result == {"error": PROBLEMS["playlist_gone"]}
+    with check:
+        assert await desk.playlist(event_id="evt_1") == {"no_playlist": PROBLEMS["no_playlist"]}

@@ -100,7 +100,7 @@ async def test_a_refused_token_raises_without_showing_secrets(status: int, body:
         assert raised.value.status == (status if status != 200 else 0)
 
 
-async def test_search_asks_for_ten_tracks_in_the_hosts_market() -> None:
+async def test_search_asks_for_ten_tracks() -> None:
     # Arrange
     spotify, seen = _spotify(
         lambda r: httpx2.Response(200, json={"tracks": {"items": [TRACK_JSON]}})
@@ -109,13 +109,13 @@ async def test_search_asks_for_ten_tracks_in_the_hosts_market() -> None:
     # Act
     tracks = await spotify.search_tracks("acc", "despacito")
 
-    # Assert - up to 10 (Spotify's maximum), in the host's market
+    # Assert - up to 10 (Spotify's maximum); no market (it was refused)
     with check:
         assert tracks == [Track(TRACK_ID, "Despacito", "Luis Fonsi")]
     with check:
         assert (seen[0].url.path, dict(seen[0].url.params), seen[0].headers["Authorization"]) == (
             "/v1/search",
-            {"q": "despacito", "type": "track", "limit": "10", "market": "from_token"},
+            {"q": "despacito", "type": "track", "limit": "10"},
             "Bearer acc",
         )
 
@@ -297,3 +297,17 @@ def test_a_strict_match_never_guesses() -> None:
         assert best_match("daddy yankee", [GASOLINA], strict=True) == GASOLINA
     with check:
         assert best_match("", [GASOLINA], strict=True) is None
+
+
+async def test_spotifys_reason_is_kept_cleaned_and_short() -> None:
+    # Arrange - Spotify says why; the reason must stay plain (it goes to the log)
+    body = {"error": {"status": 403, "message": "Insufficient client scope <script>" + "x" * 300}}
+    spotify, _ = _spotify(lambda r: httpx2.Response(403, json=body))
+
+    # Act
+    with pytest.raises(SpotifyError) as raised:
+        await spotify.search_tracks("acc", "x")
+
+    # Assert
+    reason = raised.value.reason
+    assert reason.startswith("Insufficient client scope script") and len(reason) == 120
