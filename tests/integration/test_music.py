@@ -649,6 +649,85 @@ async def test_nothing_of_the_hosts_own_answer_reaches_claude(agent_db: Engine) 
     assert "OWNER-SECRET" not in added.text + link.text
 
 
+class _TimesOutOn:
+    """The real Spotify client over a transport: tokens and search answer, `path` times out."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.seen: list[str] = []
+
+    def http(self) -> Any:
+        import httpx2
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            self.seen.append(request.url.path)
+            if request.url.path.endswith(self.path):
+                raise httpx2.ReadTimeout("slow")
+            if request.url.host == "accounts.spotify.com":
+                return httpx2.Response(
+                    200, json={"access_token": "a", "refresh_token": "r", "expires_in": 3600}
+                )
+            if request.url.path == "/v1/me":
+                return httpx2.Response(200, json={"id": "george"})
+            if request.url.path == "/v1/search":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "tracks": {
+                            "items": [
+                                {
+                                    "id": DESPACITO.id,
+                                    "name": "Despacito",
+                                    "artists": [{"name": "Luis Fonsi"}],
+                                }
+                            ]
+                        }
+                    },
+                )
+            return httpx2.Response(
+                201, json={"id": "pl1", "external_urls": {"spotify": "https://p/pl1"}}
+            )
+
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+
+
+@pytest.mark.parametrize(
+    ("path", "problem"),
+    [("/items", "spotify_slow"), ("/me/playlists", "spotify_slow"), ("/search", "spotify_down")],
+    ids=["adding the song", "making the playlist", "searching"],
+)
+async def test_no_answer_from_spotify_says_whether_it_may_have_happened(
+    agent_db: Engine, path: str, problem: str
+) -> None:
+    """Review: httpx's 10 s timeout fires before the desk's 25 s - on the add itself that's
+    "it MAY be in the playlist", never "try again" (a second add would double it)."""
+    # Arrange - the real client; only `path` gets no answer
+    network = _TimesOutOn(path)
+    spotify = Spotify("id", "secret", network.http)
+    desk = MusicDesk(agent_db, TokenBox(KEY), spotify, _no_fetch, now=Clock())
+    await desk.connect("code", "https://bot/spotify/callback")
+
+    # Act
+    result = await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
+
+    # Assert
+    assert result == {"error": PROBLEMS[problem]}
+
+
+async def test_no_answer_from_me_still_connects(agent_db: Engine) -> None:
+    # Arrange
+    network = _TimesOutOn("/v1/me")
+    desk = MusicDesk(agent_db, TokenBox(KEY), Spotify("id", "secret", network.http), _no_fetch)
+
+    # Act
+    await desk.connect("code", "https://bot/spotify/callback")
+
+    # Assert
+    with Session(agent_db) as session:
+        link = session.get(SpotifyLink, 1)
+    assert link is not None and link.spotify_user_id is None
+
+
 # --- connecting the host's Spotify ----------------------------------------------------------
 
 

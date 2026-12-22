@@ -33,7 +33,8 @@ def network_http() -> httpx2.AsyncClient:
 
 class SpotifyError(Exception):
     """Spotify said no, or answered something we can't read. `status` 0 = no usable
-    answer (an odd body)."""
+    answer: an odd body, or no answer at all (a network error or httpx's timeout - the
+    request may still have been done by Spotify)."""
 
     def __init__(self, where: str, status: int) -> None:
         super().__init__(f"Spotify {where}: status {status}")
@@ -131,10 +132,13 @@ class Spotify:
 
     async def _token(self, where: str, form: dict[str, str]) -> Tokens:
         basic = base64.b64encode(f"{self._client_id}:{self._secret}".encode()).decode()
-        async with self._make_http() as http:
-            response = await http.post(
-                TOKEN_URL, data=form, headers={"Authorization": f"Basic {basic}"}
-            )
+        try:
+            async with self._make_http() as http:
+                response = await http.post(
+                    TOKEN_URL, data=form, headers={"Authorization": f"Basic {basic}"}
+                )
+        except httpx2.HTTPError:
+            raise SpotifyError(where, 0) from None
         if response.status_code != 200:
             raise SpotifyError(where, response.status_code)
         body = _dict(_json(response))
@@ -195,10 +199,13 @@ class Spotify:
     async def _call(
         self, access: str, method: str, path: str, where: str, **kwargs: Any
     ) -> dict[str, Any]:
-        async with self._make_http() as http:
-            response = await http.request(
-                method, API_URL + path, headers={"Authorization": f"Bearer {access}"}, **kwargs
-            )
+        try:
+            async with self._make_http() as http:
+                response = await http.request(
+                    method, API_URL + path, headers={"Authorization": f"Bearer {access}"}, **kwargs
+                )
+        except httpx2.HTTPError:  # no answer: a POST may still have been done
+            raise SpotifyError(where, 0) from None
         if response.status_code not in (200, 201):
             raise SpotifyError(where, response.status_code)
         return _dict(_json(response))

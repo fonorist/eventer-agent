@@ -72,7 +72,9 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   conversation never looks up accounts or reads tokens or owner ids from settings. The ONE
   exception: the music tools (`music/tools.py`, inside a Claude tool call) ask eventer-mcp as the
   host with the owner's token, through a closure wired in `cli._music` - only to learn whether he's
-  in the event; nothing of that answer reaches Claude (a test checks).
+  in the event; nothing of that answer reaches Claude (a test checks). Connecting Spotify
+  (/spotify, a pasted address) takes no chat lock: the login is global, one for the bot -
+  `MusicDesk` has its own locks.
 - Signing up (front.py docstring has the steps): only the owner (`OWNER_TELEGRAM_ID`) signs up
   without an invite - checked where the sign-up starts AND where the eventer user is created. A
   Person (account) exists only after `join_event` succeeded (or for the owner): a made-up code

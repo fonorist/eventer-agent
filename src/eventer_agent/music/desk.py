@@ -90,6 +90,9 @@ class MusicDesk:
 
     async def connect(self, code: str, redirect_uri: str) -> None:
         """After /spotify: Spotify's code -> tokens; the refresh token is kept encrypted.
+        Global, not per chat (so no chat lock): there's one Spotify login for the whole
+        bot. A rare race is accepted (one host): a DIFFERENT account connecting while a
+        song is being added can let that add save its old playlist row again.
         Connecting the SAME account again (the usual case: a revoked login) keeps the
         playlists - the guests' links keep working. A DIFFERENT account couldn't change
         them, so then they're forgotten and the next song makes new ones. Unknown accounts
@@ -213,6 +216,10 @@ class MusicDesk:
             if error.status == 403:
                 log.error("spotify refused: where=%s status=403", error.where)
                 return {"error": PROBLEMS["spotify_refused"]}
+            if error.status == 0 and error.where in ("add", "create playlist"):
+                # no answer to a change: Spotify may have done it (never a plain "try again")
+                log.warning("spotify gave no answer: where=%s", error.where)
+                return {"error": PROBLEMS["spotify_slow"]}
             log.warning("spotify failed: where=%s status=%s", error.where, error.status)
             return {"error": PROBLEMS["spotify_down"]}
         except TimeoutError:  # maybe mid-add: never a plain "try again" (CLAUDE.md)

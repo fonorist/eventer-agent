@@ -204,3 +204,26 @@ async def test_the_connected_account_is_read_from_me(body: Any, user: str | None
 
     # Assert
     assert (account, seen[0].url.path) == (user, "/v1/me")
+
+
+@pytest.mark.parametrize(
+    "error", [httpx2.ReadTimeout("slow"), httpx2.ConnectError("down")], ids=["timeout", "down"]
+)
+async def test_no_answer_from_spotify_is_a_spotify_error_with_status_0(error: Exception) -> None:
+    """Review: httpx's own errors went past the friendly messages."""
+
+    # Arrange
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise error
+
+    spotify, _ = _spotify(handler)
+
+    # Act + Assert - for the calls and for the token
+    with pytest.raises(SpotifyError) as added:
+        await spotify.add("acc", "pl1", "spotify:track:x")
+    with pytest.raises(SpotifyError) as refreshed:
+        await spotify.refresh("r")
+    assert [(e.value.where, e.value.status) for e in (added, refreshed)] == [
+        ("add", 0),
+        ("refresh", 0),
+    ]
