@@ -167,6 +167,9 @@ class FakeBot:
         else:
             self.chat_menus.append((scope.chat_id, language_code, names))
 
+    async def delete_my_commands(self, scope: Any = None, language_code: str | None = None) -> None:
+        self.chat_menus.append((scope.chat_id, language_code, []))
+
     async def set_my_description(self, text: str, language_code: str | None = None) -> None:
         if self.fail_profile:
             raise NetworkError("down")
@@ -207,6 +210,22 @@ async def test_only_the_hosts_chat_lists_spotify() -> None:
         assert all("spotify" not in names for _, names in bot.menus)
     with check:
         assert bot.chat_menus == [(42, None, host), (42, "he", host), (42, "ru", host)]
+
+
+@pytest.mark.anyio
+async def test_without_music_the_hosts_old_spotify_menu_is_deleted() -> None:
+    # Arrange - review: Telegram keeps chat menus, so a /spotify would stay
+    bot = FakeBot()
+    front = SimpleNamespace(owner_id=42, music=False)
+
+    # Act
+    await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={handlers.FRONT: front})))
+
+    # Assert - deleted in every language; the default menu as usual
+    with check:
+        assert bot.chat_menus == [(42, None, []), (42, "he", []), (42, "ru", [])]
+    with check:
+        assert len(bot.menus) == 3
 
 
 @pytest.mark.anyio

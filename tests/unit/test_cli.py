@@ -485,3 +485,35 @@ async def test_the_local_bot_serves_spotifys_redirect_while_it_runs(
         menu.assert_awaited_once()
     with check:
         assert other.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_a_taken_login_port_never_stops_the_bot(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Port 8888 held by another program (Jupyter's default): uvicorn exits - the bot
+    must keep running (pasting the address still connects)."""
+    import socket
+    from unittest.mock import AsyncMock
+
+    # Arrange - something already listens on the port
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        monkeypatch.setattr(cli, "LOCAL_CALLBACK_PORT", port)
+        menu = AsyncMock()
+        application: Any = SimpleNamespace(post_init=menu, post_shutdown=None)
+        cli._serve_local_callback(application, FakeConnect())  # type: ignore[arg-type]
+
+        # Act - PTB's startup and shutdown around it
+        with anyio.fail_after(5):
+            await application.post_init(application)
+            await anyio.sleep(0.3)  # uvicorn tries to bind and gives up
+            await application.post_shutdown(application)
+
+    # Assert - said so, and nothing raised
+    with check:
+        menu.assert_awaited_once()
+    with check:
+        assert "spotify login page not started" in caplog.text
