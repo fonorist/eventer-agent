@@ -49,9 +49,19 @@ from eventer_agent.front import (
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
 from eventer_agent.history_store import DbHistory
+from eventer_agent.hosting.new_event import DbDrafts
 from eventer_agent.notices import Notice
 from eventer_agent.usage import DbUsage
-from tests.fakes import NewUser, ScriptedClaude, calls, fails, message, says, tool_use
+from tests.fakes import (
+    NewUser,
+    ScriptedClaude,
+    calls,
+    fails,
+    last_result_json,
+    message,
+    says,
+    tool_use,
+)
 from tests.fakes import text as text_block
 
 pytestmark = pytest.mark.anyio
@@ -99,7 +109,7 @@ def _desk(
         daily_limit=daily_limit,
         today=lambda: TODAY,
         now=now,
-        **front_options,
+        **{"drafts": DbDrafts(engine), **front_options},
     )
     return Desk(front, accounts, history, claude)
 
@@ -148,7 +158,7 @@ async def test_the_owner_signs_up_without_an_invite_and_can_create_an_event(
     with check:
         assert asked == Reply(EN.ask_name, suggest_name="George")
     with check:
-        assert welcomed == Reply(EN.welcome_owner.format(name="George"), menu=True)
+        assert welcomed == Reply(EN.welcome_owner.format(name="George"), menu=True, host=True)
     account = await desk.accounts.account_for(OWNER)
     assert account is not None
     event_id, _ = await _party_with_invite(gateway, account.token)
@@ -171,8 +181,8 @@ async def test_start_again_with_an_account_just_says_hello(desk: Desk) -> None:
     # Act
     reply = await desk.front.on_start(_visitor(OWNER, "George"), None)
 
-    # Assert
-    assert reply == Reply(EN.hello.format(name="George"), menu=True)
+    # Assert - the owner's menu has 🎉 New event + 🔗 Invite (B4g)
+    assert reply == Reply(EN.hello.format(name="George"), menu=True, host=True)
 
 
 async def test_help_shows_the_menu_only_to_someone_with_an_account(desk: Desk) -> None:
@@ -191,7 +201,7 @@ async def test_help_shows_the_menu_only_to_someone_with_an_account(desk: Desk) -
     assert (signing_up, stranger, george) == (
         Reply(EN.help),
         Reply(EN.help),
-        Reply(EN.help, menu=True),
+        Reply(EN.help, menu=True, host=True),
     )
 
 
@@ -468,7 +478,7 @@ async def test_change_asks_again_and_disables_the_old_yes(desk: Desk) -> None:
     with check:
         assert old_yes == Reply(EN.old_button)
     with check:
-        assert welcomed == Reply(EN.welcome_owner.format(name="Georgy"), menu=True)
+        assert welcomed == Reply(EN.welcome_owner.format(name="Georgy"), menu=True, host=True)
 
 
 async def test_a_typed_name_is_not_saved_until_yes(desk: Desk) -> None:
@@ -499,7 +509,7 @@ async def test_yes_tapped_twice_doesnt_sign_up_twice(desk: Desk) -> None:
     again = await desk.front.on_name_confirmed(_visitor(OWNER, "George"), asked.confirm_name or 0)
 
     # Assert
-    assert again == Reply(EN.hello.format(name="Georgy"), menu=True)
+    assert again == Reply(EN.hello.format(name="Georgy"), menu=True, host=True)
 
 
 async def test_yes_or_change_without_a_sign_up_is_an_old_button(desk: Desk) -> None:
@@ -1086,6 +1096,101 @@ async def test_someone_with_an_account_typing_a_code_talks_to_claude(
     assert (reply, len(desk.claude.requests)) == (Reply("Let me join that for you."), 1)
 
 
+# --- 📤 Share under an invite link (George, 2026-12-22) ------------------------------------
+
+BOT_NAME = "eventer_bot"
+
+
+def _share_of(code: str) -> str:
+    return (
+        f"https://t.me/share/url?url=https%3A%2F%2Ft.me%2F{BOT_NAME}%3Fstart%3D{code}"
+        "&text=Join%20the%20party%21%20Tap%20the%20link%20to%20sign%20up%20in%20the%20bot"
+        "%20%F0%9F%8E%89"
+    )
+
+
+async def _asks_for_an_invite(
+    desk: Desk, gateway: McpGateway, answer: Callable[[str], str], *, invite: bool = True
+) -> tuple[Reply, str]:
+    """The owner asks for a link; Claude calls the REAL create_invite (or not), then answers
+    with `answer(code)`. Returns the reply and the code eventer-mcp made ("" if none)."""
+    _, event_id = await _owner_with_event(desk, gateway)
+    made: list[str] = []
+
+    def answering(request: dict[str, Any]) -> Any:
+        if invite:
+            made.append(last_result_json(request)["code"])
+        return message(text_block(answer(made[0] if made else "X7K2P9AB")))
+
+    first = [calls("create_invite", event_id=event_id)] if invite else []
+    desk.claude.steps = [*desk.claude.steps, *first, answering]
+    reply = await desk.front.on_text(_visitor(OWNER, "George"), "invite link")
+    return reply, made[0] if made else ""
+
+
+async def test_a_new_invite_link_gets_a_share_button(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - the bot's name in another letter case in Claude's words
+    desk = _desk(agent_db, admin, gateway, bot_username=BOT_NAME)
+
+    # Act
+    reply, code = await _asks_for_an_invite(
+        desk, gateway, lambda code: f"Here: https://t.me/Eventer_Bot?start={code}"
+    )
+
+    # Assert - Telegram's share page with the code eventer-mcp made
+    assert reply.link_button == ("📤 Share invite", _share_of(code))
+
+
+@pytest.mark.parametrize(
+    ("answer", "invite", "username"),
+    [
+        (lambda code: "Done, the link is above.", True, BOT_NAME),  # no link in the words
+        (lambda code: f"https://t.me/{BOT_NAME}?start=QQQQ2222", True, BOT_NAME),  # mistyped
+        (lambda code: f"https://t.me/{BOT_NAME}?start={code}", False, BOT_NAME),  # an old link
+        (lambda code: f"https://t.me/other_bot?start={code}", True, BOT_NAME),  # not ours
+        (lambda code: f"https://t.me/{BOT_NAME}?start={code}", True, None),  # name unknown
+    ],
+    ids=["no link", "not the tool's code", "no invite made now", "another bot", "no username"],
+)
+async def test_no_share_button_without_a_link_the_bot_made(
+    agent_db: Engine,
+    admin: AdminClient,
+    gateway: McpGateway,
+    answer: Callable[[str], str],
+    invite: bool,
+    username: str | None,
+) -> None:
+    """Review: the bot's own button comes from what the bot knows (the code create_invite
+    made in this answer), never from Claude's words alone - a link inside a guest's list
+    item, or a mistyped code, must not get an official "📤 Share invite"."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway, bot_username=username)
+
+    # Act
+    reply, _ = await _asks_for_an_invite(desk, gateway, answer, invite=invite)
+
+    # Assert
+    assert reply.link_button is None
+
+
+async def test_the_same_link_twice_still_gets_the_button(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange
+    desk = _desk(agent_db, admin, gateway, bot_username=BOT_NAME)
+    link = f"https://t.me/{BOT_NAME}?start="
+
+    # Act
+    reply, code = await _asks_for_an_invite(
+        desk, gateway, lambda code: f"{link}{code}\n(again: {link}{code.lower()})"
+    )
+
+    # Assert - one code, even in two letter cases
+    assert reply.link_button == ("📤 Share invite", _share_of(code))
+
+
 def test_every_code_eventer_mcp_makes_is_found() -> None:
     """The code alphabet is copied from eventer-mcp: catch a change on its side."""
     from eventer_mcp.ids import new_invite_code
@@ -1343,7 +1448,8 @@ async def test_a_money_action_waits_for_confirm_and_runs_once(
             [],
         )
     with check:
-        assert (done, again) == (Reply(EN.action_done), Reply(EN.action_expired))
+        # a second tap right after: nothing (George saw "expired" under "Done ✅")
+        assert (done, again) == (Reply(EN.action_done), Reply(""))
     with check:
         assert len(await _expenses(gateway, token, event_id)) == 1
     history = await desk.history.messages(OWNER)
@@ -1370,9 +1476,10 @@ async def test_cancel_runs_nothing_and_the_button_is_used_up(
     )
 
     # Assert
+    # Assert - the tap right after Cancel is silent (a double tap), and runs nothing
     assert (cancelled, late_yes, await _expenses(gateway, token, event_id)) == (
         Reply(EN.action_cancelled),
-        Reply(EN.action_expired),
+        Reply(""),
         [],
     )
 
@@ -1720,19 +1827,21 @@ async def test_several_expenses_under_one_button_run_in_order(
 
     # Assert - one line each under the button; ✅ / ❌ each after; both real ones saved
     with check:
-        assert proposed.text.endswith(
-            '➡️ Add an expense: amount 20 · "Steaks"\n'
-            '➡️ Add an expense: amount 800 · "Cheese"\n'
-            '➡️ Add an expense: amount 5 · "Bread"'
+        assert proposed.text.endswith(  # one heading (George, 2026-12-22)
+            "➡️ Add an expense (×3):\n"
+            '• amount 20 · "Steaks"\n'
+            '• amount 800 · "Cheese"\n'
+            '• amount 5 · "Bread"'
         )
     lines = reply.text.split("\n")
     with check:
-        assert lines[:2] == [
-            '✅ Add an expense: amount 20 · "Steaks"',
-            '✅ Add an expense: amount 800 · "Cheese"',
+        assert lines[:3] == [  # mixed outcomes: each line keeps its own mark
+            "Add an expense (×3):",
+            '✅ amount 20 · "Steaks"',
+            '✅ amount 800 · "Cheese"',
         ]
     with check:
-        assert lines[2].startswith('❌ Add an expense: amount 5 · "Bread": ')
+        assert lines[3].startswith('❌ amount 5 · "Bread": ')
     with check:
         assert "evt_nope00" not in reply.text  # ids mean nothing to a person
     with check:
@@ -2340,6 +2449,9 @@ async def test_a_failing_history_write_still_sends_the_notices(
     )
 
 
+BUDGET, SLOW = 3.0, 1.8
+
+
 async def test_a_slow_santa_lookup_costs_only_its_own_budget(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2361,7 +2473,10 @@ async def test_a_slow_santa_lookup_costs_only_its_own_budget(
     ]
     proposed = await desk.front.on_text(_visitor(OWNER, "George"), "draw and pay Dana")
     assert proposed.confirm_action is not None
-    monkeypatch.setattr(front_module, "BOOKKEEPING_SECONDS", 1.0)
+    # Each wait is 60% of ITS stage's budget: the real work keeps 1.2 s (a slow CI runner
+    # needed more than 0.3 s), and the two waits together (3.6 s) are over ONE budget - so a
+    # shared budget would still lose a line.
+    monkeypatch.setattr(front_module, "BOOKKEEPING_SECONDS", BUDGET)
     real_connect = desk.front._gateway.connect  # pyright: ignore[reportPrivateUsage]
     real_contacts = desk.accounts.contacts
     opened: list[str] = []
@@ -2369,13 +2484,13 @@ async def test_a_slow_santa_lookup_costs_only_its_own_budget(
     @asynccontextmanager
     async def slow_second(token_: str) -> AsyncIterator[Any]:
         opened.append(token_)
-        if len(opened) == 2:  # the lookup's own connection: 0.7 of its 1.0 s
-            await anyio.sleep(0.7)
+        if len(opened) == 2:  # the lookup's own connection
+            await anyio.sleep(SLOW)
         async with real_connect(token_) as mcp:
             yield mcp
 
-    async def slow_contacts(ids: Any) -> Any:  # 0.7 of its own 1.0 s
-        await anyio.sleep(0.7)
+    async def slow_contacts(ids: Any) -> Any:
+        await anyio.sleep(SLOW)
         return await real_contacts(ids)
 
     monkeypatch.setattr(desk.front._gateway, "connect", slow_second)  # pyright: ignore[reportPrivateUsage]
@@ -2544,8 +2659,8 @@ async def test_a_failed_host_lookup_never_spoils_the_welcome(
             EN.joined.format(name="Dana", title="New Year party"),
             (),
         )
-    with check:
-        assert flaky.connections == 2
+    with check:  # the join, the guest list, the host check for the menu (refused: no 🎉)
+        assert (flaky.connections, joined.host) == (3, False)
 
 
 class LostAnswerOnce(McpGateway):

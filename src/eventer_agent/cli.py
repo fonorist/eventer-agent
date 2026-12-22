@@ -40,6 +40,7 @@ from eventer_agent.gateway.admin import AdminClient
 from eventer_agent.gateway.keep_warm import KeepWarm
 from eventer_agent.gateway.mcp_client import McpGateway
 from eventer_agent.history_store import DbHistory
+from eventer_agent.hosting.new_event import DbDrafts
 from eventer_agent.music.connect import (
     CALLBACK_PATH,
     LOCAL_CALLBACK_HOST,
@@ -155,6 +156,8 @@ def build_front(settings: Settings, *, bot_username: str | None = None) -> Front
         owner_id=settings.owner_telegram_id,
         spotify_connect=connect,
         music=music is not None,
+        bot_username=bot_username,
+        drafts=DbDrafts(engine),
     )
 
 

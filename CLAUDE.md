@@ -159,6 +159,37 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   which nothing else can tell us. Never add another.
 - On Windows the working tree is CRLF; when inspecting from Linux use `git -c core.autocrlf=true status`.
 
+## The host's own commands (B4g, `hosting/`)
+
+- /newevent, /invite and the 💰 button are answered by the BOT, never by Claude (free, instant,
+  exact). /newevent + /invite are in the ☰ Menu (not the keyboard - George) of the owner (set at
+  startup, `bot/menus.py`) and of anyone hosting an event (handlers set that chat's menu once per
+  process when a reply says `host`; `_with_host` asks eventer-mcp whenever a reply brings the
+  menu). Typed, both work for everyone with an account.
+- /newevent is a draft per person in a chat (`EventDraft`, 30 min): what -> when -> time -> where -> budget ->
+  Create, every step skippable but the date. Each step is TYPED into the input field, which
+  shows a grey example (`Reply.hint`); the keyboard under it holds only that step's quick
+  answers (🎄 / 🏠), ⏭ Skip and ✖️ Cancel - no ready-made dates, times or budgets (George:
+  "weird"). Taps are plain messages, so answers stay visible. A menu button, a command, /start
+  or /help drops the draft; Cancel and Create bring the menu back. The time goes into the
+  event's notes (eventer-mcp has no time field).
+- eventer-mcp calls live in `hosting/desk.py` (HostDesk: my_events, invite, money, create) with
+  plain results; Front only routes and builds replies. ✅ Create marks the draft "sent" BEFORE
+  create_event goes out; no answer = "it MAY be made, check first" (never "try again"); only a
+  refusal keeps the draft. create_event has its OWN time limit inside HostDesk (a third of the
+  answer's): the answer's limit cancels with a BaseException that `except Exception` never
+  sees, and its "took too long, try again" would invite a second event. /newevent over a
+  draft left "sent" warns first. A step's button with no draft open gets "nothing open" + the
+  menu, never Claude; a message that ends a draft brings the menu back with Claude's reply. A draft is per PERSON in a chat (like Confirm, for groups); a
+  question ("?") ends it and goes to Claude.
+- 💰 is written from list_expenses + settle_up (`hosting/money.py`) - Claude retelling debts could
+  flip a direction. Directions are WORDS, never arrows ("→" isn't mirrored in a Hebrew line and
+  reads backwards), and each line starts with its language's direction mark. Coming events
+  first; a refused event is left out, not the whole answer. Money changes still go through ✅
+  Confirm as before.
+- The bot's buttons are built from what the bot knows (a tool's result), never from Claude's words
+  alone: the 📤 Share button needs the code create_invite made in that answer.
+
 ## Music (S1, `music/`)
 
 - The bot's own tools (`music_add`, `music_remove`, `music_playlist`) run in the bot, next to

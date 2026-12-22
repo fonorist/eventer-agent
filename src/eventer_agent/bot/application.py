@@ -4,12 +4,13 @@ and the front desk the handlers share (in bot_data)."""
 import logging
 from typing import cast
 
-from telegram import BotCommand, BotCommandScopeChat
+from telegram import BotCommandScopeChat
 from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 from eventer_agent.agent.texts import TEXTS, Lang
 from eventer_agent.bot import handlers
+from eventer_agent.bot.menus import menu_commands
 from eventer_agent.bot.updates import ChatOrderedProcessor
 from eventer_agent.front import Front
 
@@ -33,36 +34,18 @@ PRIVATE_NOT_TEXT = filters.UpdateType.MESSAGE & PRIVATE & ~filters.TEXT & ~filte
 ALLOWED_UPDATES = ["message", "callback_query"]
 
 
-def menu_commands(lang: Lang, *, host: bool = False) -> list[BotCommand]:
-    """What Telegram's "Menu" button lists. /start brings the buttons back (the keyboard);
-    /spotify only in the host's own chat (`host`), and only when the bot has music."""
-    texts = TEXTS[lang]
-    commands = [
-        BotCommand("start", texts.cmd_start),
-        BotCommand("help", texts.cmd_help),
-        BotCommand("reset", texts.cmd_reset),
-        BotCommand("forget", texts.cmd_forget),
-    ]
-    if host:
-        commands.append(BotCommand("spotify", texts.cmd_spotify))
-    return commands
-
-
 async def _host_menu(app: Application, owner: int, *, music: bool) -> None:
-    """The host's own chat: the menu with /spotify while the bot has music - and without
-    music, his chat's own menu is deleted (Telegram keeps chat menus: a /spotify would
-    stay and answer "not set up"). A chat's menu wins over the default, per language too.
-    Telegram refuses a chat that never wrote to the bot: that only costs this menu."""
+    """The host's own chat: his menu (/reset, and /spotify while the bot has music - set
+    again at every start, so a /spotify never stays when music is off). A chat's menu wins
+    over the default, per language too. Telegram refuses a chat that never wrote to the
+    bot: that only costs this menu."""
     scope = BotCommandScopeChat(owner)
     codes: tuple[tuple[Lang, str | None], ...] = (("en", None), ("he", "he"), ("ru", "ru"))
     try:
         for lang, code in codes:
-            if music:
-                await app.bot.set_my_commands(
-                    menu_commands(lang, host=True), scope=scope, language_code=code
-                )
-            else:
-                await app.bot.delete_my_commands(scope=scope, language_code=code)
+            await app.bot.set_my_commands(
+                menu_commands(lang, owner=True, music=music), scope=scope, language_code=code
+            )
     except TelegramError as error:
         log.warning("host menu not set: error=%s", type(error).__name__)
 
@@ -119,6 +102,8 @@ def build_application(telegram_token: str, front: Front) -> Application:
     # /reset in a group (who may restart the group's memory?) is B3's decision.
     app.add_handler(CommandHandler("reset", handlers.reset, filters=PRIVATE))
     app.add_handler(CommandHandler("forget", handlers.forget, filters=PRIVATE))
+    app.add_handler(CommandHandler("newevent", handlers.new_event, filters=PRIVATE))
+    app.add_handler(CommandHandler("invite", handlers.invite, filters=PRIVATE))
     # Not in the menu: only the host uses it, once.
     app.add_handler(CommandHandler("spotify", handlers.spotify, filters=PRIVATE))
     app.add_handler(CallbackQueryHandler(handlers.tapped, pattern=handlers.TAPS))

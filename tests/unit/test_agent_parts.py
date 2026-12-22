@@ -346,8 +346,9 @@ def test_the_letters_of_the_message_decide_before_the_app_language(
 def test_every_language_has_the_same_placeholders() -> None:
     """A missing {done} in a translation would crash the failure path."""
 
-    def placeholders(template: str) -> set[str]:
-        return {field for _, field, _, _ in Formatter().parse(template) if field}
+    def placeholders(template: str | tuple[str, ...]) -> set[str]:
+        parts = template if isinstance(template, tuple) else (template,)
+        return {field for part in parts for _, field, _, _ in Formatter().parse(part) if field}
 
     english = TEXTS["en"]
     for lang, texts in TEXTS.items():

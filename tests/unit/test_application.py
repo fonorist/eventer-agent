@@ -26,7 +26,7 @@ from telegram.ext import (
     filters,
 )
 
-from eventer_agent.agent.texts import EN, HE, RU
+from eventer_agent.agent.texts import EN, HE, RU, TEXTS, Lang
 from eventer_agent.bot import handlers
 from eventer_agent.bot.application import (
     ALLOWED_UPDATES,
@@ -84,6 +84,8 @@ def test_handlers_and_the_front_desk_are_registered() -> None:
         "help": handlers.help_command,
         "reset": handlers.reset,
         "forget": handlers.forget,
+        "newevent": handlers.new_event,
+        "invite": handlers.invite,
         "spotify": handlers.spotify,
     }, "commands"
     assert (texts, taps, app.bot_data[handlers.FRONT], list(app.error_handlers)) == (
@@ -187,8 +189,9 @@ async def test_the_command_menu_is_set_in_each_language() -> None:
     # Act
     await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={})))
 
-    # Assert - English for every other language; no host menu without music
-    commands = ["start", "help", "reset", "forget"]
+    # Assert - English for every other language; guests get no /reset (George,
+    # 2026-12-22); no host menu without a known host
+    commands = ["start", "help", "forget"]
     with check:
         assert bot.menus == [(None, commands), ("he", commands), ("ru", commands)]
     with check:
@@ -205,7 +208,7 @@ async def test_only_the_hosts_chat_lists_spotify() -> None:
     await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={handlers.FRONT: front})))
 
     # Assert
-    host = ["start", "help", "reset", "forget", "spotify"]
+    host = ["start", "help", "newevent", "invite", "reset", "forget", "spotify"]
     with check:
         assert all("spotify" not in names for _, names in bot.menus)
     with check:
@@ -213,17 +216,18 @@ async def test_only_the_hosts_chat_lists_spotify() -> None:
 
 
 @pytest.mark.anyio
-async def test_without_music_the_hosts_old_spotify_menu_is_deleted() -> None:
-    # Arrange - review: Telegram keeps chat menus, so a /spotify would stay
+async def test_without_music_the_host_menu_has_no_spotify() -> None:
+    # Arrange - review: Telegram keeps chat menus, so an old /spotify must be replaced
     bot = FakeBot()
     front = SimpleNamespace(owner_id=42, music=False)
 
     # Act
     await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={handlers.FRONT: front})))
 
-    # Assert - deleted in every language; the default menu as usual
+    # Assert - set again in every language, with /reset, without /spotify
+    host = ["start", "help", "newevent", "invite", "reset", "forget"]
     with check:
-        assert bot.chat_menus == [(42, None, []), (42, "he", []), (42, "ru", [])]
+        assert bot.chat_menus == [(42, None, host), (42, "he", host), (42, "ru", host)]
     with check:
         assert len(bot.menus) == 3
 
@@ -278,12 +282,37 @@ async def test_a_failed_menu_never_stops_the_bot(caplog: pytest.LogCaptureFixtur
 
 
 def test_the_menu_texts_are_in_the_persons_language() -> None:
-    assert [command.description for command in menu_commands("he")] == [
+    assert [command.description for command in menu_commands("he", owner=True)] == [
         HE.cmd_start,
         HE.cmd_help,
+        HE.cmd_new_event,
+        HE.cmd_invite,
         HE.cmd_reset,
         HE.cmd_forget,
     ]
+
+
+def test_a_hosts_menu_has_newevent_and_invite_but_no_reset() -> None:
+    names = [command.command for command in menu_commands("en", host=True)]
+
+    assert names == ["start", "help", "newevent", "invite", "forget"]
+
+
+@pytest.mark.parametrize("lang", ["en", "he", "ru"])
+def test_help_explains_every_button_and_command(lang: Lang) -> None:
+    """George, 2026-12-22: /help "is not explaining enough" - it names every menu button
+    and every command a person can send, in each language."""
+    # Arrange
+    texts = TEXTS[lang]
+    buttons = [texts.menu_list, texts.menu_money, texts.menu_santa, texts.menu_guests]
+    emojis = [label.split()[0] for label in [*buttons, texts.menu_music]]
+    words = [*emojis, "/start", "/reset", "/forget", "/spotify", "📤"]
+
+    # Act
+    missing = [word for word in words if word not in texts.help]
+
+    # Assert
+    assert missing == []
 
 
 def test_the_menu_is_set_when_the_bot_starts() -> None:

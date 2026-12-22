@@ -103,6 +103,9 @@ class Texts:
     cmd_reset: str
     cmd_forget: str
     cmd_spotify: str  # only in the host's menu (S1)
+    # Under a reply with an invite link: Telegram's share page (pick a chat, it's sent)
+    share_invite: str
+    share_invite_text: str  # sent along with the link
     # The menu buttons under the input field in a private chat (bot/handlers.py): only
     # buttons that are complete by themselves (a tap always SENDS its text - Telegram can't
     # put it into the input field). Short, so a label never wraps under its emoji. The
@@ -117,6 +120,59 @@ class Texts:
     menu_music: str
     menu_help: str
     menu_placeholder: str  # grey hint in the empty input field, at most 64 characters
+    # In the ☰ Menu of the owner and of anyone hosting an event (B4g): /newevent, /invite
+    cmd_new_event: str
+    cmd_invite: str
+    # 🎉 New event (hosting/new_event.py): asked step by step, every step but the date
+    # can be skipped
+    ev_ask_title: str
+    ev_presets: tuple[str, str, str]  # quick titles
+    ev_default_title: str  # when the title is skipped
+    ev_ask_date: str
+    ev_weekdays: tuple[str, str, str, str, str, str, str]  # short, Monday first
+    ev_ask_time: str
+    ev_ask_place: str
+    ev_at_home: str
+    ev_ask_budget: str
+    # The grey example in the input field for each step (at most 64 characters)
+    ev_hint_title: str
+    ev_hint_date: str
+    ev_hint_time: str
+    ev_hint_place: str
+    ev_hint_budget: str
+    ev_skip: str
+    ev_cancel: str
+    ev_create: str
+    ev_confirm: str  # {summary}
+    ev_created: str  # {title}
+    ev_cancelled: str
+    ev_maybe_created: str  # Create got no answer: the event MAY exist (never "try again")
+    ev_nothing_open: str  # a step's button after the draft ended
+    ev_old_question: str
+    ev_use_buttons: str
+    ev_bad_date: str
+    ev_past_date: str
+    ev_bad_time: str
+    ev_bad_budget: str
+    ev_too_long: str  # {max}
+    ev_starts_at: str  # {time}: goes into the event's notes
+    # 🔗 Invite
+    inv_none: str
+    inv_pick: str
+    inv_ready: str  # {title} {link}
+    # 💰 (hosting/money.py): written by the bot from eventer-mcp's numbers, never retold
+    money_no_events: str
+    money_no_expenses: str
+    money_expenses: str
+    money_total: str  # {amount}
+    money_paid: str
+    money_who_pays: str
+    money_even: str
+    # Lines in words, never an arrow: in Hebrew text "דנה → ג'ורג'" shows the other way
+    # round (an arrow isn't mirrored), and the direction is the whole point (review)
+    money_expense_line: str  # {what} {amount} {who}
+    money_paid_line: str  # {payer} {payee} {amount}: already paid back
+    money_transfer_line: str  # {payer} {payee} {amount}: still to pay
     # /spotify (S1): only the host, once - connects his Spotify for the party playlists
     spotify_connect: str
     spotify_button: str
@@ -156,7 +212,7 @@ EN = Texts(
         "Please check before asking again."
     ),
     empty="Sorry, I have no answer for that. Could you say it differently?",
-    reset_done="Done - I've forgotten our recent conversation.",
+    reset_done="Done - starting our chat fresh. Your events, list and money stay as they were.",
     ask_name=(
         "Hi! I'm EventerBot, I help plan the party. First: what name should the others see? "
         "Just the name - tap the button to use your Telegram name, or type another one.\n\n"
@@ -199,17 +255,35 @@ EN = Texts(
     ),
     hello="Hi {name}! Just write to me in plain words. /help shows what I can do.",
     help=(
-        "I'm EventerBot, I help plan the party. Write to me in plain words (English, Hebrew "
-        "or Russian). For example:\n"
+        "I'm EventerBot - I help plan the party. Just write to me in plain words, in "
+        "English, Hebrew or Russian.\n\n"
+        "🛒 Shopping list\n"
         "• what should I bring?\n"
         "• I'll bring 2 bottles of wine\n"
         "• add chips and cola to the list\n"
+        "• I bought the cola\n\n"
+        "💰 Money\n"
         "• pizza 200, split with everyone\n"
-        "• who owes whom?\n"
-        "• who is my Santa target?\n\n"
-        "Money, Santa and deleting things wait for your tap on ✅ Confirm.\n\n"
-        "/reset - forget our recent conversation\n"
-        "/forget - delete your messages and your account here\n\n"
+        "• I paid Dana 50\n"
+        "• who owes whom?\n\n"
+        "🎅 Secret Santa\n"
+        "• who is my Santa target?\n"
+        "• my wishlist: books, socks\n"
+        "• I'm not taking part\n\n"
+        "🎵 Music (once the host has connected Spotify)\n"
+        "• add Despacito - or send a link to a song\n"
+        "• remove my last song\n\n"
+        "The buttons under the chat ask the same in one tap: 🛒 the list, 💰 who pays whom, "
+        "🎅 your Santa target, 👥 the guests, 🎵 the playlist.\n\n"
+        "Money, Santa changes and deleting things wait for your tap on ✅ Confirm.\n\n"
+        "Want a friend to join? Ask the host for an invite link - they can send it with the "
+        "📤 Share button.\n"
+        "Hosts (in the ☰ Menu): /newevent asks what, when and where step by step; /invite "
+        'makes a link to share. Or write: "start Secret Santa". /spotify for the party '
+        "playlist.\n\n"
+        "/start - bring the buttons back\n"
+        "/reset - start our chat fresh if I get confused (your events, list and money stay)\n"
+        "/forget - delete your account and messages here\n\n"
         "I send your messages to Claude (Anthropic's AI) to answer them, and keep them until "
         "Jan 31."
     ),
@@ -256,9 +330,11 @@ EN = Texts(
     ),
     cmd_start="Show the buttons",
     cmd_help="What I can do",
-    cmd_reset="Forget our recent conversation",
+    cmd_reset="Start our chat fresh (if I get confused)",
     cmd_forget="Delete your messages and account here",
     cmd_spotify="Connect Spotify for the party playlists",
+    share_invite="📤 Share invite",
+    share_invite_text="Join the party! Tap the link to sign up in the bot 🎉",
     menu_list="🛒 List",
     menu_money="💰 Debts",
     menu_santa="🎅 Santa",
@@ -266,6 +342,57 @@ EN = Texts(
     menu_music="🎵 Music",
     menu_help="❓ Help",
     menu_placeholder="e.g. add milk · pizza 200 for all",
+    cmd_new_event="Create an event, step by step",
+    cmd_invite="An invite link for your guests",
+    ev_hint_title="e.g. Dana's birthday",
+    ev_hint_date="e.g. 31.12",
+    ev_hint_time="e.g. 20:30",
+    ev_hint_place="e.g. Herzl 5, Tel Aviv",
+    ev_hint_budget="e.g. 1500",
+    ev_ask_title="🎉 New event! What is it? Tap one below or type a name.",
+    ev_presets=("🎄 New Year party", "🎂 Birthday", "🍖 BBQ"),
+    ev_default_title="Party",
+    ev_ask_date="📅 When? Type the date, like 31.12",
+    ev_weekdays=("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"),
+    ev_ask_time="🕗 What time does it start? Type it, or ⏭ Skip.",
+    ev_ask_place="📍 Where? Type the address, or tap 🏠 At my place.",
+    ev_at_home="🏠 At my place",
+    ev_ask_budget="💵 A budget for the shopping, in ₪? Type the amount, or ⏭ Skip.",
+    ev_skip="⏭ Skip",
+    ev_cancel="✖️ Cancel",
+    ev_create="✅ Create",
+    ev_confirm="{summary}\n\nCreate it?",
+    ev_created=(
+        "🎉 {title} is created! Send /invite (in the ☰ Menu) to get a link for your guests. "
+        "Anything else (the list, Santa) - just write to me."
+    ),
+    ev_cancelled="OK, no new event.",
+    ev_nothing_open="No new event is being made now. To start one, send /newevent.",
+    ev_maybe_created=(
+        "I sent the event, but no answer came back - it MAY already be made. Check your "
+        "events (or ask me) before creating it again."
+    ),
+    ev_old_question="That question is old - answer the last one.",
+    ev_use_buttons="Tap ✅ Create or ✖️ Cancel below.",
+    ev_bad_date="I didn't get that date. Type it like 31.12 or 31.12.2026.",
+    ev_past_date="That date has passed. Which date?",
+    ev_bad_time="I didn't get that time. Type it like 20:30.",
+    ev_bad_budget="I didn't get that amount. Type a number, like 1500.",
+    ev_too_long="That's too long - at most {max} characters.",
+    ev_starts_at="Starts at {time}",
+    inv_none="You don't host an event yet. Send /newevent to make one.",
+    inv_pick="Which event is the invite for?",
+    inv_ready="Invite link for {title}:\n{link}\n\nTap 📤 to send it to friends.",
+    money_no_events="You're not in any event yet.",
+    money_no_expenses=('No expenses yet. To add one, write e.g. "pizza 200, split with everyone".'),
+    money_expenses="Expenses:",
+    money_total="Total: {amount}",
+    money_paid="Already paid back:",
+    money_who_pays="Who pays whom:",
+    money_even="Everyone is even ✅",
+    money_expense_line="{what} — {amount}, paid by {who}",
+    money_paid_line="{payer} paid {payee} {amount}",
+    money_transfer_line="{payer} pays {payee} {amount}",
     spotify_connect=(
         "Tap the button to connect your Spotify (once). If you're already logged in to "
         "Spotify, it connects right away - I'll tell you here."
@@ -311,7 +438,7 @@ HE = Texts(
         "כדאי לבדוק לפני שמבקשים שוב."
     ),
     empty="סליחה, אין לי תשובה לזה. אפשר לנסח את זה אחרת?",
-    reset_done="בוצע - שכחתי את השיחה האחרונה שלנו.",
+    reset_done="בוצע - מתחילים את השיחה מחדש. האירועים, הרשימה והכסף נשארים כמו שהיו.",
     ask_name=(
         "היי! אני EventerBot, אני עוזר לתכנן את המסיבה. קודם כול: איזה שם האחרים יראו? "
         "רק השם - אפשר ללחוץ על הכפתור כדי להשתמש בשם שלך בטלגרם, או לכתוב שם אחר.\n\n"
@@ -349,17 +476,33 @@ HE = Texts(
     ),
     hello="היי {name}! פשוט כתבו לי במילים רגילות. ‎/help מראה מה אני יודע לעשות.",
     help=(
-        "אני EventerBot, אני עוזר לתכנן את המסיבה. כתבו לי במילים רגילות (עברית, רוסית או "
-        "אנגלית). למשל:\n"
+        "אני EventerBot, אני עוזר לתכנן את המסיבה. כתבו לי במילים רגילות - בעברית, ברוסית "
+        "או באנגלית.\n\n"
+        "🛒 רשימת קניות\n"
         "• מה כדאי לי להביא?\n"
         "• אביא 2 בקבוקי יין\n"
         "• תוסיף צ'יפס וקולה לרשימה\n"
+        "• קניתי את הקולה\n\n"
+        "💰 כסף\n"
         "• פיצה 200, לחלק בין כולם\n"
-        "• מי חייב למי?\n"
-        "• למי אני הסנטה הסודי?\n\n"
-        "כסף, סנטה ומחיקות מחכים ללחיצה שלכם על ✅ לאשר.\n\n"
-        "/reset - לשכוח את השיחה האחרונה שלנו\n"
-        "/forget - למחוק את ההודעות והחשבון שלך כאן\n\n"
+        "• שילמתי לדנה 50\n"
+        "• מי חייב למי?\n\n"
+        "🎅 סנטה סודי\n"
+        "• למי אני הסנטה הסודי?\n"
+        "• רשימת המשאלות שלי: ספרים, גרביים\n"
+        "• אני לא משתתף/ת\n\n"
+        "🎵 מוזיקה (אחרי שהמארח חיבר את ספוטיפיי)\n"
+        "• תוסיף את Despacito - או שלחו קישור לשיר\n"
+        "• תוריד את השיר האחרון שלי\n\n"
+        "הכפתורים מתחת לצ'אט שואלים את אותו הדבר בלחיצה אחת: 🛒 הרשימה, 💰 מי משלם למי, "
+        "🎅 למי אתם הסנטה, 👥 האורחים, 🎵 הפלייליסט.\n\n"
+        "כסף, שינויים בסנטה ומחיקות מחכים ללחיצה שלכם על ✅ לאשר.\n\n"
+        "רוצים להביא חבר? בקשו מהמארח קישור הזמנה - הוא יכול לשלוח אותו עם הכפתור 📤 שיתוף.\n"
+        "למארחים (בתפריט ☰): \u200e/newevent שואל מה, מתי ואיפה שלב אחרי שלב; \u200e/invite יוצר "
+        'קישור לשיתוף. או כתבו: "תפעיל סנטה סודי". /spotify בשביל הפלייליסט.\n\n'
+        "/start - להחזיר את הכפתורים\n"
+        "/reset - להתחיל את השיחה מחדש אם התבלבלתי (האירועים, הרשימה והכסף נשארים)\n"
+        "/forget - למחוק את החשבון וההודעות שלך כאן\n\n"
         "אני שולח את ההודעות שלך ל-Claude (הבינה המלאכותית של Anthropic) כדי לענות עליהן, "
         "ושומר אותן עד 31 בינואר."
     ),
@@ -399,9 +542,11 @@ HE = Texts(
     ),
     cmd_start="להציג את הכפתורים",
     cmd_help="מה אני יודע לעשות",
-    cmd_reset="לשכוח את השיחה האחרונה שלנו",
+    cmd_reset="להתחיל את השיחה מחדש (אם התבלבלתי)",
     cmd_forget="למחוק את ההודעות והחשבון שלך כאן",
     cmd_spotify="לחבר את ספוטיפיי לפלייליסטים של המסיבות",
+    share_invite="📤 לשתף הזמנה",
+    share_invite_text="בואו למסיבה! לחצו על הקישור כדי להצטרף בבוט 🎉",
     menu_list="🛒 רשימה",
     menu_money="💰 חובות",
     menu_santa="🎅 סנטה",
@@ -409,6 +554,57 @@ HE = Texts(
     menu_music="🎵 מוזיקה",
     menu_help="❓ עזרה",
     menu_placeholder="למשל: תוסיף חלב · פיצה 200 לכולם",
+    cmd_new_event="ליצור אירוע, שלב אחרי שלב",
+    cmd_invite="קישור הזמנה לאורחים",
+    ev_hint_title="למשל: יום ההולדת של דנה",
+    ev_hint_date="למשל 31.12",
+    ev_hint_time="למשל 20:30",
+    ev_hint_place="למשל: הרצל 5, תל אביב",
+    ev_hint_budget="למשל 1500",
+    ev_ask_title="🎉 אירוע חדש! מה האירוע? לחצו על אחד למטה או כתבו שם.",
+    ev_presets=("🎄 מסיבת סילבסטר", "🎂 יום הולדת", "🍖 על האש"),
+    ev_default_title="מסיבה",
+    ev_ask_date="📅 מתי? כתבו את התאריך, למשל 31.12",
+    ev_weekdays=("שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת", "ראשון"),
+    ev_ask_time="🕗 באיזו שעה מתחילים? כתבו, או ⏭ לדלג.",
+    ev_ask_place="📍 איפה? כתבו כתובת, או לחצו 🏠 אצלי.",
+    ev_at_home="🏠 אצלי",
+    ev_ask_budget="💵 תקציב לקניות, ב-₪? כתבו סכום, או ⏭ לדלג.",
+    ev_skip="⏭ לדלג",
+    ev_cancel="✖️ ביטול",
+    ev_create="✅ ליצור",
+    ev_confirm="{summary}\n\nליצור?",
+    ev_created=(
+        "🎉 {title} נוצר! שלחו \u200e/invite (בתפריט ☰) כדי לקבל קישור לאורחים. כל השאר "
+        "(הרשימה, סנטה) - פשוט כתבו לי."
+    ),
+    ev_cancelled="בסדר, בלי אירוע חדש.",
+    ev_nothing_open="כרגע לא נוצר אירוע חדש. כדי להתחיל, שלחו ‎/newevent.",
+    ev_maybe_created=(
+        "שלחתי את האירוע, אבל לא הגיעה תשובה - ייתכן שהוא כבר נוצר. בדקו את האירועים שלכם "
+        "(או שאלו אותי) לפני שיוצרים שוב."
+    ),
+    ev_old_question="השאלה הזו ישנה - ענו על האחרונה.",
+    ev_use_buttons="לחצו על ✅ ליצור או ✖️ ביטול למטה.",
+    ev_bad_date="לא הבנתי את התאריך. כתבו למשל 31.12 או 31.12.2026.",
+    ev_past_date="התאריך הזה כבר עבר. איזה תאריך?",
+    ev_bad_time="לא הבנתי את השעה. כתבו למשל 20:30.",
+    ev_bad_budget="לא הבנתי את הסכום. כתבו מספר, למשל 1500.",
+    ev_too_long="ארוך מדי - עד {max} תווים.",
+    ev_starts_at="מתחילים ב-{time}",
+    inv_none="עדיין אין לכם אירוע שאתם מארחים. שלחו \u200e/newevent כדי ליצור.",
+    inv_pick="לאיזה אירוע ההזמנה?",
+    inv_ready="קישור הזמנה ל{title}:\n{link}\n\nלחצו על 📤 כדי לשלוח לחברים.",
+    money_no_events="אתם עדיין לא באף אירוע.",
+    money_no_expenses='עדיין אין הוצאות. כדי להוסיף, כתבו למשל "פיצה 200, לחלק בין כולם".',
+    money_expenses="הוצאות:",
+    money_total="סה״כ: {amount}",
+    money_paid="כבר הוחזר:",
+    money_who_pays="מי משלם למי:",
+    money_even="כולם מאוזנים ✅",
+    money_expense_line="{what} — {amount}, שילם/ה: {who}",
+    money_paid_line="החזיר/ה: {payer}, קיבל/ה: {payee}, {amount}",
+    money_transfer_line="משלם/ת: {payer}, מקבל/ת: {payee}, {amount}",
     spotify_connect=(
         "לחצו על הכפתור כדי לחבר את הספוטיפיי שלכם (פעם אחת). אם אתם כבר מחוברים לספוטיפיי, "
         "זה יתחבר מיד - אגיד לכם כאן."
@@ -459,7 +655,7 @@ RU = Texts(
         "Проверь, прежде чем просить снова."
     ),
     empty="Извини, мне нечего на это ответить. Можешь сказать по-другому?",
-    reset_done="Готово - я забыл наш недавний разговор.",
+    reset_done="Готово - начинаем разговор заново. События, список и деньги остались как были.",
     ask_name=(
         "Привет! Я EventerBot, помогаю планировать вечеринку. Сначала: какое имя будут видеть "
         "остальные? Только имя - нажми на кнопку, чтобы взять имя из Telegram, или напиши "
@@ -505,17 +701,36 @@ RU = Texts(
     ),
     hello="Привет, {name}! Просто пиши мне обычными словами. /help покажет, что я умею.",
     help=(
-        "Я EventerBot, помогаю планировать вечеринку. Пиши мне обычными словами (по-русски, "
-        "на иврите или по-английски). Например:\n"
+        "Я EventerBot, помогаю планировать вечеринку. Пиши мне обычными словами - по-русски, "
+        "на иврите или по-английски.\n\n"
+        "🛒 Список покупок\n"
         "• что мне принести?\n"
         "• я принесу 2 бутылки вина\n"
         "• добавь чипсы и колу в список\n"
+        "• я купил колу\n\n"
+        "💰 Деньги\n"
         "• пицца 200, делим на всех\n"
-        "• кто кому должен?\n"
-        "• кому я Тайный Санта?\n\n"
-        "Деньги, Санта и удаление ждут, пока ты нажмёшь ✅ Подтвердить.\n\n"
-        "/reset - забыть наш недавний разговор\n"
-        "/forget - удалить твои сообщения и аккаунт здесь\n\n"
+        "• я отдал Дане 50\n"
+        "• кто кому должен?\n\n"
+        "🎅 Тайный Санта\n"
+        "• кто мой подопечный?\n"
+        "• мой список желаний: книги, носки\n"
+        "• я не участвую\n\n"
+        "🎵 Музыка (когда организатор подключит Spotify)\n"
+        "• добавь Despacito - или пришли ссылку на песню\n"
+        "• убери мою последнюю песню\n\n"
+        "Кнопки под чатом спрашивают то же самое одним нажатием: 🛒 список, 💰 кто кому "
+        "платит, 🎅 твой подопечный, 👥 гости, 🎵 плейлист.\n\n"
+        "Деньги, изменения в Санте и удаление ждут, пока ты нажмёшь ✅ Подтвердить.\n\n"
+        "Хочешь позвать друга? Попроси у организатора ссылку-приглашение - он может отправить "
+        "её кнопкой 📤 Поделиться.\n"
+        "Организатору (в меню ☰): /newevent спросит что, когда и где по шагам; /invite "
+        "сделает ссылку, чтобы поделиться. Или напиши: «включи Тайного Санту». /spotify для "
+        "плейлиста вечеринки.\n\n"
+        "/start - вернуть кнопки\n"
+        "/reset - начать разговор заново, если я запутался (события, список и деньги "
+        "остаются)\n"
+        "/forget - удалить твой аккаунт и сообщения здесь\n\n"
         "Я отправляю твои сообщения Claude (ИИ от Anthropic), чтобы ответить на них, и храню "
         "их до 31 января."
     ),
@@ -563,9 +778,11 @@ RU = Texts(
     ),
     cmd_start="Показать кнопки",
     cmd_help="Что я умею",
-    cmd_reset="Забыть наш недавний разговор",
+    cmd_reset="Начать разговор заново (если я запутался)",
     cmd_forget="Удалить твои сообщения и аккаунт здесь",
     cmd_spotify="Подключить Spotify для плейлистов вечеринок",
+    share_invite="📤 Поделиться приглашением",
+    share_invite_text="Приходи на вечеринку! Нажми на ссылку, чтобы записаться в боте 🎉",
     menu_list="🛒 Список",
     menu_money="💰 Долги",
     menu_santa="🎅 Санта",
@@ -573,6 +790,59 @@ RU = Texts(
     menu_music="🎵 Музыка",
     menu_help="❓ Помощь",
     menu_placeholder="напр. добавь молоко · пицца 200 на всех",
+    cmd_new_event="Создать событие по шагам",
+    cmd_invite="Ссылка-приглашение для гостей",
+    ev_hint_title="напр. день рождения Даны",
+    ev_hint_date="напр. 31.12",
+    ev_hint_time="напр. 20:30",
+    ev_hint_place="напр. Герцль 5, Тель-Авив",
+    ev_hint_budget="напр. 1500",
+    ev_ask_title="🎉 Новое событие! Что празднуем? Нажми внизу или напиши название.",
+    ev_presets=("🎄 Новый год", "🎂 День рождения", "🍖 Шашлыки"),
+    ev_default_title="Вечеринка",
+    ev_ask_date="📅 Когда? Напиши дату, например 31.12",
+    ev_weekdays=("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"),
+    ev_ask_time="🕗 Во сколько начало? Напиши время или ⏭ Пропустить.",
+    ev_ask_place="📍 Где? Напиши адрес или нажми 🏠 У меня.",
+    ev_at_home="🏠 У меня",
+    ev_ask_budget="💵 Бюджет на покупки, в ₪? Напиши сумму или ⏭ Пропустить.",
+    ev_skip="⏭ Пропустить",
+    ev_cancel="✖️ Отмена",
+    ev_create="✅ Создать",
+    ev_confirm="{summary}\n\nСоздать?",
+    ev_created=(
+        "🎉 {title} создано! Отправь /invite (в меню ☰), чтобы получить ссылку для гостей. "
+        "Всё остальное (список, Санта) - просто напиши мне."
+    ),
+    ev_cancelled="Хорошо, без нового события.",
+    ev_nothing_open="Сейчас новое событие не создаётся. Чтобы начать, отправь /newevent.",
+    ev_maybe_created=(
+        "Я отправил событие, но ответ не пришёл - возможно, оно уже создано. Проверь свои "
+        "события (или спроси меня), прежде чем создавать снова."
+    ),
+    ev_old_question="Этот вопрос уже старый - ответь на последний.",
+    ev_use_buttons="Нажми ✅ Создать или ✖️ Отмена внизу.",
+    ev_bad_date="Не понял дату. Напиши, например, 31.12 или 31.12.2026.",
+    ev_past_date="Эта дата уже прошла. Какая дата?",
+    ev_bad_time="Не понял время. Напиши, например, 20:30.",
+    ev_bad_budget="Не понял сумму. Напиши число, например 1500.",
+    ev_too_long="Слишком длинно - не больше {max} символов.",
+    ev_starts_at="Начало в {time}",
+    inv_none="Ты пока не организатор ни одного события. Отправь /newevent, чтобы создать.",
+    inv_pick="Для какого события приглашение?",
+    inv_ready="Ссылка-приглашение на {title}:\n{link}\n\nНажми 📤, чтобы отправить друзьям.",
+    money_no_events="Ты пока не участвуешь ни в одном событии.",
+    money_no_expenses=(
+        "Расходов пока нет. Чтобы добавить, напиши, например, «пицца 200, делим на всех»."
+    ),
+    money_expenses="Расходы:",
+    money_total="Итого: {amount}",
+    money_paid="Уже вернули:",
+    money_who_pays="Кто кому платит:",
+    money_even="Все в расчёте ✅",
+    money_expense_line="{what} — {amount}, платил(а): {who}",
+    money_paid_line="вернул(а): {payer}, получил(а): {payee}, {amount}",
+    money_transfer_line="платит: {payer}, получает: {payee}, {amount}",
     spotify_connect=(
         "Нажми на кнопку, чтобы подключить свой Spotify (один раз). Если ты уже вошёл в "
         "Spotify, всё подключится сразу - я напишу здесь."
