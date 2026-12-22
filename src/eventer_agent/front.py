@@ -31,7 +31,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date
-from typing import Any, Literal
+from typing import Literal
 from urllib.parse import quote, urlencode
 from weakref import WeakValueDictionary
 
@@ -54,8 +54,8 @@ from eventer_agent.agent.texts import MENU_LABELS, TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
 from eventer_agent.hosting import new_event
-from eventer_agent.hosting.money import money_view
-from eventer_agent.hosting.new_event import DbDrafts, Draft, Keyboard
+from eventer_agent.hosting.desk import HostDesk
+from eventer_agent.hosting.new_event import DbDrafts, Draft, Keyboard, Problem
 from eventer_agent.music.connect import AGAIN_WORDS, SpotifyConnect
 from eventer_agent.notices import (
     GUESTS_LOOKUP,
@@ -72,7 +72,6 @@ BOOKKEEPING_SECONDS = 10
 # 💰 in every language: answered by the bot itself (B4g)
 MONEY_LABELS = frozenset(texts.menu_money for texts in TEXTS.values())
 INVITE_TAP = "inv"  # inline button data: inv:<event id>
-MAX_EVENT_CHOICES = 5
 
 log = logging.getLogger(__name__)
 
@@ -177,7 +176,8 @@ class Front:
         self._music = music  # the music tools are on: 🎵 in the menu
         # Invite links t.me/<bot>?start=<code> in Claude's answers get a 📤 Share button
         self._bot_username = bot_username
-        self._drafts = drafts  # 🎉 New event's answers so far (B4g); None = no such button
+        self._drafts = drafts  # /newevent's answers so far (B4g); None = no such command
+        self._host_desk = HostDesk(gateway)  # /invite, 💰, making the event (hosting/desk.py)
         self._invite_link = (
             re.compile(rf"https://t\.me/{re.escape(bot_username)}\?start=([A-Za-z0-9_-]+)", re.I)
             if bot_username
@@ -385,35 +385,29 @@ class Front:
                 account = await self._accounts.account_for(visitor.user_id)
                 if account is None:
                     return False
-                return bool(await self._my_events(account, hosting=True))
+                return bool(await self._host_desk.my_events(account.token, hosting=True))
         except Exception as error:
             log.warning("host not checked: error=%s at %s", type(error).__name__, where(error))
             return False
 
-    async def _my_events(self, account: Account, *, hosting: bool) -> list[dict[str, Any]]:
-        async with self._gateway.connect(account.token) as mcp:
-            outcome = await mcp.call("list_my_events", {})
-        if outcome.is_error:
-            raise RuntimeError("list_my_events refused")
-        events = json.loads(outcome.text).get("events") or []
-        return [e for e in events if not hosting or e.get("my_role") == "host"]
-
     async def _own_button(self, visitor: Visitor, account: Account, text: str) -> Reply | None:
-        """💰, and the answers to an open 🎉 draft - or None (the message is for Claude). A
-        menu button or a command ends an open draft."""
+        """💰, and the answers to an open /newevent draft - or None (the message is for
+        Claude). A menu button, a command or a question ("who brings cola?") ends an open
+        draft: a forgotten draft must not swallow the next message (review)."""
         label = text.strip()
         if label in MONEY_LABELS:
             await self._drop_draft(visitor)
             return await self._money(visitor, account)
-        if self._drafts is None:
+        drafts = self._drafts
+        if drafts is None:
             return None
-        draft = await self._drafts.get(visitor.chat_id)
+        draft = await drafts.get(visitor.chat_id, visitor.user_id)
         if draft is None:
             return None
-        if label.startswith("/") or label in MENU_LABELS:
-            await self._drafts.drop(visitor.chat_id)
+        if label.startswith("/") or label in MENU_LABELS or "?" in label:
+            await drafts.drop(visitor.chat_id, visitor.user_id)
             return None
-        return await self._step(visitor, account, draft, label)
+        return await self._step(visitor, account, drafts, draft, label)
 
     async def _command(self, visitor: Visitor, run: Callable[[Account], Awaitable[Reply]]) -> Reply:
         """/newevent and /invite: someone with an account; never "something went wrong"
@@ -439,7 +433,7 @@ class Front:
             return
         try:
             with anyio.fail_after(BOOKKEEPING_SECONDS):
-                await self._drafts.drop(visitor.chat_id)
+                await self._drafts.drop(visitor.chat_id, visitor.user_id)
         except Exception as error:  # an old draft only expires later
             log.warning("draft not dropped: error=%s at %s", type(error).__name__, where(error))
 
@@ -453,103 +447,93 @@ class Front:
         except Exception as error:
             return self._failed("choice", visitor, error)
 
-    def _ask(self, draft: Draft, problem: str | None = None) -> Reply:
+    def _ask(self, draft: Draft, problem: Problem | None = None) -> Reply:
         """The draft's current question with its keyboard and grey example; after a bad
         answer, what was wrong first."""
         asked = new_event.question(draft)
         text = asked.text
         if problem is not None:
-            longest = new_event.MAX_PLACE if draft.step == "place" else new_event.MAX_TITLE
-            wrong = getattr(TEXTS[draft.lang], problem).format(max=longest)
-            text = f"{wrong}\n\n{asked.text}"
+            text = f"{new_event.problem_text(draft, problem)}\n\n{asked.text}"
         return Reply(text, keyboard=asked.keyboard, hint=asked.hint)
 
-    async def _step(self, visitor: Visitor, account: Account, draft: Draft, value: str) -> Reply:
+    async def _step(
+        self, visitor: Visitor, account: Account, drafts: DbDrafts, draft: Draft, value: str
+    ) -> Reply:
         """One answer to the open draft: the next question, the problem and the same one
         again, or (at the end) the event made with the person's own token. ✖️ Cancel works
         at every step and brings the menu back."""
-        assert self._drafts is not None  # pragma: no cover - only called with drafts
+        texts = TEXTS[draft.lang]
+        if draft.step == "sent":  # a restart cut the last Create off: it MAY be made
+            await drafts.drop(visitor.chat_id, visitor.user_id)
+            return Reply(texts.ev_maybe_created, menu=True, music=self._music)
         if value in new_event.CANCEL_LABELS:
-            await self._drafts.drop(visitor.chat_id)
-            return Reply(TEXTS[draft.lang].ev_cancelled, menu=True, music=self._music)
+            await drafts.drop(visitor.chat_id, visitor.user_id)
+            return Reply(texts.ev_cancelled, menu=True, music=self._music)
         if value in new_event.CREATE_LABELS and draft.step == "confirm":
-            return await self._create_event(visitor, account, draft)
+            return await self._create_event(visitor, account, drafts, draft)
         answered = new_event.answer(draft, value, self._today())
         if isinstance(answered, str):
             return self._ask(draft, answered)
-        await self._drafts.save(answered)
+        await drafts.save(answered)
         return self._ask(answered)
 
-    async def _create_event(self, visitor: Visitor, account: Account, draft: Draft) -> Reply:
-        assert self._drafts is not None  # pragma: no cover - only called with drafts
+    async def _create_event(
+        self, visitor: Visitor, account: Account, drafts: DbDrafts, draft: Draft
+    ) -> Reply:
+        """✅ Create: the draft is marked SENT before create_event goes out (CLAUDE.md: a
+        changing call is in flight before it's sent) - a second tap, or a restart, can't
+        make the event twice. No answer = "it MAY be made, check first"; only a refusal
+        (nothing saved) keeps the draft for another try."""
         texts = TEXTS[draft.lang]
-        async with self._gateway.connect(account.token) as mcp:
-            outcome = await mcp.call("create_event", new_event.create_arguments(draft))
-        if outcome.is_error:
-            return Reply(texts.action_failed.format(reason=without_ids(outcome.text)))
-        await self._drafts.drop(visitor.chat_id)
-        title = json.loads(outcome.text)["event"]["title"]
-        text = texts.ev_created.format(title=title)
+        await drafts.save(replace(draft, step="sent"))
+        created = await self._host_desk.create(account.token, new_event.create_arguments(draft))
+        if created.kind == "refused":
+            await drafts.save(draft)
+            reason = texts.action_failed.format(reason=without_ids(created.reason))
+            return Reply(reason, keyboard=new_event.question(draft).keyboard)
+        await drafts.drop(visitor.chat_id, visitor.user_id)
         summary = new_event.summary(draft).replace("\n", "; ")
-        note = f"(made an event with /newevent: {summary})"
-        await self._note(visitor, account.display_name, note, text)
+        if created.kind == "unknown":
+            note = f"(/newevent: Create got no answer - the event MAY exist: {summary})"
+            await self._note(visitor, account.display_name, note, texts.ev_maybe_created)
+            return Reply(texts.ev_maybe_created, menu=True, music=self._music)
+        text = texts.ev_created.format(title=created.title)
+        await self._note(
+            visitor, account.display_name, f"(made an event with /newevent: {summary})", text
+        )
         return Reply(text, menu=True, music=self._music, host=True)
 
     async def _invite(self, visitor: Visitor, account: Account, event_id: str | None) -> Reply:
-        """🔗 Invite: a new invite for the event they host (asks which, if several), with
+        """/invite: a new invite for the event they host (asks which, if several), with
         the 📤 Share button - made by eventer-mcp, no Claude."""
         texts = TEXTS[visitor.lang]
-        hosted = await self._my_events(account, hosting=True)
-        if event_id is not None:
-            hosted = [e for e in hosted if e.get("id") == event_id]
-        if not hosted:
-            return Reply(texts.inv_none)
-        if len(hosted) > 1:
-            rows = tuple(
-                ((f"{e['title']} · {_short_date(e['date'])}", f"{INVITE_TAP}:{e['id']}"),)
-                for e in hosted[:MAX_EVENT_CHOICES]
-            )
-            return Reply(texts.inv_pick, choices=rows)
-        event = hosted[0]
-        async with self._gateway.connect(account.token) as mcp:
-            outcome = await mcp.call("create_invite", {"event_id": event["id"]})
-        if outcome.is_error:
-            return Reply(texts.action_failed.format(reason=without_ids(outcome.text)))
-        code = json.loads(outcome.text)["code"]
+        invite = await self._host_desk.invite(account.token, event_id)
+        match invite.kind:
+            case "none":
+                return Reply(texts.inv_none)
+            case "pick":
+                rows = tuple(
+                    ((f"{e['title']} · {_short_date(e['date'])}", f"{INVITE_TAP}:{e['id']}"),)
+                    for e in invite.events
+                )
+                return Reply(texts.inv_pick, choices=rows)
+            case "refused":
+                return Reply(texts.action_failed.format(reason=without_ids(invite.reason)))
+            case _:
+                pass
+        code = invite.code
         link = f"https://t.me/{self._bot_username}?start={code}" if self._bot_username else code
-        text = texts.inv_ready.format(title=event["title"], link=link)
+        text = texts.inv_ready.format(title=invite.title, link=link)
         await self._note(visitor, account.display_name, "(/invite)", text)
-        share = self._share_button(link, [code], visitor.lang)
-        return Reply(text, link_button=share)
+        return Reply(text, link_button=self._share_button(link, [code], visitor.lang))
 
     async def _money(self, visitor: Visitor, account: Account) -> Reply:
-        """💰: every event's expenses, paid-back money and who pays whom, written by the
-        bot from eventer-mcp's numbers (exact on any model)."""
-        texts = TEXTS[visitor.lang]
-        events = await self._my_events(account, hosting=False)
-        if not events:
-            return Reply(texts.money_no_events)
-        blocks = []
-        async with self._gateway.connect(account.token) as mcp:
-            for event in events[:MAX_EVENT_CHOICES]:
-                args = {"event_id": event["id"]}
-                spent, settle = (
-                    await mcp.call("list_expenses", args),
-                    await mcp.call("settle_up", args),
-                )
-                if spent.is_error or settle.is_error:
-                    raise RuntimeError("expenses refused")
-                blocks.append(
-                    money_view(
-                        event["title"],
-                        json.loads(spent.text),
-                        json.loads(settle.text),
-                        visitor.lang,
-                    )
-                )
-        text = "\n\n".join(blocks)
-        await self._note(visitor, account.display_name, "(tapped 💰 - the bot showed this)", text)
-        return Reply(text)
+        """💰: written by the bot from eventer-mcp's numbers (exact on any model)."""
+        view = await self._host_desk.money(account.token, visitor.lang, self._today())
+        if view is None:
+            return Reply(TEXTS[visitor.lang].money_no_events)
+        await self._note(visitor, account.display_name, "(tapped 💰 - the bot showed this)", view)
+        return Reply(view)
 
     async def _tapped_lately(self, action_id: int, visitor: Visitor) -> bool:
         try:

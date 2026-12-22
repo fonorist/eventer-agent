@@ -11,11 +11,12 @@ left for DRAFT_MINUTES. Pure steps here; front.py runs them and calls eventer-mc
 import re
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from typing import Literal
 
 from sqlalchemy import Engine, delete
 from sqlmodel import Session, col
 
-from eventer_agent.agent.texts import TEXTS, Lang, known_lang
+from eventer_agent.agent.texts import TEXTS, Lang, Texts, known_lang
 from eventer_agent.db import EventDraft, run_in_session, utcnow
 
 STEPS = ("title", "date", "time", "place", "budget", "confirm")
@@ -52,17 +53,43 @@ class Question:
     hint: str | None  # the grey example in the empty input field
 
 
+# What can be wrong with an answer (the step is asked again after it)
+Problem = Literal[
+    "ev_too_long", "ev_bad_date", "ev_past_date", "ev_bad_time", "ev_bad_budget", "ev_use_buttons"
+]
+
+
+def problem_text(draft: Draft, problem: Problem) -> str:
+    """The problem in the draft's language (a match, not getattr: a typo fails pyright)."""
+    texts: Texts = TEXTS[draft.lang]
+    match problem:
+        case "ev_too_long":
+            longest = MAX_PLACE if draft.step == "place" else MAX_TITLE
+            return texts.ev_too_long.format(max=longest)
+        case "ev_bad_date":
+            return texts.ev_bad_date
+        case "ev_past_date":
+            return texts.ev_past_date
+        case "ev_bad_time":
+            return texts.ev_bad_time
+        case "ev_bad_budget":
+            return texts.ev_bad_budget
+        case "ev_use_buttons":
+            return texts.ev_use_buttons
+
+
 class DbDrafts:
-    """One draft per chat (EventDraft)."""
+    """One draft per person in a chat (EventDraft)."""
 
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    async def get(self, chat_id: int) -> Draft | None:
-        """The chat's open draft; None if there's none or it was left too long ago."""
+    async def get(self, chat_id: int, user_id: int) -> Draft | None:
+        """This person's open draft in this chat; None if there's none or it was left too
+        long ago."""
 
         def work(session: Session) -> Draft | None:
-            row = session.get(EventDraft, chat_id)
+            row = session.get(EventDraft, (chat_id, user_id))
             if row is None or row.updated_at < utcnow() - timedelta(minutes=DRAFT_MINUTES):
                 return None
             return Draft(
@@ -99,16 +126,25 @@ class DbDrafts:
 
         await run_in_session(self._engine, work)
 
-    async def drop(self, chat_id: int) -> None:
+    async def drop(self, chat_id: int, user_id: int) -> None:
         def work(session: Session) -> None:
-            session.exec(delete(EventDraft).where(col(EventDraft.chat_id) == chat_id))
+            session.exec(
+                delete(EventDraft).where(
+                    col(EventDraft.chat_id) == chat_id, col(EventDraft.telegram_user_id) == user_id
+                )
+            )
             session.commit()
 
         await run_in_session(self._engine, work)
 
     async def forget(self, user_id: int) -> None:
-        """/forget: a private chat's id is the person's id."""
-        await self.drop(user_id)
+        """/forget: every draft of theirs, in any chat."""
+
+        def work(session: Session) -> None:
+            session.exec(delete(EventDraft).where(col(EventDraft.telegram_user_id) == user_id))
+            session.commit()
+
+        await run_in_session(self._engine, work)
 
 
 def start(chat_id: int, user_id: int, lang: Lang) -> Draft:
@@ -143,7 +179,7 @@ def question(draft: Draft) -> Question:
             )
 
 
-def answer(draft: Draft, value: str, today: date) -> Draft | str:
+def answer(draft: Draft, value: str, today: date) -> Draft | Problem:
     """The draft with this step answered and the next step set, or the TEXTS key of the
     problem (asked again). `value`: what was typed or tapped (a button sends its text).
     ✖️ Cancel and ✅ Create are the caller's (front.py)."""

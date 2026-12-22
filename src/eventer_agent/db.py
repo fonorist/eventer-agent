@@ -183,13 +183,18 @@ class PendingAction(AgentTable, table=True):
 
 
 class EventDraft(AgentTable, table=True):
-    """🎉 New event (B4g): the answers so far, one draft per chat, asked step by step by the
-    bot itself (no Claude). In the database, so a restart mid-way doesn't lose it; deleted
-    when the event is made or cancelled, and ignored when older than DRAFT_MINUTES."""
+    """/newevent (B4g): the answers so far, one draft per PERSON in a chat (like Confirm:
+    in a group, someone else's text must never answer it), asked step by step by the bot
+    itself (no Claude). In the database, so a restart mid-way doesn't lose it; deleted when
+    the event is made or cancelled, and ignored when older than DRAFT_MINUTES."""
 
     chat_id: int = Field(sa_column=Column(BigInteger, primary_key=True, autoincrement=False))
-    telegram_user_id: int = Field(sa_column=Column(BigInteger, nullable=False))
-    step: str  # title -> date -> time -> place -> budget -> confirm (hosting/new_event.py)
+    telegram_user_id: int = Field(
+        sa_column=Column(BigInteger, primary_key=True, autoincrement=False)
+    )
+    # title -> date -> time -> place -> budget -> confirm -> sent (create_event went out;
+    # a draft left "sent" was cut off by a restart: the event MAY exist) - hosting/new_event.py
+    step: str
     lang: str  # the language the questions are asked in (texts.Lang)
     title: str | None = None
     date: str | None = None  # ISO "2026-12-31"

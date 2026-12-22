@@ -146,6 +146,7 @@ class Texts:
     ev_confirm: str  # {summary}
     ev_created: str  # {title}
     ev_cancelled: str
+    ev_maybe_created: str  # Create got no answer: the event MAY exist (never "try again")
     ev_old_question: str
     ev_use_buttons: str
     ev_bad_date: str
@@ -166,6 +167,11 @@ class Texts:
     money_paid: str
     money_who_pays: str
     money_even: str
+    # Lines in words, never an arrow: in Hebrew text "דנה → ג'ורג'" shows the other way
+    # round (an arrow isn't mirrored), and the direction is the whole point (review)
+    money_expense_line: str  # {what} {amount} {who}
+    money_paid_line: str  # {payer} {payee} {amount}: already paid back
+    money_transfer_line: str  # {payer} {payee} {amount}: still to pay
     # /spotify (S1): only the host, once - connects his Spotify for the party playlists
     spotify_connect: str
     spotify_button: str
@@ -360,6 +366,10 @@ EN = Texts(
         "Anything else (the list, Santa) - just write to me."
     ),
     ev_cancelled="OK, no new event.",
+    ev_maybe_created=(
+        "I sent the event, but no answer came back - it MAY already be made. Check your "
+        "events (or ask me) before creating it again."
+    ),
     ev_old_question="That question is old - answer the last one.",
     ev_use_buttons="Tap ✅ Create or ✖️ Cancel below.",
     ev_bad_date="I didn't get that date. Type it like 31.12 or 31.12.2026.",
@@ -378,6 +388,9 @@ EN = Texts(
     money_paid="Already paid back:",
     money_who_pays="Who pays whom:",
     money_even="Everyone is even ✅",
+    money_expense_line="{what} — {amount}, paid by {who}",
+    money_paid_line="{payer} paid {payee} {amount}",
+    money_transfer_line="{payer} pays {payee} {amount}",
     spotify_connect=(
         "Tap the button to connect your Spotify (once). If you're already logged in to "
         "Spotify, it connects right away - I'll tell you here."
@@ -564,6 +577,10 @@ HE = Texts(
         "(הרשימה, סנטה) - פשוט כתבו לי."
     ),
     ev_cancelled="בסדר, בלי אירוע חדש.",
+    ev_maybe_created=(
+        "שלחתי את האירוע, אבל לא הגיעה תשובה - ייתכן שהוא כבר נוצר. בדקו את האירועים שלכם "
+        "(או שאלו אותי) לפני שיוצרים שוב."
+    ),
     ev_old_question="השאלה הזו ישנה - ענו על האחרונה.",
     ev_use_buttons="לחצו על ✅ ליצור או ✖️ ביטול למטה.",
     ev_bad_date="לא הבנתי את התאריך. כתבו למשל 31.12 או 31.12.2026.",
@@ -582,6 +599,9 @@ HE = Texts(
     money_paid="כבר הוחזר:",
     money_who_pays="מי משלם למי:",
     money_even="כולם מאוזנים ✅",
+    money_expense_line="{what} — {amount}, שילם/ה: {who}",
+    money_paid_line="החזיר/ה: {payer}, קיבל/ה: {payee}, {amount}",
+    money_transfer_line="משלם/ת: {payer}, מקבל/ת: {payee}, {amount}",
     spotify_connect=(
         "לחצו על הכפתור כדי לחבר את הספוטיפיי שלכם (פעם אחת). אם אתם כבר מחוברים לספוטיפיי, "
         "זה יתחבר מיד - אגיד לכם כאן."
@@ -792,6 +812,10 @@ RU = Texts(
         "Всё остальное (список, Санта) - просто напиши мне."
     ),
     ev_cancelled="Хорошо, без нового события.",
+    ev_maybe_created=(
+        "Я отправил событие, но ответ не пришёл - возможно, оно уже создано. Проверь свои "
+        "события (или спроси меня), прежде чем создавать снова."
+    ),
     ev_old_question="Этот вопрос уже старый - ответь на последний.",
     ev_use_buttons="Нажми ✅ Создать или ✖️ Отмена внизу.",
     ev_bad_date="Не понял дату. Напиши, например, 31.12 или 31.12.2026.",
@@ -812,6 +836,9 @@ RU = Texts(
     money_paid="Уже вернули:",
     money_who_pays="Кто кому платит:",
     money_even="Все в расчёте ✅",
+    money_expense_line="{what} — {amount}, платил(а): {who}",
+    money_paid_line="вернул(а): {payer}, получил(а): {payee}, {amount}",
+    money_transfer_line="платит: {payer}, получает: {payee}, {amount}",
     spotify_connect=(
         "Нажми на кнопку, чтобы подключить свой Spotify (один раз). Если ты уже вошёл в "
         "Spotify, всё подключится сразу - я напишу здесь."

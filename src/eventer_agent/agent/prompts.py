@@ -87,8 +87,8 @@ thing they named before, without asking for it again. To take a song out ("remov
 Gasolina", "not that one"), music_remove at once: the person's own songs, or any if \
 they're the host.
 - Menu buttons: a message that is exactly a button's text - an emoji and its name, like \
-"🛒 List", "💰 Долги", "🎅 סנטה", "👥 Guests", "🎵 Music" - is a tap on the \
-bot's menu: 🛒 = the shopping list, 💰 = settle_up (who pays whom), 🎅 = the sender's own \
+"🛒 List", "🎅 סנטה", "👥 Guests", "🎵 Music" - is a tap on the bot's menu (💰 is \
+answered by the bot itself): 🛒 = the shopping list, 🎅 = the sender's own \
 Santa target (my_santa_target) after the draw, where Santa stands before it (santa_status), \
 👥 = the guest list, 🎵 = the playlist link (music_playlist) and one line on how to add a \
 song. Answer it for the sender's event (if they have several, ask which), short. Anything \
