@@ -147,6 +147,7 @@ class Texts:
     ev_created: str  # {title}
     ev_cancelled: str
     ev_maybe_created: str  # Create got no answer: the event MAY exist (never "try again")
+    ev_nothing_open: str  # a step's button after the draft ended
     ev_old_question: str
     ev_use_buttons: str
     ev_bad_date: str
@@ -366,6 +367,7 @@ EN = Texts(
         "Anything else (the list, Santa) - just write to me."
     ),
     ev_cancelled="OK, no new event.",
+    ev_nothing_open="No new event is being made now. To start one, send /newevent.",
     ev_maybe_created=(
         "I sent the event, but no answer came back - it MAY already be made. Check your "
         "events (or ask me) before creating it again."
@@ -577,6 +579,7 @@ HE = Texts(
         "(הרשימה, סנטה) - פשוט כתבו לי."
     ),
     ev_cancelled="בסדר, בלי אירוע חדש.",
+    ev_nothing_open="כרגע לא נוצר אירוע חדש. כדי להתחיל, שלחו ‎/newevent.",
     ev_maybe_created=(
         "שלחתי את האירוע, אבל לא הגיעה תשובה - ייתכן שהוא כבר נוצר. בדקו את האירועים שלכם "
         "(או שאלו אותי) לפני שיוצרים שוב."
@@ -812,6 +815,7 @@ RU = Texts(
         "Всё остальное (список, Санта) - просто напиши мне."
     ),
     ev_cancelled="Хорошо, без нового события.",
+    ev_nothing_open="Сейчас новое событие не создаётся. Чтобы начать, отправь /newevent.",
     ev_maybe_created=(
         "Я отправил событие, но ответ не пришёл - возможно, оно уже создано. Проверь свои "
         "события (или спроси меня), прежде чем создавать снова."

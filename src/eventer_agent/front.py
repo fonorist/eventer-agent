@@ -54,7 +54,7 @@ from eventer_agent.agent.texts import MENU_LABELS, TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
 from eventer_agent.hosting import new_event
-from eventer_agent.hosting.desk import HostDesk
+from eventer_agent.hosting.desk import CREATE_SECONDS, HostDesk
 from eventer_agent.hosting.new_event import DbDrafts, Draft, Keyboard, Problem
 from eventer_agent.music.connect import AGAIN_WORDS, SpotifyConnect
 from eventer_agent.notices import (
@@ -177,7 +177,9 @@ class Front:
         # Invite links t.me/<bot>?start=<code> in Claude's answers get a 📤 Share button
         self._bot_username = bot_username
         self._drafts = drafts  # /newevent's answers so far (B4g); None = no such command
-        self._host_desk = HostDesk(gateway)  # /invite, 💰, making the event (hosting/desk.py)
+        # /invite, 💰, making the event (hosting/desk.py); create_event's own limit stays
+        # well inside this answer's, so a slow server is "it MAY be made", never "try again"
+        self._host_desk = HostDesk(gateway, create_seconds=min(CREATE_SECONDS, timeout / 3))
         self._invite_link = (
             re.compile(rf"https://t\.me/{re.escape(bot_username)}\?start=([A-Za-z0-9_-]+)", re.I)
             if bot_username
@@ -325,7 +327,7 @@ class Front:
                         return await self._without_invite(signing_up)
                     return await self._take_name(signing_up, text, signup)
                 await self._remember_lang(visitor)
-                own = await self._own_button(visitor, account, text)
+                own, menu_back = await self._own_button(visitor, account, text)
                 if own is not None:  # answered by the bot itself: free, no Claude
                     return own
                 # Has an account: counted BEFORE Claude is asked (usage.py). The owner pays
@@ -362,9 +364,10 @@ class Front:
             await self._record_cost(cost_row, progress)
         if progress.proposal is None:
             share = self._share_button(text, progress.invite_codes, visitor.lang)
-            if "create_event" in progress.changes:  # now a host: 🎉 + 🔗 in the menu
+            if "create_event" in progress.changes:  # now a host: /newevent + /invite
                 return Reply(text, link_button=share, menu=True, music=self._music, host=True)
-            return Reply(text, link_button=share)
+            # A draft this message ended: its Skip / Cancel keyboard makes way for the menu
+            return Reply(text, link_button=share, menu=menu_back, music=self._music)
         return await self._offer(visitor, text, progress.proposal, account.display_name)
 
     # --- the host's own buttons (B4g): answered by the bot, never by Claude -----------------
@@ -390,24 +393,32 @@ class Front:
             log.warning("host not checked: error=%s at %s", type(error).__name__, where(error))
             return False
 
-    async def _own_button(self, visitor: Visitor, account: Account, text: str) -> Reply | None:
-        """💰, and the answers to an open /newevent draft - or None (the message is for
-        Claude). A menu button, a command or a question ("who brings cola?") ends an open
-        draft: a forgotten draft must not swallow the next message (review)."""
+    async def _own_button(
+        self, visitor: Visitor, account: Account, text: str
+    ) -> tuple[Reply | None, bool]:
+        """💰, and the answers to an open /newevent draft - or (None, menu back?): the
+        message is for Claude, and True when it ended a draft (its reply brings the menu).
+        A menu button, a command or a question ("who brings cola?") ends an open draft: a
+        forgotten draft must not swallow the next message (review). A step's button with
+        no draft open (expired, ended) gets the menu back, not Claude (review)."""
         label = text.strip()
         if label in MONEY_LABELS:
             await self._drop_draft(visitor)
-            return await self._money(visitor, account)
+            return await self._money(visitor, account), False
         drafts = self._drafts
         if drafts is None:
-            return None
+            return None, False
         draft = await drafts.get(visitor.chat_id, visitor.user_id)
         if draft is None:
-            return None
+            if label in new_event.STEP_LABELS:  # an old step keyboard is still on screen
+                return Reply(
+                    TEXTS[visitor.lang].ev_nothing_open, menu=True, music=self._music
+                ), False
+            return None, False
         if label.startswith("/") or label in MENU_LABELS or "?" in label:
             await drafts.drop(visitor.chat_id, visitor.user_id)
-            return None
-        return await self._step(visitor, account, drafts, draft, label)
+            return None, True
+        return await self._step(visitor, account, drafts, draft, label), False
 
     async def _command(self, visitor: Visitor, run: Callable[[Account], Awaitable[Reply]]) -> Reply:
         """/newevent and /invite: someone with an account; never "something went wrong"
@@ -424,6 +435,10 @@ class Front:
     async def _new_event(self, visitor: Visitor) -> Reply:
         if self._drafts is None:  # pragma: no cover - wired in cli.build_front
             return Reply(TEXTS[visitor.lang].our_bug)
+        old = await self._drafts.get(visitor.chat_id, visitor.user_id)
+        if old is not None and old.step == "sent":  # its Create got no answer: say so first
+            await self._drafts.drop(visitor.chat_id, visitor.user_id)
+            return Reply(TEXTS[old.lang].ev_maybe_created, menu=True, music=self._music)
         draft = new_event.start(visitor.chat_id, visitor.user_id, visitor.lang)
         await self._drafts.save(draft)
         return self._ask(draft)

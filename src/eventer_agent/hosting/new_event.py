@@ -29,6 +29,7 @@ CANCEL_LABELS = frozenset(texts.ev_cancel for texts in TEXTS.values())
 CREATE_LABELS = frozenset(texts.ev_create for texts in TEXTS.values())
 HOME_LABELS = frozenset(texts.ev_at_home for texts in TEXTS.values())
 PRESET_LABELS = frozenset(label for texts in TEXTS.values() for label in texts.ev_presets)
+STEP_LABELS = SKIP_LABELS | CANCEL_LABELS | CREATE_LABELS | HOME_LABELS | PRESET_LABELS
 
 Keyboard = tuple[tuple[str, ...], ...]  # rows of button texts under the input field
 

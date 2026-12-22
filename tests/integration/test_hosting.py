@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import date
 from typing import Any
 
+import anyio
 import httpx2
 import pytest
 from pytest_check import check
@@ -157,11 +158,15 @@ async def test_a_menu_button_or_start_ends_the_draft(
     await desk.front.on_start(_george(), None)
     after_start = await desk.front.on_text(_george(), EN.ev_skip)
 
-    # Assert - after /start, "⏭ Skip" is no step's answer any more: it goes to Claude
+    # Assert - after /start, "⏭ Skip" answers no step any more: "nothing open" + the menu
     with check:
         assert listed.text == "The list is empty."
     with check:
-        assert len(desk.claude.requests) == 2 and after_start.keyboard == ()
+        assert (len(desk.claude.requests), after_start.text, after_start.menu) == (
+            1,
+            EN.ev_nothing_open,
+            True,
+        )
 
 
 async def test_newevent_without_an_account_is_not_open(
@@ -350,8 +355,8 @@ async def test_a_lost_answer_to_create_never_makes_the_event_twice(
     # Assert - "may have been made", never "try again"; ONE event on the server
     with check:
         assert first == Reply(EN.ev_maybe_created, menu=True, host=True)
-    with check:
-        assert second.text == "ok"  # no draft any more: a normal message for Claude
+    with check:  # no draft any more: the second tap makes nothing
+        assert second.text == EN.ev_nothing_open
     with check:
         assert [e["title"] for e in await _events(gateway, await _token(desk, OWNER))] == ["BBQ"]
 
@@ -392,8 +397,12 @@ async def test_a_question_ends_an_open_draft(
     # Act
     reply = await desk.front.on_text(_george(), "who brings cola?")
 
-    # Assert
-    assert (reply.text, await DbDrafts(agent_db).get(OWNER, OWNER)) == ("Dana brings cola.", None)
+    # Assert - and the reply brings the menu back (the step keyboard was on screen)
+    assert (reply.text, reply.menu, await DbDrafts(agent_db).get(OWNER, OWNER)) == (
+        "Dana brings cola.",
+        True,
+        None,
+    )
 
 
 async def test_a_draft_is_one_persons_even_in_the_same_chat(agent_db: Engine) -> None:
@@ -554,3 +563,86 @@ async def test_the_draft_is_marked_sent_before_create_goes_out(
 
     # Assert
     assert (seen.step_when_sent, created.text) == ("sent", EN.ev_created.format(title="BBQ"))
+
+
+class SlowCreate(McpGateway):
+    """create_event is SAVED on the server, then the answer takes far too long."""
+
+    def __init__(self, real: McpGateway) -> None:
+        self._real = real
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[Any]:
+        async with self._real.connect(token) as session:
+            yield _SlowCreate(session)
+
+
+class _SlowCreate:
+    def __init__(self, session: McpSession) -> None:
+        self._session = session
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> ToolOutcome:
+        outcome = await self._session.call(name, arguments)
+        if name == "create_event":
+            await anyio.sleep(60)
+        return outcome
+
+
+async def test_a_slow_create_says_it_may_be_made_never_try_again(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: the answer's time limit cancels with a BaseException, which went past
+    "unknown" to "took too long - try again" (and a second /newevent made it twice)."""
+    # Arrange - a 3 s answer limit; the server saves the event, then hangs
+    desk = _desk(agent_db, admin, gateway, join_gateway=SlowCreate(gateway), timeout=3.0)
+    await _sign_up(desk, OWNER, "George")
+    await _to_create(desk)
+
+    # Act
+    created = await desk.front.on_text(_george(), EN.ev_create)
+
+    # Assert - "it MAY be made", one event, no draft left to make it again
+    with check:
+        assert created == Reply(EN.ev_maybe_created, menu=True, host=True)
+    with check:
+        assert [e["title"] for e in await _events(gateway, await _token(desk, OWNER))] == ["BBQ"]
+    with check:
+        assert await DbDrafts(agent_db).get(OWNER, OWNER) is None
+
+
+async def test_newevent_after_a_cut_off_create_warns_first(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - a draft left "sent" (its Create was cut off)
+    desk = _desk(agent_db, admin, gateway)
+    await _sign_up(desk, OWNER, "George")
+    await _to_create(desk)
+    drafts = DbDrafts(agent_db)
+    draft = await drafts.get(OWNER, OWNER)
+    assert draft is not None
+    await drafts.save(replace(draft, step="sent"))
+
+    # Act
+    warned = await desk.front.on_new_event(_george())
+    fresh = await desk.front.on_new_event(_george())
+
+    # Assert - the warning isn't lost; the next /newevent starts over
+    assert (warned.text, fresh.text) == (EN.ev_maybe_created, EN.ev_ask_title)
+
+
+async def test_a_step_button_without_an_open_draft_brings_the_menu_back(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: after the draft expired, ✖️ Cancel went to Claude (a daily message)."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway)
+    await _sign_up(desk, OWNER, "George")
+
+    # Act
+    reply = await desk.front.on_text(_george(), EN.ev_cancel)
+
+    # Assert
+    assert (reply, desk.claude.requests) == (
+        Reply(EN.ev_nothing_open, menu=True, host=True),
+        [],
+    )

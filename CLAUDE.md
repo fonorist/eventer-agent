@@ -176,7 +176,11 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - eventer-mcp calls live in `hosting/desk.py` (HostDesk: my_events, invite, money, create) with
   plain results; Front only routes and builds replies. ✅ Create marks the draft "sent" BEFORE
   create_event goes out; no answer = "it MAY be made, check first" (never "try again"); only a
-  refusal keeps the draft. A draft is per PERSON in a chat (like Confirm, for groups); a
+  refusal keeps the draft. create_event has its OWN time limit inside HostDesk (a third of the
+  answer's): the answer's limit cancels with a BaseException that `except Exception` never
+  sees, and its "took too long, try again" would invite a second event. /newevent over a
+  draft left "sent" warns first. A step's button with no draft open gets "nothing open" + the
+  menu, never Claude; a message that ends a draft brings the menu back with Claude's reply. A draft is per PERSON in a chat (like Confirm, for groups); a
   question ("?") ends it and goes to Claude.
 - 💰 is written from list_expenses + settle_up (`hosting/money.py`) - Claude retelling debts could
   flip a direction. Directions are WORDS, never arrows ("→" isn't mirrored in a Hebrew line and

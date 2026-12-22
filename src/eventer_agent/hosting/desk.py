@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
 
+import anyio
+
 from eventer_agent.agent.errors import where
 from eventer_agent.agent.texts import Lang
 from eventer_agent.gateway.mcp_client import McpGateway
@@ -16,6 +18,7 @@ from eventer_agent.hosting.money import money_view
 log = logging.getLogger(__name__)
 
 MAX_EVENTS = 5  # events in one 💰 answer, and invite choices
+CREATE_SECONDS = 30.0  # create_event's own limit, well under the answer's (front.py)
 
 
 @dataclass(frozen=True)
@@ -38,8 +41,9 @@ class Created:
 
 
 class HostDesk:
-    def __init__(self, gateway: McpGateway) -> None:
+    def __init__(self, gateway: McpGateway, *, create_seconds: float = CREATE_SECONDS) -> None:
         self._gateway = gateway
+        self._create_seconds = create_seconds
 
     async def my_events(self, token: str, *, hosting: bool) -> list[dict[str, Any]]:
         async with self._gateway.connect(token) as mcp:
@@ -93,15 +97,25 @@ class HostDesk:
         return "\n\n".join(blocks)
 
     async def create(self, token: str, arguments: dict[str, object]) -> Created:
-        """create_event with the person's own token. A refusal saved nothing; NO answer
-        (a dropped connection, a time limit) may have saved it: "unknown"."""
-        try:
-            async with self._gateway.connect(token) as mcp:
-                outcome = await mcp.call("create_event", arguments)
-        except Exception as error:
-            log.error(
-                "create_event without an answer: error=%s at %s", type(error).__name__, where(error)
-            )
+        """create_event with the person's own token. A refusal saved nothing; NO answer -
+        a dropped connection, or a slow server past this call's OWN limit - may have saved
+        it: "unknown". The own limit matters (review): the answer's time limit outside
+        cancels with a BaseException that no `except Exception` sees, and its "took too
+        long, try again" would invite a second event."""
+        outcome = None
+        with anyio.move_on_after(self._create_seconds):
+            try:
+                async with self._gateway.connect(token) as mcp:
+                    outcome = await mcp.call("create_event", arguments)
+            except Exception as error:
+                log.error(
+                    "create_event without an answer: error=%s at %s",
+                    type(error).__name__,
+                    where(error),
+                )
+                return Created("unknown")
+        if outcome is None:
+            log.error("create_event without an answer: its time limit")
             return Created("unknown")
         if outcome.is_error:
             return Created("refused", reason=outcome.text)
