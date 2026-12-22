@@ -738,10 +738,12 @@ async def test_no_answer_from_me_still_connects(agent_db: Engine) -> None:
 # --- connecting the host's Spotify ----------------------------------------------------------
 
 
-def _connect(engine: Engine, clock: Clock) -> SpotifyConnect:
+def _connect(engine: Engine, clock: Clock, gateway: Any = None) -> SpotifyConnect:
     spotify = Spotify("client-id", "client-secret")
     desk = MusicDesk(engine, TokenBox(KEY), FakeSpotify(), _no_fetch, now=clock)  # type: ignore[arg-type]
-    return SpotifyConnect(spotify, desk, "https://bot.example/", "client-secret", now=clock)
+    return SpotifyConnect(
+        spotify, desk, "https://bot.example/", "client-secret", gateway=gateway, now=clock
+    )
 
 
 def _state(url: str) -> str:
@@ -813,7 +815,7 @@ async def test_only_the_host_gets_a_login_link(
     from tests.integration.test_join import _desk as join_desk
 
     # Arrange - George has a party
-    connect = _connect(agent_db, Clock())
+    connect = _connect(agent_db, Clock(), gateway)
     desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
     await _owner_with_event(desk, gateway)
 
@@ -825,10 +827,12 @@ async def test_only_the_host_gets_a_login_link(
     with check:
         assert dana.text == EN.spotify_only_host
     with check:
-        assert (george.text, george.link_button) == (
+        assert (george.text, george.link_button and george.link_button[0]) == (
             EN.spotify_connect,
-            (EN.spotify_button, connect.url()),
+            EN.spotify_button,
         )
+    with check:  # a working login link, with George's chat in its signed state
+        assert george.link_button and connect.asker_of(_state(george.link_button[1])) == (1, "en")
 
 
 async def test_without_a_party_spotify_says_create_one_first(
@@ -840,7 +844,7 @@ async def test_without_a_party_spotify_says_create_one_first(
     from tests.integration.test_join import _desk as join_desk
 
     # Arrange - before George has an account, and with one but no event
-    connect = _connect(agent_db, Clock())
+    connect = _connect(agent_db, Clock(), gateway)
     desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
     before = await desk.front.on_spotify(_visitor(OWNER, "George"))
     await _sign_up(desk, OWNER, "George")
@@ -848,8 +852,8 @@ async def test_without_a_party_spotify_says_create_one_first(
     # Act
     after = await desk.front.on_spotify(_visitor(OWNER, "George"))
 
-    # Assert
-    assert (before.text, after.text) == (EN.spotify_no_party, EN.spotify_no_party)
+    # Assert - no account yet: /start first (review 4); an account, no party: a party first
+    assert (before.text, after.text) == (EN.spotify_no_account, EN.spotify_no_party)
 
 
 async def test_once_connected_spotify_says_so(
@@ -860,7 +864,7 @@ async def test_once_connected_spotify_says_so(
     from tests.integration.test_join import _desk as join_desk
 
     # Arrange
-    connect = _connect(agent_db, Clock())
+    connect = _connect(agent_db, Clock(), gateway)
     desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
     await _owner_with_event(desk, gateway)
     await connect.finish("good-code", _state(connect.url()))
@@ -884,10 +888,10 @@ async def test_without_a_spotify_app_it_says_so(
     assert (await front.on_spotify(_visitor(OWNER, "George"))).text == EN.spotify_not_set_up
 
 
-def _local_connect(engine: Engine, clock: Clock) -> SpotifyConnect:
+def _local_connect(engine: Engine, clock: Clock, gateway: Any = None) -> SpotifyConnect:
     spotify = Spotify("client-id", "client-secret")
     desk = MusicDesk(engine, TokenBox(KEY), FakeSpotify(), _no_fetch, now=clock)  # type: ignore[arg-type]
-    return SpotifyConnect(spotify, desk, None, "client-secret", now=clock)
+    return SpotifyConnect(spotify, desk, None, "client-secret", gateway=gateway, now=clock)
 
 
 async def test_the_local_bot_connects_with_the_pasted_address(
@@ -900,7 +904,7 @@ async def test_the_local_bot_connects_with_the_pasted_address(
     from tests.integration.test_join import _desk as join_desk
 
     # Arrange - George has a party
-    connect = _local_connect(agent_db, Clock())
+    connect = _local_connect(agent_db, Clock(), gateway)
     desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
     await _owner_with_event(desk, gateway)
     front = desk.front
@@ -914,9 +918,9 @@ async def test_the_local_bot_connects_with_the_pasted_address(
 
     # Assert
     with check:
-        assert (asked.text, asked.link_button) == (
+        assert (asked.text, asked.link_button and asked.link_button[0]) == (
             EN.spotify_connect_local,
-            (EN.spotify_button, connect.url()),
+            EN.spotify_button,
         )
     with check:
         assert done.text == EN.spotify_connected
@@ -985,7 +989,7 @@ async def test_the_pasted_address_without_the_command_connects_and_never_reaches
     from tests.integration.test_join import _desk as join_desk
 
     # Arrange - the owner has an account; Claude would fail if asked (no script)
-    connect = _local_connect(agent_db, Clock())
+    connect = _local_connect(agent_db, Clock(), gateway)
     desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
     george = _visitor(OWNER, "George")
     await desk.front.on_start(george, None)
@@ -1042,7 +1046,7 @@ async def test_spotify_again_offers_the_button_even_when_connected(
     from tests.integration.test_join import _desk as join_desk
 
     # Arrange
-    connect = _connect(agent_db, Clock())
+    connect = _connect(agent_db, Clock(), gateway)
     desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
     await _owner_with_event(desk, gateway)
     await connect.finish("good-code", _state(connect.url()))
@@ -1051,9 +1055,9 @@ async def test_spotify_again_offers_the_button_even_when_connected(
     reply = await desk.front.on_spotify(_visitor(OWNER, "George"), "again")
 
     # Assert
-    assert (reply.text, reply.link_button) == (
+    assert (reply.text, reply.link_button and reply.link_button[0]) == (
         EN.spotify_connect,
-        (EN.spotify_button, connect.url()),
+        EN.spotify_button,
     )
 
 
@@ -1066,7 +1070,7 @@ async def test_the_host_hears_in_telegram_when_the_login_lands(agent_db: Engine)
         told.append((chat_id, lang))
 
     connect = _connect(agent_db, Clock())
-    connect.notify = notify  # type: ignore[assignment]
+    connect.tell_with(notify)  # type: ignore[arg-type]
     state = _state(connect.url((7, "ru")))
 
     # Act - the page (Spotify's redirect), then a pasted address on the local bot
@@ -1084,7 +1088,7 @@ async def test_a_pasted_address_isnt_told_twice(agent_db: Engine) -> None:
         told.append((chat_id, lang))
 
     connect = _local_connect(agent_db, Clock())
-    connect.notify = notify  # type: ignore[assignment]
+    connect.tell_with(notify)  # type: ignore[arg-type]
     state = _state(connect.url((7, "en")))
 
     # Act - the reply to the paste itself says "connected"
@@ -1101,7 +1105,7 @@ async def test_a_failing_telegram_message_still_connects(agent_db: Engine) -> No
         raise RuntimeError("telegram down")
 
     connect = _connect(agent_db, Clock())
-    connect.notify = notify  # type: ignore[assignment]
+    connect.tell_with(notify)  # type: ignore[arg-type]
 
     assert await connect.finish("good-code", _state(connect.url((7, "en")))) is True
 
@@ -1253,3 +1257,74 @@ async def test_the_loop_remembers_who_added_a_song_and_only_lets_them_remove_it(
             "removed": "Despacito – Luis Fonsi",
             "playlist_url": "https://open.spotify.com/playlist/pl1",
         }
+
+
+async def test_after_a_revoked_login_spotify_offers_the_button_again(
+    agent_db: Engine, admin: Any, gateway: McpGateway
+) -> None:
+    """Review: a refused login said "already connected" while guests heard "the host
+    needs to send /spotify" - a dead end."""
+    from eventer_agent.agent.texts import EN
+    from tests.integration.test_join import OWNER, _owner_with_event, _visitor
+    from tests.integration.test_join import _desk as join_desk
+
+    # Arrange - connected; then Spotify refuses the saved login (once the access is old)
+    class Revoked(FakeSpotify):
+        async def refresh(self, refresh_token: str) -> Tokens:
+            raise SpotifyError("refresh", 400)
+
+    clock = Clock()
+    music = MusicDesk(agent_db, TokenBox(KEY), Revoked(), _no_fetch, now=clock)  # type: ignore[arg-type]
+    connect = SpotifyConnect(
+        Spotify("i", "s"), music, "https://bot.example/", "s", gateway=gateway, now=clock
+    )
+    desk = join_desk(agent_db, admin, gateway, spotify_connect=connect)
+    await _owner_with_event(desk, gateway)
+    await connect.finish("good-code", _state(connect.url()))
+    clock.now += 3600
+    refused = await music.add(event_id="evt_1", title="NY", song_text="Despacito")
+
+    # Act - /spotify; then the new login lands
+    reply = await desk.front.on_spotify(_visitor(OWNER, "George"))
+    assert reply.link_button is not None
+    await connect.finish("good-code", _state(reply.link_button[1]))
+    after = await desk.front.on_spotify(_visitor(OWNER, "George"))
+
+    # Assert - the button, not "already connected"; connected again clears the mark
+    with check:
+        assert refused == {"error": PROBLEMS["not_connected"]}
+    with check:
+        assert reply.text == EN.spotify_connect
+    with check:
+        assert after.text == EN.spotify_already
+
+
+async def test_the_asker_survives_a_restart(agent_db: Engine) -> None:
+    """Who asked travels in the signed state: a new process can still tell him."""
+    # Arrange - the link made by one process, the callback answered by another
+    told: list[tuple[int, str]] = []
+
+    async def notify(chat_id: int, lang: str) -> None:
+        told.append((chat_id, lang))
+
+    first = _connect(agent_db, Clock())
+    state = _state(first.url((7, "he")))
+    restarted = _connect(agent_db, Clock())
+    restarted.tell_with(notify)  # type: ignore[arg-type]
+
+    # Act
+    done = await restarted.finish("good-code", state)
+
+    # Assert
+    assert (done, told) == (True, [(7, "he")])
+
+
+@pytest.mark.parametrize("change", ["chat", "lang"], ids=["another chat", "another language"])
+async def test_a_changed_asker_in_the_state_is_refused(agent_db: Engine, change: str) -> None:
+    connect = _connect(agent_db, Clock())
+    stamp, chat, lang, signature = _state(connect.url((7, "en"))).split(".")
+    forged = (
+        f"{stamp}.8.{lang}.{signature}" if change == "chat" else f"{stamp}.{chat}.ru.{signature}"
+    )
+
+    assert await connect.finish("good-code", forged) is False

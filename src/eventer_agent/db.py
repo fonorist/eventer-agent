@@ -100,6 +100,8 @@ class SpotifyLink(AgentTable, table=True):
     refresh_token_encrypted: str
     # Whose Spotify it is (GET /me): connecting a DIFFERENT account forgets the playlists
     spotify_user_id: str | None = None
+    # When Spotify refused the saved login (revoked): /spotify offers the button again
+    revoked_at: datetime | None = None
     updated_at: datetime = Field(default_factory=utcnow)
 
 

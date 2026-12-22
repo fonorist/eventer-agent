@@ -124,6 +124,7 @@ class MusicDesk:
                     id=1,
                     refresh_token_encrypted=locked,
                     spotify_user_id=account or (old.spotify_user_id if old else None),
+                    revoked_at=None,
                     updated_at=utcnow(),
                 )
             )
@@ -132,9 +133,23 @@ class MusicDesk:
         self._access = _Access(tokens.access, self._now() + tokens.expires_in)
 
     async def connected(self) -> bool:
-        """Has the host connected Spotify (a saved login; it may still be refused later)?"""
+        """Is there a WORKING login: saved, and not refused by Spotify since (revoked)?"""
         link = await run_in_session(self._engine, lambda session: session.get(SpotifyLink, 1))
-        return link is not None
+        return link is not None and link.revoked_at is None
+
+    async def _mark_revoked(self) -> None:
+        """Best effort: /spotify then offers the button instead of "already connected"."""
+
+        def mark(session: Session) -> None:
+            link = session.get(SpotifyLink, 1)
+            if link is not None:
+                link.revoked_at = utcnow()
+                session.add(link)
+
+        try:
+            await run_in_session(self._engine, mark)
+        except Exception as error:
+            log.error("revoked login not noted: error=%s at %s", type(error).__name__, where(error))
 
     async def _save_refresh(self, refresh: str) -> None:
         locked = self._box.lock(refresh)
@@ -163,6 +178,7 @@ class MusicDesk:
             except SpotifyError as error:
                 if error.status in (400, 401):  # invalid_grant: revoked, or another app
                     log.error("spotify refused the saved login: status=%s", error.status)
+                    await self._mark_revoked()
                     raise NotConnected from None
                 raise
             if tokens.refresh is not None:  # Spotify rotated it: the old one stops working

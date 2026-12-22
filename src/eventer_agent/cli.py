@@ -172,7 +172,9 @@ def _music(
     spotify = Spotify(settings.spotify_client_id, settings.spotify_client_secret)
     links = LinkReader()
     desk = MusicDesk(engine, box, spotify, links.title, expand=links.expand)
-    connect = SpotifyConnect(spotify, desk, settings.webhook_url, settings.spotify_client_secret)
+    connect = SpotifyConnect(
+        spotify, desk, settings.webhook_url, settings.spotify_client_secret, gateway=gateway
+    )
     owner_id = settings.owner_telegram_id
 
     async def owner_token() -> str | None:
@@ -240,7 +242,7 @@ def _tell_when_connected(application: Application, connect: SpotifyConnect) -> N
     async def notify(chat_id: int, lang: Lang) -> None:
         await application.bot.send_message(chat_id=chat_id, text=TEXTS[lang].spotify_connected)
 
-    connect.notify = notify
+    connect.tell_with(notify)
 
 
 def _serve_local_callback(application: Application, connect: SpotifyConnect) -> None:

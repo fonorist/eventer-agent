@@ -52,7 +52,7 @@ from eventer_agent.agent.prompts import UNNAMED, clean_name, today_in_israel, us
 from eventer_agent.agent.texts import MENU_LABELS, TEXTS, Lang
 from eventer_agent.gateway.admin import AdminClient, AdminError
 from eventer_agent.gateway.mcp_client import McpGateway, ToolOutcome
-from eventer_agent.music.connect import SpotifyConnect
+from eventer_agent.music.connect import AGAIN_WORDS, SpotifyConnect
 from eventer_agent.notices import (
     GUESTS_LOOKUP,
     Notice,
@@ -88,7 +88,6 @@ TYPED_CODE = re.compile(rf"(?<![A-Za-z0-9-])({_HALF})-?({_HALF})(?![A-Za-z0-9-])
 SPACED_CODE = re.compile(rf"({_HALF}) ({_HALF})")
 # What the history shows for a join: neutral, so the code isn't repeated to Claude forever.
 JOIN_TURN_TEXT = "/start (opened an invite link)"
-AGAIN_WORDS = frozenset({"again", "заново", "снова", "שוב"})  # /spotify again: reconnect
 
 # "trouble": eventer-mcp failed inside the tool (database hiccup, race) - the code may be
 # fine, so the invite is kept and the person told to try again.
@@ -505,49 +504,31 @@ class Front:
         if connect.local and pasted and not again:
             done = await connect.finish_pasted(pasted)
             return Reply(texts.spotify_connected if done else texts.spotify_not_connected)
-        if not await self._host_has_a_party(visitor):
-            return Reply(texts.spotify_no_party)  # music is only for his own parties
-        if not again and await self._spotify_connected(connect):
-            return Reply(texts.spotify_already)
-        # One tap; if he's logged in to Spotify and allowed the app before, Spotify comes
-        # straight back - and the bot says "connected" here by itself (connect.notify).
-        url = connect.url((visitor.chat_id, visitor.lang))
-        text = texts.spotify_connect_local if connect.local else texts.spotify_connect
-        return Reply(text, link_button=(texts.spotify_button, url))
+        account = await self._account_quietly(visitor)
+        offer = await connect.offer(
+            owner_token=account.token if account else None,
+            chat_id=visitor.chat_id,
+            lang=visitor.lang,
+            again=again,
+        )
+        if offer.kind == "button" and offer.url is not None:
+            text = texts.spotify_connect_local if connect.local else texts.spotify_connect
+            return Reply(text, link_button=(texts.spotify_button, offer.url))
+        return Reply(
+            {
+                "no_account": texts.spotify_no_account,
+                "no_party": texts.spotify_no_party,
+                "already": texts.spotify_already,
+            }.get(offer.kind, texts.spotify_no_party)
+        )
 
-    @staticmethod
-    async def _spotify_connected(connect: SpotifyConnect) -> bool:
+    async def _account_quietly(self, visitor: Visitor) -> Account | None:
         try:
             with anyio.fail_after(BOOKKEEPING_SECONDS):
-                return await connect.connected()
-        except Exception as error:  # then offer the button
-            log.warning(
-                "spotify state not read: error=%s at %s", type(error).__name__, where(error)
-            )
-            return False
-
-    async def _host_has_a_party(self, visitor: Visitor) -> bool:
-        """Is the host in any event (his own account, asked of eventer-mcp)? Best effort:
-        if it can't be read, True - the link still works."""
-        try:
-            with anyio.fail_after(BOOKKEEPING_SECONDS):
-                account = await self._accounts.account_for(visitor.user_id)
-                if account is None:
-                    return False
-                async with self._gateway.connect(account.token) as mcp:
-                    listed = await mcp.call("list_my_events", {})
+                return await self._accounts.account_for(visitor.user_id)
         except Exception as error:
-            log.warning(
-                "host's events not read: error=%s at %s", type(error).__name__, where(error)
-            )
-            return True
-        if listed.is_error:
-            return True
-        try:
-            events = json.loads(listed.text).get("events")
-        except (ValueError, AttributeError):
-            return True
-        return not isinstance(events, list) or bool(events)
+            log.warning("account not read: error=%s at %s", type(error).__name__, where(error))
+            return None
 
     @property
     def spotify_connect(self) -> SpotifyConnect | None:
