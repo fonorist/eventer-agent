@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urljoin, urlsplit
 
+import anyio
 import httpx2
 
 FETCH_SECONDS = 6.0
@@ -24,10 +25,13 @@ MAX_REDIRECTS = 3
 MAX_QUERY = 200
 
 SPOTIFY_TRACK = re.compile(
-    r"(?:https?://open\.spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2,4})?/)?track/|spotify:track:)"
-    r"([A-Za-z0-9]{22})"
+    r"(?:(?:https?://)?open\.spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2,4})?/)?track/|spotify:track:)"
+    r"([A-Za-z0-9]{22})",
+    re.IGNORECASE,
 )
-SPOTIFY_HOSTS = frozenset({"open.spotify.com", "spotify.link", "spotify.app.link"})
+SPOTIFY_HOSTS = frozenset({"open.spotify.com"})
+# The Spotify app's share links: they redirect to open.spotify.com/track/<id>
+SPOTIFY_SHORT_HOSTS = frozenset({"spotify.link", "spotify.app.link"})
 YOUTUBE_HOSTS = frozenset(
     {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 )
@@ -41,7 +45,6 @@ PAGE_HOSTS = frozenset(
         "deezer.com",
         "www.deezer.com",
         "link.deezer.com",
-        "deezer.page.link",
         "soundcloud.com",
         "m.soundcloud.com",
         "on.soundcloud.com",
@@ -50,10 +53,11 @@ PAGE_HOSTS = frozenset(
     }
 )
 URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+# A value in matching quotes: "Don't Stop Me Now" keeps its apostrophe
 OG_TITLE = re.compile(
-    r"<meta[^>]+(?:property|name)=[\"']og:title[\"'][^>]*content=[\"']([^\"']+)[\"']"
-    r"|<meta[^>]+content=[\"']([^\"']+)[\"'][^>]*(?:property|name)=[\"']og:title[\"']",
-    re.IGNORECASE,
+    r"<meta\s[^>]*?(?:property|name)\s*=\s*([\"'])og:title\1[^>]*?content\s*=\s*([\"'])(.*?)\2"
+    r"|<meta\s[^>]*?content\s*=\s*([\"'])(.*?)\4[^>]*?(?:property|name)\s*=\s*([\"'])og:title\6",
+    re.IGNORECASE | re.DOTALL,
 )
 HTML_TITLE = re.compile(r"<title[^>]*>([^<]+)</title>", re.IGNORECASE)
 # Words in brackets that are about the video, not the song
@@ -70,6 +74,11 @@ SITE_TAILS = re.compile(
 
 Problem = Literal["not_a_song", "unknown_site", "no_title", "empty"]
 FetchTitle = Callable[[str], Awaitable[str | None]]
+Expand = Callable[[str], Awaitable[str | None]]  # a short link -> where it points
+
+
+async def no_expand(url: str) -> str | None:
+    return None
 
 
 @dataclass(frozen=True)
@@ -94,11 +103,17 @@ def clean_title(title: str) -> str:
     return " ".join(text.split())[:MAX_QUERY]
 
 
-async def read_song(text: str, fetch_title: FetchTitle) -> Song | Problem:
+async def read_song(
+    text: str, fetch_title: FetchTitle, expand: Expand = no_expand
+) -> Song | Problem:
     """What `text` (a guest's words or link) asks for."""
     if match := SPOTIFY_TRACK.search(text):
         return Song(spotify_id=match.group(1))
     url_match = URL.search(text)
+    if url_match is not None and host_of(url_match.group(0)) in SPOTIFY_SHORT_HOSTS:
+        target = await expand(url_match.group(0).rstrip(".,!?)"))
+        found = SPOTIFY_TRACK.search(target or "")
+        return Song(spotify_id=found.group(1)) if found else "not_a_song"
     if url_match is None:
         query = " ".join(text.split())[:MAX_QUERY]
         return Song(query=query) if query else "empty"
@@ -129,13 +144,28 @@ class LinkReader:
 
     async def title(self, url: str) -> str | None:
         """None when the site gives no title (or refuses, or is slow). Never raises for a
-        network problem: a link we can't read is just "no title"."""
+        network problem: a link we can't read is just "no title". One time limit for the
+        whole read (httpx's timeout is per step: a site trickling bytes could hold it)."""
         try:
-            if host_of(url) in YOUTUBE_HOSTS:
-                return await self._youtube(url)
-            return await self._page_title(url)
-        except (httpx2.HTTPError, ValueError, UnicodeError):
+            with anyio.fail_after(FETCH_SECONDS * 2):
+                if host_of(url) in YOUTUBE_HOSTS:
+                    return await self._youtube(url)
+                return await self._page_title(url)
+        except (httpx2.HTTPError, ValueError, UnicodeError, TimeoutError):
             return None
+
+    async def expand(self, url: str) -> str | None:
+        """Where a Spotify share link (spotify.link/...) points: its first redirect, read
+        but never followed (only open.spotify.com track links are used from it)."""
+        if host_of(url) not in SPOTIFY_SHORT_HOSTS or urlsplit(url).scheme != "https":
+            return None
+        try:
+            with anyio.fail_after(FETCH_SECONDS):
+                async with self._make_http() as http:
+                    response = await http.get(url)
+        except (httpx2.HTTPError, ValueError, TimeoutError):
+            return None
+        return response.headers.get("location") if response.is_redirect else None
 
     async def _youtube(self, url: str) -> str | None:
         watch = url.replace("music.youtube.com", "www.youtube.com", 1)
@@ -145,7 +175,8 @@ class LinkReader:
             )
         if response.status_code != 200:
             return None
-        title = response.json().get("title")
+        body = response.json()
+        title = body.get("title") if isinstance(body, dict) else None
         return title if isinstance(title, str) else None
 
     async def _page_title(self, url: str) -> str | None:
@@ -166,7 +197,7 @@ class LinkReader:
                             break
                 text = page[:MAX_PAGE_BYTES].decode("utf-8", errors="replace")
                 if match := OG_TITLE.search(text):
-                    return match.group(1) or match.group(2)
+                    return match.group(3) or match.group(5)
                 if match := HTML_TITLE.search(text):
                     return match.group(1)
                 return None

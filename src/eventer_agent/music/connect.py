@@ -2,6 +2,11 @@
 Spotify sends him back to <bot>/spotify/callback with a code, which the bot exchanges for
 tokens (music/desk.py keeps the refresh token encrypted).
 
+The local (dev) bot has no public page: its link sends the host back to LOCAL_REDIRECT
+on his own PC, where nothing answers - but the browser's address bar then holds the code,
+and the host sends that address to the bot: `/spotify <address>`. (Register both
+redirect URIs on the one Spotify app.)
+
 The link's `state` is signed with the app's secret and expires: a callback the bot didn't
 start (someone else's code, an old link) is refused - otherwise anyone could connect THEIR
 Spotify as the party's.
@@ -12,6 +17,7 @@ import hmac
 import logging
 import time
 from collections.abc import Callable
+from urllib.parse import parse_qs, urlsplit
 
 from eventer_agent.agent.errors import where
 from eventer_agent.music.desk import MusicDesk
@@ -20,6 +26,7 @@ from eventer_agent.music.spotify import Spotify
 log = logging.getLogger(__name__)
 
 CALLBACK_PATH = "/spotify/callback"
+LOCAL_REDIRECT = "http://127.0.0.1:8888" + CALLBACK_PATH  # Spotify allows http for 127.0.0.1
 STATE_SECONDS = 15 * 60
 
 
@@ -28,13 +35,17 @@ class SpotifyConnect:
         self,
         spotify: Spotify,
         desk: MusicDesk,
-        public_url: str,
+        public_url: str | None,
         key: str,
         now: Callable[[], float] = time.time,
     ) -> None:
         self._spotify = spotify
         self._desk = desk
-        self.redirect_uri = public_url.rstrip("/") + CALLBACK_PATH
+        # None = the local bot: the host pastes the address back (see the top)
+        self.local = public_url is None
+        self.redirect_uri = (
+            LOCAL_REDIRECT if public_url is None else public_url.rstrip("/") + CALLBACK_PATH
+        )
         self._key = key.encode()
         self._now = now
 
@@ -42,6 +53,11 @@ class SpotifyConnect:
         return "SpotifyConnect(...)"
 
     def _sign(self, stamp: str) -> str:
+        # The app's secret doubles as the signing key: fine with the "spotify:" prefix (no
+        # other message is ever signed with it). Not single-use: anyone who sees the link
+        # within 15 minutes could connect THEIR Spotify - but Spotify's Personal tier only
+        # lets the app's allowed users (George) log in. A one-time value in the database
+        # would close it fully (later, if the app ever allows more users).
         return hmac.new(self._key, f"spotify:{stamp}".encode(), hashlib.sha256).hexdigest()
 
     def url(self) -> str:
@@ -55,10 +71,19 @@ class SpotifyConnect:
             return False
         return 0 <= self._now() - int(stamp) <= STATE_SECONDS
 
+    async def finish_pasted(self, address: str) -> bool:
+        """The local bot: the address the browser showed after Spotify's login."""
+        parts = urlsplit(address.strip())
+        if f"{parts.scheme}://{parts.netloc}{parts.path}" != self.redirect_uri:
+            return False
+        query = parse_qs(parts.query)
+        code, state = query.get("code", [None])[0], query.get("state", [None])[0]
+        return await self.finish(code, state)
+
     async def finish(self, code: str | None, state: str | None) -> bool:
         """The callback: True when the host's Spotify is connected. Never raises."""
         if not code or not state or not self.state_ok(state):
-            log.warning("spotify callback refused: bad or old state")
+            log.info("spotify callback refused: no code, or a bad or old state")
             return False
         try:
             await self._desk.connect(code, self.redirect_uri)

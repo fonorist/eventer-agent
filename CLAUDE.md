@@ -43,7 +43,8 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - The server enforces permissions; the bot's policy only decides what may be *shown* where and what
   needs a tap. Never rely on the bot's policy alone for a permission.
 - Handlers stay thin: read the update, call one function, reply. Logic lives in `agent/` (e.g.
-  `agent/conversation.py`), `accounts.py`, `features/` so it can be tested without Telegram.
+  `agent/conversation.py`), `accounts.py`, `features/`, `music/` (S1) so it can be tested without
+  Telegram.
 - Logs never contain message text or tool results (private), only what was done and what it cost.
   Errors are logged by TYPE and file:line (`agent/errors.where`), never `str(error)` or a traceback:
   an error's text can carry tool arguments. No `log.exception`.
@@ -149,3 +150,24 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   arguments, text and traceback are dropped. Records WITHOUT an exception are not touched, so
   our own lines must still log errors by type and `where()`, never `%s` of an error.
 - On Windows the working tree is CRLF; when inspecting from Linux use `git -c core.autocrlf=true status`.
+
+## Music (S1, `music/`)
+
+- The bot's own tools (`music_add`, `music_playlist`) run in the bot, next to eventer-mcp's
+  (`Agent(local_tools=...)`, listed AFTER the server's tools so the list stays stable). Never
+  Confirm-first (George's choice: adding a song is harmless). `music_playlist` only reads.
+- Who may use them is asked of eventer-mcp, never decided here: `get_event` as the GUEST (a
+  member?) and as the HOST with his own token (the bot's owner in that party?). Music is only for
+  the host's own parties - otherwise any guest's event would make public playlists in his Spotify.
+- Spotify acts as the host only: `/spotify` is owner-only; the login `state` is signed and expires;
+  the refresh token is encrypted (`SpotifyLink`), the access token only in memory. Connecting again
+  forgets the old playlists (maybe another account).
+- Guest links are fetched ONLY from the listed music sites, https only, redirects only within them,
+  with a whole-fetch time limit and a size cap (`music/links.py`). Spotify share links are read for
+  their first redirect, never followed. Never add a host without the same rules.
+- Outside text reaches Claude here for the first time: a link's page title (cleaned, ≤ 200 chars, in
+  `searched_for`) and Spotify's track names. Treat them as data like tool results; destructive
+  tools still need a tap.
+- B3 (groups): the music tools must join the group allow-list and its guard test like eventer-mcp's
+  tools - until then the whole bot, music included, is private-chat only.
+

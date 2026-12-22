@@ -151,6 +151,9 @@ class LocalTools(Protocol):
     @property
     def names(self) -> frozenset[str]: ...
 
+    @property
+    def read_only(self) -> frozenset[str]: ...
+
     async def call(self, name: str, arguments: dict[str, Any], mcp: McpSession) -> ToolOutcome: ...
 
 
@@ -201,6 +204,7 @@ class Agent:
             local = self._local
             if local is not None:
                 tools.extend(local.definitions)
+                read_only |= local.read_only
             messages: list[MessageParam] = [*history, turn]
 
             for step in range(1, self._max_steps + 1):

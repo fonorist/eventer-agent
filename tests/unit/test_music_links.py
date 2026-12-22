@@ -26,8 +26,9 @@ async def _no_fetch(url: str) -> str | None:
         f"https://open.spotify.com/intl-pt-br/track/{TRACK}",
         f"spotify:track:{TRACK}",
         f"add this please https://open.spotify.com/track/{TRACK} thanks",
+        f"open.spotify.com/track/{TRACK}",
     ],
-    ids=["plain", "si", "intl", "intl-region", "uri", "in a sentence"],
+    ids=["plain", "si", "intl", "intl-region", "uri", "in a sentence", "no https"],
 )
 async def test_a_spotify_track_link_is_used_as_it_is(text: str) -> None:
     assert await read_song(text, _no_fetch) == Song(spotify_id=TRACK)
@@ -44,12 +45,11 @@ async def test_plain_words_are_searched_for() -> None:
     [
         ("https://open.spotify.com/album/1A2GTWGtFfWp7KSQTwWOyo", "not_a_song"),
         ("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M", "not_a_song"),
-        ("https://spotify.link/abc", "not_a_song"),
         ("http://169.254.169.254/latest/meta-data", "unknown_site"),
         ("https://example.com/song", "unknown_site"),
         ("   ", "empty"),
     ],
-    ids=["album", "playlist", "short link", "internal address", "other site", "blank"],
+    ids=["album", "playlist", "internal address", "other site", "blank"],
 )
 async def test_what_isnt_a_song_is_said_and_nothing_is_fetched(text: str, problem: str) -> None:
     assert await read_song(text, _no_fetch) == problem
@@ -188,3 +188,80 @@ async def test_a_site_that_fails_is_just_no_title(error: Exception) -> None:
         raise error
 
     assert await _reader(handler).title("https://youtu.be/x") is None
+
+
+async def test_a_spotify_share_link_is_followed_to_its_track() -> None:
+    async def expand(url: str) -> str | None:
+        return f"https://open.spotify.com/track/{TRACK}?si=x" if url.endswith("abc") else None
+
+    with check:
+        assert await read_song("https://spotify.link/abc", _no_fetch, expand) == Song(
+            spotify_id=TRACK
+        )
+    with check:  # a share link to an album, or one that doesn't open
+        assert await read_song("https://spotify.link/zzz", _no_fetch, expand) == "not_a_song"
+
+
+async def test_a_share_link_is_read_but_never_followed() -> None:
+    hosts: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        hosts.append(request.url.host)
+        return httpx2.Response(302, headers={"location": f"https://open.spotify.com/track/{TRACK}"})
+
+    reader = _reader(handler)
+
+    with check:
+        assert (
+            await reader.expand("https://spotify.link/abc")
+            == f"https://open.spotify.com/track/{TRACK}"
+        )
+    with check:  # only Spotify's share hosts, only https
+        assert await reader.expand("https://evil.example/abc") is None
+    with check:
+        assert await reader.expand("http://spotify.link/abc") is None
+    with check:
+        assert hosts == ["spotify.link"]
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        '<meta property="og:title" content="Don\'t Stop Me Now by Queen on Apple Music">',
+        "<meta content='Don&#39;t Stop Me Now by Queen on Apple Music' property='og:title'>",
+    ],
+    ids=["apostrophe in double quotes", "content first, single quotes"],
+)
+async def test_a_title_with_an_apostrophe_is_read_whole(tag: str) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, text=f"<html><head>{tag}</head>")
+
+    title = await _reader(handler).title("https://music.apple.com/il/song/x/1")
+
+    assert title is not None and clean_title(title) == "Don't Stop Me Now Queen"
+
+
+async def test_an_odd_oembed_answer_is_no_title() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=["not", "an", "object"])
+
+    assert await _reader(handler).title("https://youtu.be/x") is None
+
+
+async def test_a_page_that_trickles_in_is_given_up_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    import anyio
+
+    import eventer_agent.music.links as links
+
+    monkeypatch.setattr(links, "FETCH_SECONDS", 0.1)
+
+    async def slow_body():  # type: ignore[no-untyped-def]
+        while True:
+            await anyio.sleep(0.05)
+            yield b"x"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, content=slow_body())
+
+    with anyio.fail_after(3):
+        assert await _reader(handler).title("https://soundcloud.com/a/b") is None

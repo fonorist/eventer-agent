@@ -49,6 +49,11 @@ NOT_CONNECTED_PAGE = (
     "<p style='font:18px sans-serif;margin:3em'>That didn't work (an old or wrong link?).<br>"
     "Send /spotify to the bot again and open the new link.</p>"
 )
+CANCELLED_PAGE = (
+    "<!doctype html><meta charset=utf-8><title>EventerBot</title>"
+    "<p style='font:18px sans-serif;margin:3em'>Spotify wasn't connected (cancelled).<br>"
+    "Send /spotify to the bot again whenever you want.</p>"
+)
 RECENT_UPDATES = 1000  # remembered update ids: Telegram resends an update it thinks got lost
 
 
@@ -123,6 +128,8 @@ def build_web_app(
         if spotify_connect is None:
             return Response(status_code=404)
         params = request.query_params
+        if params.get("error"):  # the host pressed Cancel on Spotify's page
+            return HTMLResponse(CANCELLED_PAGE, status_code=200)
         done = await spotify_connect.finish(params.get("code"), params.get("state"))
         page = CONNECTED_PAGE if done else NOT_CONNECTED_PAGE
         return HTMLResponse(page, status_code=200 if done else 400)

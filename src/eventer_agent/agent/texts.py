@@ -119,7 +119,9 @@ class Texts:
     spotify_connect: str  # {url}
     spotify_only_host: str
     spotify_not_set_up: str
-    spotify_hosted_only: str
+    spotify_connect_local: str  # {url}: the dev bot - paste the address back
+    spotify_connected: str
+    spotify_not_connected: str
     # The bot's profile, set at startup (bot/application.py)
     about: str  # the short text on the bot's profile, at most 120 characters
     description: str  # what people see before they press Start, at most 512 characters
@@ -263,7 +265,13 @@ EN = Texts(
     ),
     spotify_only_host="Only the party's host connects Spotify. Just ask me for a song!",
     spotify_not_set_up="Spotify isn't set up on this bot yet (SPOTIFY_CLIENT_ID / SECRET).",
-    spotify_hosted_only="Connecting Spotify only works on the hosted bot (it needs its web page).",
+    spotify_connect_local=(
+        "Open this link and log in (valid for 15 minutes):\n{url}\n\n"
+        "The page after it won't load - that's expected. Copy its address from the browser "
+        "and send it to me like this: /spotify <the address>"
+    ),
+    spotify_connected="Spotify is connected ✅ Guests can ask me for songs now.",
+    spotify_not_connected="That didn't work (an old or wrong address?). Send /spotify again.",
     about="Party planner: who brings what, the shopping list, shared expenses, Secret Santa.",
     description=(
         "I help friends plan a party: who brings what, the shopping list, shared expenses "
@@ -392,7 +400,13 @@ HE = Texts(
     ),
     spotify_only_host="רק מארח המסיבה מחבר את ספוטיפיי. פשוט בקשו ממני שיר!",
     spotify_not_set_up="ספוטיפיי עוד לא מוגדר בבוט הזה (SPOTIFY_CLIENT_ID / SECRET).",
-    spotify_hosted_only="חיבור ספוטיפיי עובד רק בבוט שרץ בשרת (הוא צריך את דף האינטרנט שלו).",
+    spotify_connect_local=(
+        "פתחו את הקישור והתחברו (תקף ל-15 דקות):\n{url}\n\n"
+        "הדף שאחריו לא ייפתח - זה בסדר. העתיקו את הכתובת שלו מהדפדפן ושלחו לי כך: "
+        "/spotify <הכתובת>"
+    ),
+    spotify_connected="ספוטיפיי מחובר ✅ האורחים יכולים לבקש ממני שירים עכשיו.",
+    spotify_not_connected="זה לא עבד (כתובת ישנה או שגויה?). שלחו /spotify שוב.",
     about="מתכנן מסיבות: מי מביא מה, רשימת קניות, הוצאות משותפות, סנטה סודי.",
     description=(
         "אני עוזר לחברים לתכנן מסיבה: מי מביא מה, רשימת הקניות, הוצאות משותפות ומי חייב "
@@ -548,9 +562,13 @@ RU = Texts(
         "Spotify подключает только организатор вечеринки. Просто попроси у меня песню!"
     ),
     spotify_not_set_up="Spotify в этом боте ещё не настроен (SPOTIFY_CLIENT_ID / SECRET).",
-    spotify_hosted_only=(
-        "Подключить Spotify можно только в боте на сервере (нужна его веб-страница)."
+    spotify_connect_local=(
+        "Открой ссылку и войди (действует 15 минут):\n{url}\n\n"
+        "Следующая страница не откроется - так и должно быть. Скопируй её адрес из браузера "
+        "и пришли мне так: /spotify <адрес>"
     ),
+    spotify_connected="Spotify подключён ✅ Теперь гости могут просить у меня песни.",
+    spotify_not_connected="Не получилось (старый или неверный адрес?). Пришли /spotify ещё раз.",
     about="Планировщик вечеринок: кто что приносит, список покупок, общие расходы, Тайный Санта.",
     description=(
         "Помогаю друзьям планировать вечеринку: кто что приносит, список покупок, общие "
@@ -564,14 +582,15 @@ RU = Texts(
 TEXTS: dict[Lang, Texts] = {"en": EN, "he": HE, "ru": RU}
 
 
-def menu_labels(texts: Texts) -> tuple[str, ...]:
-    """The six menu buttons, in keyboard order (two rows of three)."""
+def menu_labels(texts: Texts, *, music: bool = True) -> tuple[str, ...]:
+    """The menu buttons, in keyboard order (3 + 3; 3 + 2 without music - 🎵 only shows
+    when the bot has the music tools, S1)."""
     return (
         texts.menu_list,
         texts.menu_money,
         texts.menu_santa,
         texts.menu_guests,
-        texts.menu_music,
+        *((texts.menu_music,) if music else ()),
         texts.menu_help,
     )
 

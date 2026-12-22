@@ -104,6 +104,7 @@ class Reply:
     # The menu buttons under the input field (they replace the name keyboard): shown to
     # people who can use the bot - after joining, on /start and /help
     menu: bool = False
+    music: bool = False  # the menu has 🎵 (the bot has the music tools, S1)
     confirm_name: int | None = None  # "Yes" / "Change" buttons for proposal number N
     confirm_forget: int | None = None  # a "Yes, delete" button, asked at this unix time
     confirm_action: int | None = None  # Confirm / Cancel for this waiting action (actions.py)
@@ -140,8 +141,8 @@ class Front:
         timeout: float = ANSWER_TIMEOUT_SECONDS,
         today: Callable[[], date] = today_in_israel,
         now: Callable[[], float] = time.time,
-        music: bool = False,
         spotify_connect: SpotifyConnect | None = None,
+        music: bool = False,
     ) -> None:
         self._accounts = accounts
         self._history = history
@@ -155,8 +156,8 @@ class Front:
         self._timeout = timeout
         self._today = today
         self._now = now
-        self._music = music  # the music tools are on (S1)
-        self._spotify_connect = spotify_connect  # hosted only: /spotify's login link
+        self._spotify_connect = spotify_connect  # /spotify's login (S1)
+        self._music = music  # the music tools are on: 🎵 in the menu
         # A lock lives while someone holds or waits for it; idle chats cost nothing.
         self._chat_locks: WeakValueDictionary[int, anyio.Lock] = WeakValueDictionary()
         # The language last saved per person (in this process): saves a write per message.
@@ -199,7 +200,7 @@ class Front:
             except Exception as error:  # noqa: BLE001 - the help itself never fails
                 log.warning("help without menu: error=%s at %s", type(error).__name__, where(error))
                 return Reply(texts.help)
-            return Reply(texts.help, menu=account is not None)
+            return Reply(texts.help, menu=account is not None, music=self._music)
 
     async def on_name_confirmed(self, visitor: Visitor, proposal: int) -> Reply:
         async with self._serial(visitor.chat_id):
@@ -483,15 +484,21 @@ class Front:
     async def _reset(self, chat_id: int) -> None:
         await self._history.forget_chat(chat_id)
 
-    def on_spotify(self, visitor: Visitor) -> Reply:
+    async def on_spotify(self, visitor: Visitor, pasted: str | None = None) -> Reply:
         """/spotify: the host connects his Spotify once (S1). Only the owner: whoever
-        connects decides whose account holds every party playlist."""
+        connects decides whose account holds every party playlist. On the local bot the
+        host sends back the address the browser showed (`pasted`; music/connect.py)."""
         texts = TEXTS[visitor.lang]
+        connect = self._spotify_connect
         if not self._is_owner(visitor):
             return Reply(texts.spotify_only_host)
-        if self._spotify_connect is None:
-            return Reply(texts.spotify_hosted_only if self._music else texts.spotify_not_set_up)
-        return Reply(texts.spotify_connect.format(url=self._spotify_connect.url()))
+        if connect is None:
+            return Reply(texts.spotify_not_set_up)
+        if connect.local and pasted:
+            done = await connect.finish_pasted(pasted)
+            return Reply(texts.spotify_connected if done else texts.spotify_not_connected)
+        template = texts.spotify_connect_local if connect.local else texts.spotify_connect
+        return Reply(template.format(url=connect.url()))
 
     @property
     def spotify_connect(self) -> SpotifyConnect | None:
@@ -703,6 +710,7 @@ class Front:
         return Reply(
             TEXTS[visitor.lang].welcome_owner.format(name=account.display_name),
             menu=True,
+            music=self._music,
         )
 
     # --- joining ----------------------------------------------------------------------------
@@ -711,7 +719,9 @@ class Front:
         """Someone with an account opened another invite link."""
         outcome, title, event_id = await self._attempt_join(token, code)
         if outcome == "already":
-            return replace(self._text(visitor, "already_joined", title=title), menu=True)
+            return replace(
+                self._text(visitor, "already_joined", title=title), menu=True, music=self._music
+            )
         if outcome == "trouble":
             log.warning("join failed on the server: telegram_user=%s", visitor.user_id)
             return self._text(visitor, "planner_trouble")
@@ -764,7 +774,7 @@ class Front:
         except Exception as error:  # Claude just won't know they were welcomed
             log.error("welcome not noted: error=%s at %s", type(error).__name__, where(error))
         notices = await self._tell_host(visitor, *tell_host, name, title) if tell_host else ()
-        return Reply(welcome, menu=True, notices=notices)
+        return Reply(welcome, menu=True, music=self._music, notices=notices)
 
     async def _tell_host(
         self, visitor: Visitor, token: str, event_id: str, name: str, title: str
@@ -794,7 +804,7 @@ class Front:
         return Reply(text, suggest_name=_usable_name(visitor.telegram_name))
 
     def _hello(self, visitor: Visitor, name: str) -> Reply:
-        return Reply(TEXTS[visitor.lang].hello.format(name=name), menu=True)
+        return Reply(TEXTS[visitor.lang].hello.format(name=name), menu=True, music=self._music)
 
     def _not_open(self, visitor: Visitor) -> Reply:
         return Reply(TEXTS[visitor.lang].not_open.format(user_id=visitor.user_id))

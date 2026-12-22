@@ -134,7 +134,7 @@ def build_front(settings: Settings, *, bot_username: str | None = None) -> Front
     accounts = DbAccounts(engine, box)
     history = DbHistory(engine)
     gateway = McpGateway(settings.eventer_mcp_url)
-    music, connect = _music(settings, engine, box)
+    music, connect = _music(settings, engine, box, accounts, gateway)
     agent = _agent(settings, gateway, bot_username, music)
     return Front(
         accounts=accounts,
@@ -145,26 +145,34 @@ def build_front(settings: Settings, *, bot_username: str | None = None) -> Front
         usage=DbUsage(engine, model=settings.model),
         actions=DbActions(engine),
         owner_id=settings.owner_telegram_id,
-        music=music is not None,
         spotify_connect=connect,
+        music=music is not None,
     )
 
 
 def _music(
-    settings: Settings, engine: Engine, box: TokenBox
+    settings: Settings,
+    engine: Engine,
+    box: TokenBox,
+    accounts: DbAccounts,
+    gateway: McpGateway,
 ) -> tuple[MusicTools | None, SpotifyConnect | None]:
-    """S1, when the Spotify app is set: the music tools, and (hosted only - it needs the
-    public callback page) the /spotify login link."""
+    """S1, when the Spotify app is set: the music tools and the /spotify login (hosted:
+    the public callback page; local: the host pastes the address back)."""
     if settings.spotify_client_id is None or settings.spotify_client_secret is None:
         return None, None
     spotify = Spotify(settings.spotify_client_id, settings.spotify_client_secret)
-    desk = MusicDesk(engine, box, spotify, LinkReader().title)
-    connect = None
-    if settings.webhook_url is not None:
-        connect = SpotifyConnect(
-            spotify, desk, settings.webhook_url, settings.spotify_client_secret
-        )
-    return MusicTools(desk), connect
+    links = LinkReader()
+    desk = MusicDesk(engine, box, spotify, links.title, expand=links.expand)
+    connect = SpotifyConnect(spotify, desk, settings.webhook_url, settings.spotify_client_secret)
+    owner_id = settings.owner_telegram_id
+
+    async def owner_token() -> str | None:
+        # The host's own eventer token: music only for parties he's in (music/tools.py)
+        account = None if owner_id is None else await accounts.account_for(owner_id)
+        return account.token if account else None
+
+    return MusicTools(desk, gateway, owner_token), connect
 
 
 def _agent(

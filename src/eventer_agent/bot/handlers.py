@@ -43,12 +43,12 @@ TYPING_EVERY_SECONDS = 4.0  # Telegram shows "typing…" for about 5 seconds
 Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 
 
-def menu_keyboard(texts: Texts) -> ReplyKeyboardMarkup:
+def menu_keyboard(texts: Texts, *, music: bool = False) -> ReplyKeyboardMarkup:
     """The menu buttons under the input field. A tap sends the button's text as a message:
-    the first four go to Claude like typed text (the prompt says what they ask for); "help"
-    is answered here at once (LOCAL_BUTTONS). Adding things is typing - the grey
-    placeholder in the empty input field shows how."""
-    labels = menu_labels(texts)
+    all but "help" go to Claude like typed text (the prompt says what they ask for); "help"
+    is answered here at once (LOCAL_BUTTONS). 🎵 only when the bot has the music tools.
+    Adding things is typing - the grey placeholder in the empty input field shows how."""
+    labels = menu_labels(texts, music=music)
     return ReplyKeyboardMarkup(
         [list(labels[:3]), list(labels[3:])],
         resize_keyboard=True,
@@ -111,7 +111,7 @@ def _markup(reply: Reply, texts: Texts) -> Markup | None:
             [[KeyboardButton(reply.suggest_name)]], resize_keyboard=True, one_time_keyboard=True
         )
     if reply.menu:
-        return menu_keyboard(texts)
+        return menu_keyboard(texts, music=reply.music)
     if reply.remove_keyboard:
         return ReplyKeyboardRemove()
     return None
@@ -225,7 +225,8 @@ async def spotify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if message is None or user is None:
         return
     visitor = _visitor(message, user)
-    await _send(message, _front(context).on_spotify(visitor), visitor)
+    pasted = " ".join(context.args) if context.args else None  # the local bot (see connect.py)
+    await _send(message, await _front(context).on_spotify(visitor, pasted), visitor)
 
 
 async def tapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

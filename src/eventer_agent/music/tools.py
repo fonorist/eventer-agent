@@ -1,13 +1,22 @@
 """The music tools Claude gets next to eventer-mcp's (S1). They run here, not on the
-server: `music_add` and `music_playlist`. Each first asks eventer-mcp for the event AS THE
-SENDER (get_event): only a member gets an answer, and it gives the title the playlist is
-named after. Then the desk talks to Spotify as the host.
+server: `music_add` and `music_playlist` (read only). Each first asks eventer-mcp:
+- for the event AS THE SENDER (get_event): only a member gets an answer, and it gives the
+  title the playlist is named after;
+- for the same event AS THE HOST (the bot's owner, with his own token): music only for
+  parties he's in. Otherwise any guest could create an event and fill the host's Spotify
+  with public playlists named whatever they typed. (No name matching: the server answers.)
+Then the desk talks to Spotify as the host.
+
+B3 (groups): these tools must join the group allow-list like eventer-mcp's - until then
+they're private-chat only, as the whole bot is.
 
 Never Confirm-first (adding a song is harmless; George, 2026-12-22: "add at once").
 """
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Any, Protocol
 
 from anthropic.types import ToolParam
@@ -22,6 +31,10 @@ ADD = "music_add"
 PLAYLIST = "music_playlist"
 MAX_SONG = 500
 TROUBLE = "Something went wrong with the playlist - try again in a minute."
+NOT_HOSTS_PARTY = (
+    "Music is only for the host's own parties (the host isn't in this event), so songs "
+    "can't be added here."
+)
 
 EVENT_ID = {"type": "string", "description": "The event's id (from list_my_events)"}
 DEFINITIONS: list[ToolParam] = [
@@ -47,7 +60,7 @@ DEFINITIONS: list[ToolParam] = [
         "name": PLAYLIST,
         "description": (
             "The event's shared Spotify playlist: its link and how many songs were added "
-            "through the bot (made now if there's none yet)."
+            "through the bot. Reads only: the playlist is made with the first song."
         ),
         "input_schema": {
             "type": "object",
@@ -57,19 +70,37 @@ DEFINITIONS: list[ToolParam] = [
     },
 ]
 NAMES = frozenset(definition["name"] for definition in DEFINITIONS)
+READ_ONLY = frozenset({PLAYLIST})
+OwnerToken = Callable[[], Awaitable[str | None]]
 
 
 class Caller(Protocol):
     async def call(self, name: str, arguments: dict[str, object]) -> ToolOutcome: ...
 
 
+class Connector(Protocol):
+    def connect(self, token: str) -> AbstractAsyncContextManager[Caller]: ...
+
+
 class MusicTools:
     """Local tools for the agent loop (agent/loop.py)."""
 
-    def __init__(self, desk: MusicDesk) -> None:
+    def __init__(self, desk: MusicDesk, gateway: Connector, owner_token: OwnerToken) -> None:
         self._desk = desk
+        self._gateway = gateway
+        self._owner_token = owner_token
         self.definitions = DEFINITIONS
         self.names = NAMES
+        self.read_only = READ_ONLY
+
+    async def _hosts_party(self, event_id: str) -> bool:
+        """Is the bot's owner (the host) in this event? Asked as him: the server knows."""
+        token = await self._owner_token()
+        if token is None:
+            return False
+        async with self._gateway.connect(token) as owner:
+            event = await owner.call("get_event", {"event_id": event_id})
+        return not event.is_error
 
     async def call(self, name: str, arguments: dict[str, Any], mcp: Caller) -> ToolOutcome:
         """Never raises: a problem is an error result Claude can explain."""
@@ -80,6 +111,10 @@ class MusicTools:
             event = await mcp.call("get_event", {"event_id": event_id})
             if event.is_error:  # not a member, no such event: the server's own words
                 return event
+            if name not in NAMES:
+                return ToolOutcome(f"Unknown tool {name}.", True)
+            if not await self._hosts_party(event_id):
+                return ToolOutcome(NOT_HOSTS_PARTY, True)
             title = _title(event.text)
             if name == ADD:
                 song = arguments.get("song")
@@ -88,10 +123,8 @@ class MusicTools:
                 result = await self._desk.add(
                     event_id=event_id, title=title, song_text=song[:MAX_SONG]
                 )
-            elif name == PLAYLIST:
-                result = await self._desk.playlist(event_id=event_id, title=title)
             else:
-                return ToolOutcome(f"Unknown tool {name}.", True)
+                result = await self._desk.playlist(event_id=event_id)
         except Exception as error:
             log.error("music tool failed: error=%s at %s", type(error).__name__, where(error))
             return ToolOutcome(TROUBLE, True)

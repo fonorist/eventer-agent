@@ -3,6 +3,7 @@ eventer-mcp and agent loop, and connecting the host's account."""
 
 import base64
 import json
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -102,10 +103,8 @@ async def test_nothing_works_before_the_host_connects(agent_db: Engine) -> None:
         assert await desk.add(event_id="evt_1", title="NY", song_text="Despacito") == {
             "error": PROBLEMS["not_connected"]
         }
-    with check:
-        assert await desk.playlist(event_id="evt_1", title="NY") == {
-            "error": PROBLEMS["not_connected"]
-        }
+    with check:  # reading the link needs no Spotify
+        assert await desk.playlist(event_id="evt_1") == {"no_playlist": PROBLEMS["no_playlist"]}
 
 
 async def test_the_refresh_token_is_kept_encrypted(agent_db: Engine) -> None:
@@ -229,7 +228,7 @@ async def test_the_access_token_is_reused_then_refreshed_when_old(agent_db: Engi
     clock.now += 3600
     await desk.add(event_id="evt_1", title="NY", song_text="b")
     restarted = _desk(agent_db, spotify, clock)  # a new process: only the database is left
-    await restarted.playlist(event_id="evt_1", title="NY")
+    await restarted.add(event_id="evt_1", title="NY", song_text="c")
 
     # Assert - no refresh while fresh; refreshed once old; the rotated token was kept
     assert spotify.refreshes == ["refresh-1", "refresh-2"]
@@ -257,7 +256,7 @@ async def test_the_playlist_link_and_its_count(agent_db: Engine) -> None:
     await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
     await desk.add(event_id="evt_1", title="NY", song_text="Shape of You")
 
-    assert await desk.playlist(event_id="evt_1", title="NY") == {
+    assert await desk.playlist(event_id="evt_1") == {
         "playlist_url": "https://open.spotify.com/playlist/pl1",
         "songs_added": 2,
     }
@@ -270,6 +269,40 @@ async def _event(gateway: McpGateway, token: str, title: str = "New Year 2027") 
     async with gateway.connect(token) as mcp:
         outcome = await mcp.call("create_event", {"title": title, "date": "2026-12-31"})
     return json.loads(outcome.text)["event"]["id"]
+
+
+def _token_of(token: str | None) -> Any:
+    async def owner_token() -> str | None:
+        return token
+
+    return owner_token
+
+
+class Member:
+    """An MCP session where get_event answers (a member of the event)."""
+
+    async def call(self, name: str, arguments: dict[str, object]) -> Any:
+        from eventer_agent.gateway.mcp_client import ToolOutcome
+
+        return ToolOutcome('{"event": {"title": "NY"}}', False)
+
+
+class FakeGateway:
+    """Connects anyone as a member (the host check passes)."""
+
+    def __init__(self) -> None:
+        self.tokens: list[str] = []
+
+    def connect(self, token: str) -> Any:
+        from contextlib import asynccontextmanager
+
+        self.tokens.append(token)
+
+        @asynccontextmanager
+        async def session() -> AsyncIterator[Member]:
+            yield Member()
+
+        return session()
 
 
 def _turn(text: str) -> Any:
@@ -285,7 +318,7 @@ async def test_a_song_request_is_added_at_once_through_the_loop(
     george = await new_user("George")
     event_id = await _event(gateway, george)
     spotify = FakeSpotify()
-    tools = MusicTools(await _connected(agent_db, spotify))
+    tools = MusicTools(await _connected(agent_db, spotify), gateway, _token_of(george))
     claude = ScriptedClaude(
         [calls("music_add", event_id=event_id, song="Despacito"), says("Added Despacito!")]
     )
@@ -321,7 +354,7 @@ async def test_someone_outside_the_event_adds_nothing(
     george, dana = await new_user("George"), await new_user("Dana")
     event_id = await _event(gateway, george)
     spotify = FakeSpotify()
-    tools = MusicTools(await _connected(agent_db, spotify))
+    tools = MusicTools(await _connected(agent_db, spotify), gateway, _token_of(george))
 
     # Act
     async with gateway.connect(dana) as mcp:
@@ -336,15 +369,23 @@ async def test_the_playlist_tool_gives_the_link(
 ) -> None:
     george = await new_user("George")
     event_id = await _event(gateway, george, "Birthday")
-    tools = MusicTools(await _connected(agent_db, FakeSpotify()))
+    tools = MusicTools(await _connected(agent_db, FakeSpotify()), gateway, _token_of(george))
 
     async with gateway.connect(george) as mcp:
-        outcome = await tools.call("music_playlist", {"event_id": event_id}, mcp)
+        before = await tools.call("music_playlist", {"event_id": event_id}, mcp)
+        await tools.call("music_add", {"event_id": event_id, "song": "Despacito"}, mcp)
+        after = await tools.call("music_playlist", {"event_id": event_id}, mcp)
 
-    assert (outcome.is_error, json.loads(outcome.text)) == (
-        False,
-        {"playlist_url": "https://open.spotify.com/playlist/pl1", "songs_added": 0},
-    )
+    with check:
+        assert (before.is_error, json.loads(before.text)) == (
+            False,
+            {"no_playlist": PROBLEMS["no_playlist"]},
+        )
+    with check:
+        assert json.loads(after.text) == {
+            "playlist_url": "https://open.spotify.com/playlist/pl1",
+            "songs_added": 1,
+        }
 
 
 @pytest.mark.parametrize(
@@ -359,13 +400,7 @@ async def test_the_playlist_tool_gives_the_link(
 async def test_bad_calls_are_errors_claude_can_fix(
     agent_db: Engine, name: str, arguments: dict[str, Any], says_: str
 ) -> None:
-    class Member:
-        async def call(self, name: str, arguments: dict[str, object]) -> Any:
-            from eventer_agent.gateway.mcp_client import ToolOutcome
-
-            return ToolOutcome('{"event": {"title": "NY"}}', False)
-
-    tools = MusicTools(_desk(agent_db, FakeSpotify()))
+    tools = MusicTools(_desk(agent_db, FakeSpotify()), FakeGateway(), _token_of("host"))
 
     outcome = await tools.call(name, arguments, Member())
 
@@ -373,20 +408,151 @@ async def test_bad_calls_are_errors_claude_can_fix(
 
 
 async def test_a_broken_desk_is_an_error_not_a_crash(agent_db: Engine) -> None:
-    class Member:
-        async def call(self, name: str, arguments: dict[str, object]) -> Any:
-            from eventer_agent.gateway.mcp_client import ToolOutcome
-
-            return ToolOutcome('{"event": {"title": "NY"}}', False)
-
     agent_db.dispose()
     with agent_db.begin() as connection:
         connection.exec_driver_sql("DROP TABLE spotifylink")
-    tools = MusicTools(_desk(agent_db, FakeSpotify()))
+    tools = MusicTools(_desk(agent_db, FakeSpotify()), FakeGateway(), _token_of("host"))
 
     outcome = await tools.call("music_add", {"event_id": "E", "song": "Despacito"}, Member())
 
     assert outcome.is_error and "try again" in outcome.text
+
+
+async def test_a_guests_own_event_gets_no_music(
+    agent_db: Engine, gateway: McpGateway, new_user: NewUser
+) -> None:
+    """Review finding 1: otherwise any guest could create an event and fill the host's
+    Spotify with public playlists named whatever they typed."""
+    # Arrange - Dana makes her own party; George (the host, the bot's owner) isn't in it
+    george, dana = await new_user("George"), await new_user("Dana")
+    event_id = await _event(gateway, dana, "Dana's thing")
+    spotify = FakeSpotify()
+    tools = MusicTools(await _connected(agent_db, spotify), gateway, _token_of(george))
+
+    # Act
+    async with gateway.connect(dana) as mcp:
+        added = await tools.call("music_add", {"event_id": event_id, "song": "Despacito"}, mcp)
+        link = await tools.call("music_playlist", {"event_id": event_id}, mcp)
+
+    # Assert - refused, and nothing in George's Spotify
+    with check:
+        assert (added.is_error, link.is_error) == (True, True)
+    with check:
+        assert "only for the host's own parties" in added.text
+    with check:
+        assert (spotify.playlists, spotify.added) == ([], [])
+
+
+async def test_without_the_hosts_account_there_is_no_music(
+    agent_db: Engine, gateway: McpGateway, new_user: NewUser
+) -> None:
+    george = await new_user("George")
+    event_id = await _event(gateway, george)
+    spotify = FakeSpotify()
+    tools = MusicTools(await _connected(agent_db, spotify), gateway, _token_of(None))
+
+    async with gateway.connect(george) as mcp:
+        outcome = await tools.call("music_add", {"event_id": event_id, "song": "x"}, mcp)
+
+    assert (outcome.is_error, spotify.added) == (True, [])
+
+
+async def test_reading_the_playlist_link_is_no_change(
+    agent_db: Engine, gateway: McpGateway, new_user: NewUser
+) -> None:
+    """Review finding 6: a 🎵 tap must not count as "the bot changed something"."""
+    george = await new_user("George")
+    event_id = await _event(gateway, george)
+    tools = MusicTools(await _connected(agent_db, FakeSpotify()), gateway, _token_of(george))
+    claude = ScriptedClaude([calls("music_playlist", event_id=event_id), says("Here it is")])
+    agent = Agent(claude, gateway, model="claude-test", local_tools=tools)
+    progress = Progress()
+
+    await agent.answer(token=george, history=[], turn=_turn("🎵 Music"), progress=progress)
+
+    assert (progress.tool_calls, progress.changes) == (["music_playlist"], [])
+
+
+async def test_a_revoked_login_says_the_host_must_connect_again(agent_db: Engine) -> None:
+    # Arrange - the access token is old; Spotify refuses the saved refresh token
+    class Revoked(FakeSpotify):
+        async def refresh(self, refresh_token: str) -> Tokens:
+            raise SpotifyError("refresh", 400)
+
+    clock = Clock()
+    desk = MusicDesk(agent_db, TokenBox(KEY), Revoked(), _no_fetch, now=clock)  # type: ignore[arg-type]
+    await desk.connect("good-code", "https://bot/spotify/callback")
+    clock.now += 3600
+
+    # Act
+    result = await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
+
+    # Assert - not "try again in a minute" forever
+    assert result == {"error": PROBLEMS["not_connected"]}
+
+
+async def test_a_403_says_the_host_must_fix_spotify(agent_db: Engine) -> None:
+    spotify = FakeSpotify(fail=SpotifyError("search", 403))
+    desk = await _connected(agent_db, spotify)
+
+    assert await desk.add(event_id="evt_1", title="NY", song_text="x") == {
+        "error": PROBLEMS["spotify_refused"]
+    }
+
+
+async def test_connecting_again_starts_new_playlists(agent_db: Engine) -> None:
+    """Maybe another Spotify account: it couldn't change the old playlists."""
+    # Arrange
+    spotify = FakeSpotify()
+    desk = await _connected(agent_db, spotify)
+    await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
+
+    # Act
+    await desk.connect("good-code", "https://bot/spotify/callback")
+    again = await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
+
+    # Assert - a new playlist, and the song isn't "already in" it
+    assert (spotify.playlists, again["playlist_url"]) == (
+        ["NY Playlist", "NY Playlist"],
+        "https://open.spotify.com/playlist/pl2",
+    )
+
+
+async def test_a_slow_spotify_is_given_up_on_in_time(
+    agent_db: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import eventer_agent.music.desk as desk_module
+
+    monkeypatch.setattr(desk_module, "MUSIC_SECONDS", 0.2)
+    spotify = FakeSpotify(slow=30)
+    desk = await _connected(agent_db, spotify)
+
+    with anyio.fail_after(5):
+        result = await desk.add(event_id="evt_1", title="NY", song_text="Despacito")
+
+    assert result == {"error": PROBLEMS["spotify_down"]}
+
+
+async def test_one_events_first_song_doesnt_hold_up_another_event(agent_db: Engine) -> None:
+    # Arrange - making evt_1's playlist takes a while
+    spotify = FakeSpotify(slow=0.5)
+    desk = await _connected(agent_db, spotify)
+    await desk.add(event_id="evt_2", title="B", song_text="Despacito")  # evt_2 has one already
+    spotify.slow = 0.5
+    done: list[str] = []
+
+    async def add(event_id: str) -> None:
+        await desk.add(event_id=event_id, title="X", song_text="Shape of You")
+        done.append(event_id)
+
+    # Act
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(add, "evt_1")
+        await anyio.sleep(0.05)
+        tasks.start_soon(add, "evt_2")
+
+    # Assert - evt_2 finished first: it never waited for evt_1's lock
+    assert done == ["evt_2", "evt_1"]
 
 
 # --- connecting the host's Spotify ----------------------------------------------------------
@@ -450,54 +616,116 @@ async def test_a_callback_the_bot_didnt_start_connects_nothing(agent_db: Engine,
         assert (done, session.get(SpotifyLink, 1)) == (False, None)
 
 
-# --- /spotify and the callback page ---------------------------------------------------------
+# --- /spotify ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("who", "music", "connect", "expected"),
-    [
-        ("guest", True, True, "spotify_only_host"),
-        ("owner", False, False, "spotify_not_set_up"),
-        ("owner", True, False, "spotify_hosted_only"),
-    ],
-    ids=["a guest", "no spotify app", "local bot"],
-)
-async def test_only_the_host_gets_the_login_link_and_only_when_it_can_work(
-    agent_db: Engine,
-    admin: Any,
-    gateway: McpGateway,
-    who: str,
-    music: bool,
-    connect: bool,
-    expected: str,
+def _front(agent_db: Engine, admin: Any, gateway: McpGateway, connect: Any) -> Any:
+    from tests.integration.test_join import _desk as join_desk
+
+    return join_desk(agent_db, admin, gateway, spotify_connect=connect).front
+
+
+async def test_only_the_host_gets_a_login_link(
+    agent_db: Engine, admin: Any, gateway: McpGateway
 ) -> None:
     from eventer_agent.agent.texts import EN
     from tests.integration.test_join import DANA, OWNER, _visitor
-    from tests.integration.test_join import _desk as join_desk
 
-    desk = join_desk(
-        agent_db,
-        admin,
-        gateway,
-        music=music,
-        spotify_connect=_connect(agent_db, Clock()) if connect else None,
-    )
+    connect = _connect(agent_db, Clock())
+    front = _front(agent_db, admin, gateway, connect)
 
-    reply = desk.front.on_spotify(_visitor(OWNER if who == "owner" else DANA))
-
-    assert reply.text == getattr(EN, expected)
+    with check:
+        assert (await front.on_spotify(_visitor(DANA))).text == EN.spotify_only_host
+    with check:
+        assert (
+            await front.on_spotify(_visitor(OWNER, "George"))
+        ).text == EN.spotify_connect.format(url=connect.url())
 
 
-async def test_the_host_gets_a_spotify_login_link(
+async def test_without_a_spotify_app_it_says_so(
     agent_db: Engine, admin: Any, gateway: McpGateway
 ) -> None:
     from eventer_agent.agent.texts import EN
     from tests.integration.test_join import OWNER, _visitor
-    from tests.integration.test_join import _desk as join_desk
 
-    connect = _connect(agent_db, Clock())
-    desk = join_desk(agent_db, admin, gateway, music=True, spotify_connect=connect)
+    front = _front(agent_db, admin, gateway, None)
 
-    reply = desk.front.on_spotify(_visitor(OWNER, "George"))
+    assert (await front.on_spotify(_visitor(OWNER, "George"))).text == EN.spotify_not_set_up
 
-    assert reply.text == EN.spotify_connect.format(url=connect.url())
+
+def _local_connect(engine: Engine, clock: Clock) -> SpotifyConnect:
+    spotify = Spotify("client-id", "client-secret")
+    desk = MusicDesk(engine, TokenBox(KEY), FakeSpotify(), _no_fetch, now=clock)  # type: ignore[arg-type]
+    return SpotifyConnect(spotify, desk, None, "client-secret", now=clock)
+
+
+async def test_the_local_bot_connects_with_the_pasted_address(
+    agent_db: Engine, admin: Any, gateway: McpGateway
+) -> None:
+    """The dev bot has no public page: Spotify sends the host to 127.0.0.1, which doesn't
+    load, and the host sends the bot that address."""
+    from eventer_agent.agent.texts import EN
+    from tests.integration.test_join import OWNER, _visitor
+
+    # Arrange
+    connect = _local_connect(agent_db, Clock())
+    front = _front(agent_db, admin, gateway, connect)
+    george = _visitor(OWNER, "George")
+
+    # Act
+    asked = await front.on_spotify(george)
+    state = _state(connect.url())
+    address = f"http://127.0.0.1:8888/spotify/callback?code=good-code&state={state}"
+    done = await front.on_spotify(george, address)
+
+    # Assert
+    with check:
+        assert asked.text == EN.spotify_connect_local.format(url=connect.url())
+    with check:
+        assert done.text == EN.spotify_connected
+    with Session(agent_db) as session:
+        assert session.get(SpotifyLink, 1) is not None
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://127.0.0.1:8888/spotify/callback?code=bad-code&state={state}",
+        "https://evil.example/spotify/callback?code=good-code&state={state}",
+        "http://127.0.0.1:8888/spotify/callback?code=good-code&state=1.forged",
+        "just some words",
+    ],
+    ids=["refused code", "other address", "forged state", "not an address"],
+)
+async def test_a_wrong_pasted_address_connects_nothing(
+    agent_db: Engine, admin: Any, gateway: McpGateway, address: str
+) -> None:
+    from eventer_agent.agent.texts import EN
+    from tests.integration.test_join import OWNER, _visitor
+
+    connect = _local_connect(agent_db, Clock())
+    front = _front(agent_db, admin, gateway, connect)
+    pasted = address.format(state=_state(connect.url()))
+
+    reply = await front.on_spotify(_visitor(OWNER, "George"), pasted)
+
+    with check:
+        assert reply.text == EN.spotify_not_connected
+    with Session(agent_db) as session:
+        assert session.get(SpotifyLink, 1) is None
+
+
+async def test_a_guest_cant_paste_an_address_either(
+    agent_db: Engine, admin: Any, gateway: McpGateway
+) -> None:
+    from eventer_agent.agent.texts import EN
+    from tests.integration.test_join import DANA, _visitor
+
+    connect = _local_connect(agent_db, Clock())
+    front = _front(agent_db, admin, gateway, connect)
+    address = f"http://127.0.0.1:8888/spotify/callback?code=good-code&state={_state(connect.url())}"
+
+    reply = await front.on_spotify(_visitor(DANA), address)
+
+    with Session(agent_db) as session:
+        assert (reply.text, session.get(SpotifyLink, 1)) == (EN.spotify_only_host, None)

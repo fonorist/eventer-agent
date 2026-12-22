@@ -424,3 +424,19 @@ async def test_without_spotify_the_callback_page_doesnt_exist() -> None:
         page = await http.get("/spotify/callback", params={"code": "c", "state": "s"})
 
     assert page.status_code == 404
+
+
+async def test_cancelling_on_spotifys_page_says_so() -> None:
+    connect = FakeConnect(True)
+    web = build_web_app(
+        FakeApplication(),  # type: ignore[arg-type]
+        public_url=PUBLIC,
+        secret=SECRET,
+        keep_warm=FakeKeepWarm(),  # type: ignore[arg-type]
+        spotify_connect=connect,  # type: ignore[arg-type]
+    )
+
+    async with _running(web) as http:
+        page = await http.get("/spotify/callback", params={"error": "access_denied", "state": "s"})
+
+    assert (page.status_code, "cancelled" in page.text, connect.asked) == (200, True, [])
