@@ -628,6 +628,7 @@ MENU_LABELS: frozenset[str] = frozenset(
 TOOL_WORDS: dict[str, dict[Lang, str]] = {
     "add_expense": {"en": "add an expense", "he": "הוספת הוצאה", "ru": "добавить расход"},
     "music_add": {"en": "add a song", "he": "הוספת שיר", "ru": "добавить песню"},
+    "music_remove": {"en": "remove a song", "he": "הסרת שיר", "ru": "убрать песню"},
     "add_item": {"en": "add an item", "he": "הוספת פריט", "ru": "добавить пункт"},
     "claim_item": {"en": "take an item", "he": "לקיחת פריט", "ru": "взять пункт"},
     "create_event": {"en": "create the event", "he": "יצירת האירוע", "ru": "создать событие"},

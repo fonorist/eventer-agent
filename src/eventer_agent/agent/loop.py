@@ -154,7 +154,9 @@ class LocalTools(Protocol):
     @property
     def read_only(self) -> frozenset[str]: ...
 
-    async def call(self, name: str, arguments: dict[str, Any], mcp: McpSession) -> ToolOutcome: ...
+    async def call(
+        self, name: str, arguments: dict[str, Any], mcp: McpSession, sender: str = ""
+    ) -> ToolOutcome: ...
 
 
 class Agent:
@@ -256,7 +258,7 @@ class Agent:
                     # real error only surfaces after the connection closes.)
                     arguments = cast(dict[str, Any], call.input)
                     if local is not None and call.name in local.names:
-                        outcome = await local.call(call.name, arguments, mcp)
+                        outcome = await local.call(call.name, arguments, mcp, token)
                     else:
                         outcome = await mcp.call(call.name, arguments)
                     progress.in_flight = None  # answered: we know whether it happened

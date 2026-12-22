@@ -9,7 +9,7 @@ import httpx2
 import pytest
 from pytest_check import check
 
-from eventer_agent.music.spotify import Playlist, Spotify, SpotifyError, Track
+from eventer_agent.music.spotify import Playlist, Spotify, SpotifyError, Track, best_match
 
 pytestmark = pytest.mark.anyio
 
@@ -100,22 +100,22 @@ async def test_a_refused_token_raises_without_showing_secrets(status: int, body:
         assert raised.value.status == (status if status != 200 else 0)
 
 
-async def test_search_takes_the_first_track() -> None:
+async def test_search_asks_for_ten_tracks_in_the_hosts_market() -> None:
     # Arrange
     spotify, seen = _spotify(
         lambda r: httpx2.Response(200, json={"tracks": {"items": [TRACK_JSON]}})
     )
 
     # Act
-    track = await spotify.search_track("acc", "despacito")
+    tracks = await spotify.search_tracks("acc", "despacito")
 
-    # Assert
+    # Assert - up to 10 (Spotify's maximum), in the host's market
     with check:
-        assert track == Track(TRACK_ID, "Despacito", "Luis Fonsi")
+        assert tracks == [Track(TRACK_ID, "Despacito", "Luis Fonsi")]
     with check:
         assert (seen[0].url.path, dict(seen[0].url.params), seen[0].headers["Authorization"]) == (
             "/v1/search",
-            {"q": "despacito", "type": "track", "limit": "1"},
+            {"q": "despacito", "type": "track", "limit": "10", "market": "from_token"},
             "Bearer acc",
         )
 
@@ -127,7 +127,7 @@ async def test_search_takes_the_first_track() -> None:
 )
 async def test_search_without_a_usable_track_is_none(body: Any) -> None:
     spotify, _ = _spotify(lambda r: httpx2.Response(200, json=body))
-    assert await spotify.search_track("acc", "x") is None
+    assert await spotify.search_tracks("acc", "x") == []
 
 
 async def test_a_track_by_id_and_a_missing_one() -> None:
@@ -227,3 +227,73 @@ async def test_no_answer_from_spotify_is_a_spotify_error_with_status_0(error: Ex
         ("add", 0),
         ("refresh", 0),
     ]
+
+
+def _track(name: str, artists: str) -> Track:
+    return Track("x" * 22, name, artists)
+
+
+GASOLINA = _track("Gasolina", "Daddy Yankee")
+DESPACITO_ = _track("Despacito", "Luis Fonsi, Daddy Yankee")
+
+
+@pytest.mark.parametrize(
+    ("query", "tracks", "expected"),
+    [
+        # George, 2026-12-22: "add Despacito" added Gasolina (Spotify's first result)
+        ("Despacito", [GASOLINA, DESPACITO_], DESPACITO_),
+        ("despacito luis fonsi", [GASOLINA, DESPACITO_], DESPACITO_),
+        # the version words in a title don't count against it
+        (
+            "fly me to the moon",
+            [_track("Moon", "X"), _track("Fly Me To The Moon - 2008 Remastered", "Frank Sinatra")],
+            _track("Fly Me To The Moon - 2008 Remastered", "Frank Sinatra"),
+        ),
+        # the artist breaks a tie between two equal titles
+        (
+            "hello adele",
+            [_track("Hello", "Lionel Richie"), _track("Hello", "Adele")],
+            _track("Hello", "Adele"),
+        ),
+        # nothing matches: Spotify's order
+        ("zzz", [GASOLINA, DESPACITO_], GASOLINA),
+        # Cyrillic titles
+        (
+            "кто пчелок уважает",
+            [_track("Пчёлы", "X"), _track("Кто пчелок уважает", "Сыновья России")],
+            _track("Кто пчелок уважает", "Сыновья России"),
+        ),
+    ],
+    ids=["exact title", "title + artist", "remastered", "artist tie", "no match", "cyrillic"],
+)
+def test_the_best_match_is_by_title(query: str, tracks: list[Track], expected: Track) -> None:
+    assert best_match(query, tracks) == expected
+
+
+def test_no_tracks_is_no_match() -> None:
+    assert best_match("x", []) is None
+
+
+async def test_a_song_is_removed_through_the_items_endpoint() -> None:
+    # Arrange - DELETE /playlists/{id}/tracks was removed in Feb 2026; the body is `items`
+    spotify, seen = _spotify(lambda r: httpx2.Response(200, json={"snapshot_id": "s"}))
+
+    # Act
+    await spotify.remove("acc", "pl1", f"spotify:track:{TRACK_ID}")
+
+    # Assert
+    assert (seen[0].method, seen[0].url.path, json.loads(seen[0].content)) == (
+        "DELETE",
+        "/v1/playlists/pl1/items",
+        {"items": [{"uri": f"spotify:track:{TRACK_ID}"}]},
+    )
+
+
+def test_a_strict_match_never_guesses() -> None:
+    # Removing a song: "the closest" would take out the wrong one
+    with check:
+        assert best_match("bohemian rhapsody", [GASOLINA, DESPACITO_], strict=True) is None
+    with check:
+        assert best_match("daddy yankee", [GASOLINA], strict=True) == GASOLINA
+    with check:
+        assert best_match("", [GASOLINA], strict=True) is None

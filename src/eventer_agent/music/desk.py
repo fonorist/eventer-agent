@@ -26,7 +26,7 @@ from eventer_agent.agent.errors import where
 from eventer_agent.crypto import TokenBox
 from eventer_agent.db import EventPlaylist, EventTrack, SpotifyLink, run_in_session, utcnow
 from eventer_agent.music.links import Expand, FetchTitle, Problem, Song, no_expand, read_song
-from eventer_agent.music.spotify import Playlist, Spotify, SpotifyError, Track
+from eventer_agent.music.spotify import Playlist, Spotify, SpotifyError, Track, best_match
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +53,13 @@ PROBLEMS: dict[Problem | str, str] = {
     "spotify_slow": "Spotify was too slow, and the song MAY already be in the playlist. Ask "
     "the person to check the playlist before asking again (so it isn't added twice).",
     "no_playlist": "There's no playlist yet: it's made with the first song.",
+    "nothing_to_remove": "There are no songs from this person to take out (each guest can "
+    "remove the songs they added; the host any).",
+    "no_such_song": "No song like that was added through the bot here. Ask which one - "
+    "the 🎵 link shows the playlist.",
+    "not_theirs": "Only the guest who added that song, or the host, can take it out.",
+    "spotify_slow_remove": "Spotify was too slow, and the song MAY already be gone. Ask the "
+    "person to check the playlist before asking again.",
 }
 
 
@@ -172,7 +179,9 @@ class MusicDesk:
 
     # --- what guests ask for ---------------------------------------------------------------
 
-    async def add(self, *, event_id: str, title: str, song_text: str) -> dict[str, Any]:
+    async def add(
+        self, *, event_id: str, title: str, song_text: str, added_by: str | None = None
+    ) -> dict[str, Any]:
         """Add a song to the event's playlist. A result for Claude (never raises for a
         Spotify problem: it says so in `error`)."""
         song = await read_song(song_text, self._fetch_title, self._expand)
@@ -189,7 +198,7 @@ class MusicDesk:
                 if await self._has(event_id, track.id):
                     return {"already_in_playlist": track.label, "playlist_url": playlist.url}
                 await self._spotify.add(access, playlist.id, track.uri)
-                await self._remember(event_id, track.id)  # best effort: it IS added
+                await self._remember(event_id, track, added_by)  # best effort: it IS added
             result: dict[str, Any] = {"added": track.label, "playlist_url": playlist.url}
             if song.query:
                 result["searched_for"] = song.query  # so Claude can say what it looked for
@@ -221,22 +230,85 @@ class MusicDesk:
             if error.status == 403:
                 log.error("spotify refused: where=%s status=403", error.where)
                 return {"error": PROBLEMS["spotify_refused"]}
-            unclear = error.status == 0 or (error.status >= 500 and error.where == "add")
-            if unclear and error.where in ("add", "create playlist"):
+            changes = ("add", "create playlist", "remove")
+            unclear = error.status == 0 or (error.status >= 500 and error.where != "search")
+            if unclear and error.where in changes:
                 # no (clear) answer to a change: Spotify may have done it - a gateway timeout
                 # can come after the song was saved (never a plain "try again")
                 log.warning("spotify gave no answer: where=%s", error.where)
-                return {"error": PROBLEMS["spotify_slow"]}
+                slow = "spotify_slow_remove" if error.where == "remove" else "spotify_slow"
+                return {"error": PROBLEMS[slow]}
             log.warning("spotify failed: where=%s status=%s", error.where, error.status)
             return {"error": PROBLEMS["spotify_down"]}
         except TimeoutError:  # maybe mid-add: never a plain "try again" (CLAUDE.md)
             log.warning("spotify too slow")
             return {"error": PROBLEMS["spotify_slow"]}
 
+    async def remove(
+        self, *, event_id: str, song_text: str, removed_by: str, is_host: bool
+    ) -> dict[str, Any]:
+        """Take a song the bot added out of the event's playlist. Whoever added it may, and
+        the event's host (any song). `song_text` empty = the last song this person added.
+        Only songs the bot added: anything else, the host removes in Spotify himself."""
+        rows = await run_in_session(
+            self._engine,
+            lambda session: list(
+                session.exec(select(EventTrack).where(EventTrack.event_id == event_id)).all()
+            ),
+        )
+        allowed = [row for row in rows if is_host or row.added_by == removed_by]
+        if not allowed:
+            return {"error": PROBLEMS["nothing_to_remove"]}
+        if not song_text.strip():
+            row = max(allowed, key=lambda row: row.added_at)
+        else:
+            row = self._row_like(song_text, rows)
+            if row is None:
+                return {"error": PROBLEMS["no_such_song"]}
+            if row not in allowed:
+                return {"error": PROBLEMS["not_theirs"]}
+
+        async def work() -> dict[str, Any]:
+            access = await self._token()
+            async with self._event_lock(event_id):
+                playlist = await run_in_session(
+                    self._engine, lambda session: session.get(EventPlaylist, event_id)
+                )
+                if playlist is None:
+                    return {"error": PROBLEMS["no_playlist"]}
+                await self._spotify.remove(
+                    access, playlist.playlist_id, f"spotify:track:{row.track_id}"
+                )
+                await self._forget_track(event_id, row.track_id)
+            return {"removed": row.label or row.track_id, "playlist_url": playlist.url}
+
+        return await self._guarded(work)
+
+    @staticmethod
+    def _row_like(song_text: str, rows: list[EventTrack]) -> EventTrack | None:
+        """The added song `song_text` names (by its title or artist), or None."""
+        tracks = [Track(row.track_id, *_split(row.label)) for row in rows]
+        found = best_match(song_text, tracks, strict=True)
+        return next((row for row in rows if found and row.track_id == found.id), None)
+
+    async def _forget_track(self, event_id: str, track_id: str) -> None:
+        """Best effort, like _remember: it IS gone from the playlist."""
+
+        def drop(session: Session) -> None:
+            row = session.get(EventTrack, (event_id, track_id))
+            if row is not None:
+                session.delete(row)
+
+        try:
+            await run_in_session(self._engine, drop)
+        except Exception as error:
+            log.error("removal not noted: error=%s at %s", type(error).__name__, where(error))
+
     async def _find(self, access: str, song: Song) -> Track | None:
         if song.spotify_id is not None:
             return await self._spotify.track(access, song.spotify_id)
-        return await self._spotify.search_track(access, song.query or "")
+        query = song.query or ""
+        return best_match(query, await self._spotify.search_tracks(access, query))
 
     async def _playlist(self, access: str, event_id: str, title: str) -> Playlist:
         """The event's playlist; made in the host's account the first time (under the
@@ -266,12 +338,16 @@ class MusicDesk:
             is not None
         )
 
-    async def _remember(self, event_id: str, track_id: str) -> None:
+    async def _remember(self, event_id: str, track: Track, added_by: str | None) -> None:
         """Never raises: the song is already in the playlist - "failed" would be false (a
         lost note only means the same song could be added once more)."""
 
         def save(session: Session) -> None:
-            session.merge(EventTrack(event_id=event_id, track_id=track_id))
+            session.merge(
+                EventTrack(
+                    event_id=event_id, track_id=track.id, label=track.label, added_by=added_by
+                )
+            )
 
         try:
             await run_in_session(self._engine, save)
@@ -285,3 +361,9 @@ class MusicDesk:
                 session.exec(select(EventTrack).where(EventTrack.event_id == event_id)).all()
             ),
         )
+
+
+def _split(label: str) -> tuple[str, str]:
+    """ "Despacito – Luis Fonsi" -> (title, artists)."""
+    name, _, artists = label.partition(" – ")
+    return name, artists

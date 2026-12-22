@@ -114,10 +114,14 @@ class EventPlaylist(AgentTable, table=True):
 
 
 class EventTrack(AgentTable, table=True):
-    """A song the bot added to an event's playlist - so the same song isn't added twice."""
+    """A song the bot added to an event's playlist: the same song isn't added twice, and
+    whoever added it (or the event's host) can take it out again."""
 
     event_id: str = Field(primary_key=True)
     track_id: str = Field(primary_key=True)
+    label: str = ""  # "Despacito – Luis Fonsi": to remove it by name
+    # who added it: a hash of their eventer token (music/tools.py) - never the token
+    added_by: str | None = None
     added_at: datetime = Field(default_factory=utcnow)
 
 

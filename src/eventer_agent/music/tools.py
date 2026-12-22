@@ -13,6 +13,7 @@ they're private-chat only, as the whole bot is.
 Never Confirm-first (adding a song is harmless; George, 2026-12-22: "add at once").
 """
 
+import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -29,6 +30,7 @@ log = logging.getLogger(__name__)
 
 ADD = "music_add"
 PLAYLIST = "music_playlist"
+REMOVE = "music_remove"
 MAX_SONG = 500
 TROUBLE = "Something went wrong with the playlist - try again in a minute."
 NOT_HOSTS_PARTY = (
@@ -54,6 +56,23 @@ DEFINITIONS: list[ToolParam] = [
                 "song": {"type": "string", "maxLength": MAX_SONG},
             },
             "required": ["event_id", "song"],
+        },
+    },
+    {
+        "name": REMOVE,
+        "description": (
+            "Take a song out of the event's shared playlist, at once. Only songs added "
+            "through the bot: the person's own, or any if they're the event's host. `song`: "
+            "its name or artist; leave it out for the last song this person added. Say "
+            "which song was taken out."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "event_id": EVENT_ID,
+                "song": {"type": "string", "maxLength": MAX_SONG},
+            },
+            "required": ["event_id"],
         },
     },
     {
@@ -102,8 +121,12 @@ class MusicTools:
             event = await owner.call("get_event", {"event_id": event_id})
         return not event.is_error
 
-    async def call(self, name: str, arguments: dict[str, Any], mcp: Caller) -> ToolOutcome:
-        """Never raises: a problem is an error result Claude can explain."""
+    async def call(
+        self, name: str, arguments: dict[str, Any], mcp: Caller, sender: str = ""
+    ) -> ToolOutcome:
+        """Never raises: a problem is an error result Claude can explain. `sender`: the
+        asking guest's eventer token - only its hash is kept (who added a song)."""
+        who = hashlib.sha256(sender.encode()).hexdigest()[:32] if sender else None
         event_id = arguments.get("event_id")
         if not isinstance(event_id, str) or not event_id:
             return ToolOutcome("event_id is required.", True)
@@ -121,7 +144,15 @@ class MusicTools:
                 if not isinstance(song, str) or not song.strip():
                     return ToolOutcome("song is required.", True)
                 result = await self._desk.add(
-                    event_id=event_id, title=title, song_text=song[:MAX_SONG]
+                    event_id=event_id, title=title, song_text=song[:MAX_SONG], added_by=who
+                )
+            elif name == REMOVE:
+                song = arguments.get("song")
+                result = await self._desk.remove(
+                    event_id=event_id,
+                    song_text=song[:MAX_SONG] if isinstance(song, str) else "",
+                    removed_by=who or "",
+                    is_host=_is_host(event.text),
                 )
             else:
                 result = await self._desk.playlist(event_id=event_id)
@@ -129,6 +160,15 @@ class MusicTools:
             log.error("music tool failed: error=%s at %s", type(error).__name__, where(error))
             return ToolOutcome(TROUBLE, True)
         return ToolOutcome(json.dumps(result, ensure_ascii=False), "error" in result)
+
+
+def _is_host(event_text: str) -> bool:
+    """The sender's role in get_event's answer (`event.my_role`)."""
+    try:
+        event = json.loads(event_text).get("event")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(event, dict) and event.get("my_role") == "host"
 
 
 def _title(event_text: str) -> str:

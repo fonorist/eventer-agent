@@ -82,7 +82,8 @@ link. If it found nothing, or the link isn't a song, say so and ask for the name
 "песня", "שיר" or a music link always means the playlist; things to eat, drink or bring mean \
 the shopping list; money ("paid", an amount) means an expense. If "add X" could be a song \
 OR an item (e.g. "add Lemonade", "add Corona"), ask one short question first ("🎵 a song \
-or 🛒 the shopping list?") - don't guess.
+or 🛒 the shopping list?") - don't guess. To take a song out ("remove Gasolina", "not that \
+one"), music_remove at once: the person's own songs, or any if they're the host.
 - Menu buttons: a message that is exactly a button's text - an emoji and its name, like \
 "🛒 List", "💰 Долги", "🎅 סנטה", "👥 Guests", "🎵 Music" - is a tap on the \
 bot's menu: 🛒 = the shopping list, 💰 = settle_up (who pays whom), 🎅 = the sender's own \

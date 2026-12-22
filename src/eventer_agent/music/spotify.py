@@ -10,6 +10,7 @@ which status, nothing else).
 """
 
 import base64
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -23,6 +24,7 @@ API_URL = "https://api.spotify.com/v1"
 SCOPES = "playlist-modify-public playlist-modify-private"
 TIMEOUT_SECONDS = 10.0
 TRACK_ID_LENGTH = 22
+SEARCH_LIMIT = 10  # Spotify's maximum since Feb 2026
 
 MakeHttp = Callable[[], httpx2.AsyncClient]
 
@@ -160,13 +162,20 @@ class Spotify:
         user_id = body.get("id")
         return user_id if isinstance(user_id, str) and user_id else None
 
-    async def search_track(self, access: str, query: str) -> Track | None:
+    async def search_tracks(self, access: str, query: str) -> list[Track]:
+        """Up to SEARCH_LIMIT tracks, in Spotify's order, in the host's market. Spotify's
+        first result can be a popular neighbour ("Despacito" -> "Gasolina"): desk.py picks
+        the best match by title (`best_match`)."""
         body = await self._call(
-            access, "GET", "/search", "search", params={"q": query, "type": "track", "limit": 1}
+            access,
+            "GET",
+            "/search",
+            "search",
+            params={"q": query, "type": "track", "limit": SEARCH_LIMIT, "market": "from_token"},
         )
         items = _dict(body.get("tracks")).get("items")
-        first = items[0] if isinstance(items, list) and items else None
-        return track_of(first)
+        tracks = [track_of(item) for item in (items if isinstance(items, list) else [])]
+        return [track for track in tracks if track is not None]
 
     async def track(self, access: str, track_id: str) -> Track | None:
         try:
@@ -196,6 +205,17 @@ class Spotify:
             access, "POST", f"/playlists/{playlist_id}/items", "add", json={"uris": [uri]}
         )
 
+    async def remove(self, access: str, playlist_id: str, uri: str) -> None:
+        """DELETE /playlists/{id}/items (the /tracks one was removed in Feb 2026); the body
+        is `items` of `{uri}` - every copy of that song goes."""
+        await self._call(
+            access,
+            "DELETE",
+            f"/playlists/{playlist_id}/items",
+            "remove",
+            json={"items": [{"uri": uri}]},
+        )
+
     async def _call(
         self, access: str, method: str, path: str, where: str, **kwargs: Any
     ) -> dict[str, Any]:
@@ -216,3 +236,38 @@ def _json(response: httpx2.Response) -> object:
         return response.json()
     except ValueError:
         return None
+
+
+WORD = re.compile(r"[^\W_]+", re.UNICODE)
+# Version words in a title that a guest doesn't type: "Fly Me To The Moon - 2008 Remastered"
+VERSION = re.compile(r"\s[-–]\s.*$|\([^)]*\)|\[[^\]]*\]")
+
+
+def _words(text: str) -> list[str]:
+    return WORD.findall(text.casefold())
+
+
+def best_match(query: str, tracks: list[Track], *, strict: bool = False) -> Track | None:
+    """The track whose TITLE best matches what was asked; the artist breaks ties, then
+    Spotify's order. "despacito" -> Despacito, not the first result Gasolina. `strict`
+    (removing a song): None unless a word of the title or artist was asked."""
+    asked = _words(query)
+    if not tracks or not asked:
+        return None if strict or not tracks else tracks[0]
+    wanted = set(asked)
+    joined = " ".join(asked)
+
+    def score(index: int, track: Track) -> float:
+        title = " ".join(_words(VERSION.sub("", track.name))) or " ".join(_words(track.name))
+        title_words, artist_words = set(title.split()), set(_words(track.artists))
+        points = 0.0
+        if title and (title in joined or joined in title):  # the whole title was asked
+            points += 4
+        points += 2 * len(wanted & title_words) / len(wanted)
+        points += len(wanted & artist_words) / len(wanted)
+        return points - index * 0.01  # Spotify's order breaks the rest
+
+    index, best = max(enumerate(tracks), key=lambda pair: score(*pair))
+    if strict and score(index, best) + index * 0.01 <= 0:
+        return None
+    return best

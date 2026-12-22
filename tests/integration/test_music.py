@@ -42,6 +42,7 @@ class FakeSpotify:
     playlists: list[str] = field(default_factory=list)
     added: list[tuple[str, str]] = field(default_factory=list)
     refreshes: list[str] = field(default_factory=list)
+    removed: list[tuple[str, str]] = field(default_factory=list)
     account: str | None = "george"  # GET /me's id; None = Spotify doesn't say
 
     async def me(self, access: str) -> str | None:
@@ -56,10 +57,11 @@ class FakeSpotify:
         self.refreshes.append(refresh_token)
         return Tokens(f"access-{len(self.refreshes) + 1}", self.refresh_token, 3600.0)
 
-    async def search_track(self, access: str, query: str) -> Track | None:
+    async def search_tracks(self, access: str, query: str) -> list[Track]:
         if self.fail:
             raise self.fail
-        return self.found.get(query, DESPACITO)
+        track = self.found.get(query, DESPACITO)
+        return [] if track is None else [track]
 
     async def track(self, access: str, track_id: str) -> Track | None:
         return {DESPACITO.id: DESPACITO, OTHER.id: OTHER}.get(track_id)
@@ -73,6 +75,11 @@ class FakeSpotify:
 
     async def add(self, access: str, playlist_id: str, uri: str) -> None:
         self.added.append((playlist_id, uri))
+
+    async def remove(self, access: str, playlist_id: str, uri: str) -> None:
+        if self.fail:
+            raise self.fail
+        self.removed.append((playlist_id, uri))
 
 
 @dataclass
@@ -343,7 +350,7 @@ async def test_a_song_request_is_added_at_once_through_the_loop(
     names = [tool["name"] for tool in claude.requests[0]["tools"]]
     result = last_tool_results(claude.requests[1])[0]
     with check:
-        assert names[-2:] == ["music_add", "music_playlist"]
+        assert names[-3:] == ["music_add", "music_remove", "music_playlist"]
     with check:
         assert (reply.text, progress.proposal, progress.changes) == (
             "Added Despacito!",
@@ -1011,10 +1018,10 @@ async def test_a_server_error_on_the_add_may_have_happened(
             if where == "add":
                 raise SpotifyError("add", status)
 
-        async def search_track(self, access: str, query: str) -> Track | None:
+        async def search_tracks(self, access: str, query: str) -> list[Track]:
             if where == "search":
                 raise SpotifyError("search", status)
-            return DESPACITO
+            return [DESPACITO]
 
     desk = MusicDesk(agent_db, TokenBox(KEY), Fails(), _no_fetch, now=Clock())  # type: ignore[arg-type]
     await desk.connect("good-code", "https://bot/spotify/callback")
@@ -1097,3 +1104,152 @@ async def test_a_failing_telegram_message_still_connects(agent_db: Engine) -> No
     connect.notify = notify  # type: ignore[assignment]
 
     assert await connect.finish("good-code", _state(connect.url((7, "en")))) is True
+
+
+# --- removing songs (George, 2026-12-22: guests their own, the host any) ------------------
+
+GASOLINA = Track("2RcbwKhRnBdpGOAGzbqFvW", "Gasolina", "Daddy Yankee")
+
+
+async def _with_songs(agent_db: Engine) -> tuple[MusicDesk, FakeSpotify]:
+    """Dana added Gasolina, then Despacito; Max added Shape of You."""
+    spotify = FakeSpotify(found={"Gasolina": GASOLINA, "Shape of You": OTHER})
+    desk = await _connected(agent_db, spotify)
+    for song, who in (("Gasolina", "dana"), ("Despacito", "dana"), ("Shape of You", "max")):
+        await desk.add(event_id="evt_1", title="NY", song_text=song, added_by=who)
+    return desk, spotify
+
+
+async def test_a_guest_removes_their_last_song(agent_db: Engine) -> None:
+    # Arrange
+    desk, spotify = await _with_songs(agent_db)
+
+    # Act - "remove the last song I added": no name
+    result = await desk.remove(event_id="evt_1", song_text="", removed_by="dana", is_host=False)
+
+    # Assert - Despacito (her LAST one), out of Spotify and out of the notes
+    with check:
+        assert result == {
+            "removed": "Despacito – Luis Fonsi",
+            "playlist_url": "https://open.spotify.com/playlist/pl1",
+        }
+    with check:
+        assert spotify.removed == [("pl1", DESPACITO.uri)]
+    with check:
+        assert (await desk.playlist(event_id="evt_1"))["songs_added"] == 2
+
+
+async def test_a_guest_removes_their_song_by_name_and_can_add_it_again(agent_db: Engine) -> None:
+    # Arrange
+    desk, spotify = await _with_songs(agent_db)
+
+    # Act
+    removed = await desk.remove(
+        event_id="evt_1", song_text="gasolina", removed_by="dana", is_host=False
+    )
+    again = await desk.add(event_id="evt_1", title="NY", song_text="Gasolina", added_by="dana")
+
+    # Assert
+    with check:
+        assert removed["removed"] == "Gasolina – Daddy Yankee"
+    with check:
+        assert again["added"] == "Gasolina – Daddy Yankee"
+
+
+async def test_a_guest_cant_remove_someone_elses_song(agent_db: Engine) -> None:
+    desk, spotify = await _with_songs(agent_db)
+
+    result = await desk.remove(
+        event_id="evt_1", song_text="Shape of You", removed_by="dana", is_host=False
+    )
+
+    assert (result, spotify.removed) == ({"error": PROBLEMS["not_theirs"]}, [])
+
+
+async def test_the_host_removes_any_song(agent_db: Engine) -> None:
+    desk, spotify = await _with_songs(agent_db)
+
+    result = await desk.remove(
+        event_id="evt_1", song_text="ed sheeran", removed_by="george", is_host=True
+    )
+
+    assert (result["removed"], spotify.removed) == (
+        "Shape of You – Ed Sheeran",
+        [("pl1", OTHER.uri)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("song", "who", "problem"),
+    [
+        ("Bohemian Rhapsody", "dana", "no_such_song"),  # never added: never "the closest"
+        ("", "nobody", "nothing_to_remove"),
+        ("Gasolina", "nobody", "nothing_to_remove"),
+    ],
+    ids=["not added", "no songs of theirs", "named, but none of theirs"],
+)
+async def test_nothing_is_removed_by_a_guess(
+    agent_db: Engine, song: str, who: str, problem: str
+) -> None:
+    desk, spotify = await _with_songs(agent_db)
+
+    result = await desk.remove(event_id="evt_1", song_text=song, removed_by=who, is_host=False)
+
+    assert (result, spotify.removed) == ({"error": PROBLEMS[problem]}, [])
+
+
+async def test_no_answer_to_a_removal_may_have_happened(agent_db: Engine) -> None:
+    # Arrange
+    desk, spotify = await _with_songs(agent_db)
+    spotify.fail = SpotifyError("remove", 0)
+
+    # Act
+    result = await desk.remove(event_id="evt_1", song_text="", removed_by="dana", is_host=False)
+
+    # Assert - "it MAY be gone", and still noted as there (nothing known for sure)
+    with check:
+        assert result == {"error": PROBLEMS["spotify_slow_remove"]}
+    with check:
+        assert (await desk.playlist(event_id="evt_1"))["songs_added"] == 3
+
+
+async def test_the_loop_remembers_who_added_a_song_and_only_lets_them_remove_it(
+    agent_db: Engine, gateway: McpGateway, new_user: NewUser
+) -> None:
+    """Through the real loop and eventer-mcp: the sender is told apart by their token
+    (kept only as a hash)."""
+    # Arrange - George's party; Dana is a guest
+    george, dana = await new_user("George"), await new_user("Dana")
+    event_id = await _event(gateway, george)
+    async with gateway.connect(george) as mcp:
+        code = json.loads((await mcp.call("create_invite", {"event_id": event_id})).text)["code"]
+    async with gateway.connect(dana) as mcp:
+        await mcp.call("join_event", {"invite_code": code})
+    spotify = FakeSpotify()
+    tools = MusicTools(await _connected(agent_db, spotify), gateway, _token_of(george))
+
+    async def answer(token: str, *steps: Any) -> Any:
+        claude = ScriptedClaude([*steps, says("ok")])
+        agent = Agent(claude, gateway, model="claude-test", local_tools=tools)
+        await agent.answer(token=token, history=[], turn=_turn("x"), progress=Progress())
+        return json.loads(last_tool_results(claude.requests[-1])[0]["content"])
+
+    # Act - Dana adds; George (not the adder, but the event's HOST) removes it
+    await answer(dana, calls("music_add", event_id=event_id, song="Despacito"))
+    with Session(agent_db) as session:
+        from eventer_agent.db import EventTrack
+
+        noted = session.get(EventTrack, (event_id, DESPACITO.id))
+    removed = await answer(george, calls("music_remove", event_id=event_id))
+
+    # Assert - a hash, not the token; the host could take it out
+    assert noted is not None
+    with check:
+        assert noted.added_by and dana not in noted.added_by and len(noted.added_by) == 32
+    with check:
+        assert noted.label == "Despacito – Luis Fonsi"
+    with check:
+        assert removed == {
+            "removed": "Despacito – Luis Fonsi",
+            "playlist_url": "https://open.spotify.com/playlist/pl1",
+        }
