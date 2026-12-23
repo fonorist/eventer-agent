@@ -102,6 +102,7 @@ class Texts:
     cmd_help: str
     cmd_reset: str
     cmd_forget: str
+    cmd_whatsnew: str  # the newest patch notes again (releases.py)
     cmd_spotify: str  # only in the host's menu (S1)
     # Under a reply with an invite link: Telegram's share page (pick a chat, it's sent)
     share_invite: str
@@ -301,6 +302,7 @@ EN = Texts(
         "playlist.\n\n"
         "/start - bring the buttons back\n"
         "/reset - start our chat fresh if I get confused (your events, list and money stay)\n"
+        "/whatsnew - what's new in the bot\n"
         "/forget - delete your account and messages here\n\n"
         "I send your messages to Claude (Anthropic's AI) to answer them, and keep them until "
         "Jan 31."
@@ -350,6 +352,7 @@ EN = Texts(
     cmd_help="What I can do",
     cmd_reset="Start our chat fresh (if I get confused)",
     cmd_forget="Delete your messages and account here",
+    cmd_whatsnew="What's new in the bot",
     cmd_spotify="Connect Spotify for the party playlists",
     share_invite="📤 Share invite",
     share_invite_text="Join the party! Tap the link to sign up in the bot 🎉",
@@ -541,6 +544,7 @@ HE = Texts(
         'קישור לשיתוף. או כתבו: "תפעיל סנטה סודי". /spotify בשביל הפלייליסט.\n\n'
         "/start - להחזיר את הכפתורים\n"
         "/reset - להתחיל את השיחה מחדש אם התבלבלתי (האירועים, הרשימה והכסף נשארים)\n"
+        "/whatsnew - מה חדש בבוט\n"
         "/forget - למחוק את החשבון וההודעות שלך כאן\n\n"
         "אני שולח את ההודעות שלך ל-Claude (הבינה המלאכותית של Anthropic) כדי לענות עליהן, "
         "ושומר אותן עד 31 בינואר."
@@ -583,6 +587,7 @@ HE = Texts(
     cmd_help="מה אני יודע לעשות",
     cmd_reset="להתחיל את השיחה מחדש (אם התבלבלתי)",
     cmd_forget="למחוק את ההודעות והחשבון שלך כאן",
+    cmd_whatsnew="מה חדש בבוט",
     cmd_spotify="לחבר את ספוטיפיי לפלייליסטים של המסיבות",
     share_invite="📤 לשתף הזמנה",
     share_invite_text="בואו למסיבה! לחצו על הקישור כדי להצטרף בבוט 🎉",
@@ -789,6 +794,7 @@ RU = Texts(
         "/start - вернуть кнопки\n"
         "/reset - начать разговор заново, если я запутался (события, список и деньги "
         "остаются)\n"
+        "/whatsnew - что нового в боте\n"
         "/forget - удалить твой аккаунт и сообщения здесь\n\n"
         "Я отправляю твои сообщения Claude (ИИ от Anthropic), чтобы ответить на них, и храню "
         "их до 31 января."
@@ -839,6 +845,7 @@ RU = Texts(
     cmd_help="Что я умею",
     cmd_reset="Начать разговор заново (если я запутался)",
     cmd_forget="Удалить твои сообщения и аккаунт здесь",
+    cmd_whatsnew="Что нового в боте",
     cmd_spotify="Подключить Spotify для плейлистов вечеринок",
     share_invite="📤 Поделиться приглашением",
     share_invite_text="Приходи на вечеринку! Нажми на ссылку, чтобы записаться в боте 🎉",

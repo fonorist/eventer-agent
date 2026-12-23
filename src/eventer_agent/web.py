@@ -36,7 +36,7 @@ from eventer_agent.agent.prompts import TIMEZONE, today_in_israel
 from eventer_agent.bot.application import ALLOWED_UPDATES, set_menu
 from eventer_agent.gateway.keep_warm import KeepWarm
 from eventer_agent.music.connect import CALLBACK_PATH, SpotifyConnect
-from eventer_agent.reminders import Reminders, run_daily
+from eventer_agent.reminders import Job, Reminders, run_daily
 
 log = logging.getLogger(__name__)
 CRON_PATH = "/cron/daily"
@@ -132,6 +132,7 @@ def build_web_app(
     cron_secret: str | None = None,
     today: Callable[[], date] = today_in_israel,
     now: Callable[[], datetime] = lambda: datetime.now(TIMEZONE),
+    announcer: Job | None = None,
 ) -> Starlette:
     recent = RecentUpdates()
     running: set[asyncio.Task[object]] = set()  # a /cron/daily run (at most one at a time)
@@ -219,7 +220,8 @@ def build_web_app(
         # B9: the bot's own clock - the day's reminders from 10:00 (and after a late wake-up)
         background = [menu, warm]
         if reminders is not None:
-            background.append(loop.create_task(run_daily(reminders, send, now=now)))
+            daily = run_daily(reminders, send, now=now, also=announcer)  # + patch notes
+            background.append(loop.create_task(daily))
         try:
             yield
         finally:

@@ -22,6 +22,7 @@ def menu_commands(
         ]
     if owner:
         commands.append(BotCommand("reset", texts.cmd_reset))
+    commands.append(BotCommand("whatsnew", texts.cmd_whatsnew))
     commands.append(BotCommand("forget", texts.cmd_forget))
     if owner and music:
         commands.append(BotCommand("spotify", texts.cmd_spotify))

@@ -219,6 +219,17 @@ class ReminderSent(AgentTable, table=True):
     sent_at: datetime = Field(default_factory=utcnow)
 
 
+class ReleaseSent(AgentTable, table=True):
+    """A release's patch notes (releases.py) sent to a person - or being sent: written BEFORE
+    the send, like ReminderSent, so a restart or two instances never send them twice."""
+
+    version: str = Field(primary_key=True)
+    telegram_user_id: int = Field(
+        sa_column=Column(BigInteger, primary_key=True, autoincrement=False)
+    )
+    sent_at: datetime = Field(default_factory=utcnow)
+
+
 def database_url(url: str) -> str:
     """Neon gives `postgresql://...`, which SQLAlchemy would open with psycopg2 (not
     installed); the bot uses psycopg 3."""

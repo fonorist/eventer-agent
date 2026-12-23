@@ -18,6 +18,7 @@ from eventer_agent.db import (
     EventTrack,
     Person,
     PersonLang,
+    ReleaseSent,
     ReminderSent,
     Signup,
     run_in_session,
@@ -243,5 +244,6 @@ class DbAccounts:
             )
             # which reminders they got (B9): their Telegram id, per event and day
             session.exec(delete(ReminderSent).where(col(ReminderSent.telegram_user_id) == user_id))
+            session.exec(delete(ReleaseSent).where(col(ReleaseSent.telegram_user_id) == user_id))
 
         await run_in_session(self._engine, remove)

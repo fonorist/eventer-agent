@@ -65,6 +65,7 @@ from eventer_agent.notices import (
     santa_tells,
     who_to_tell,
 )
+from eventer_agent.releases import last_notes, notes
 from eventer_agent.usage import DAILY_MESSAGE_LIMIT, DbUsage
 
 # Writing things down after the fact (cost, tap notes, outcomes): the reply waits for it.
@@ -230,6 +231,12 @@ class Front:
         """/newevent: 🎉 the steps, answered by the bot itself (B4g)."""
         async with self._serial(visitor.chat_id):
             return await self._command(visitor, lambda _: self._new_event(visitor))
+
+    async def on_whatsnew(self, visitor: Visitor) -> Reply:
+        """/whatsnew: the newest patch notes; the hosts' part too for someone hosting."""
+        release = last_notes()
+        host = await self._is_host(visitor)
+        return Reply(notes(release, visitor.lang, host=host))
 
     async def on_invite(self, visitor: Visitor) -> Reply:
         """/invite: a fresh invite link with 📤 Share (B4g)."""

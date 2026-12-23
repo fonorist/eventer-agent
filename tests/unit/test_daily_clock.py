@@ -31,7 +31,7 @@ class FakeReminders:
             raise RuntimeError("eventer-mcp down")
 
 
-async def _clock(moments: list[datetime], reminders: FakeReminders) -> None:
+async def _clock(moments: list[datetime], reminders: FakeReminders, also: Any = None) -> None:
     """run_daily over these clock readings (one per loop), then stopped."""
     readings = iter(moments)
 
@@ -46,7 +46,7 @@ async def _clock(moments: list[datetime], reminders: FakeReminders) -> None:
         pass
 
     with pytest.raises(Stop):
-        await run_daily(reminders, lambda *_: None, now=now, sleep=sleep)  # type: ignore[arg-type]
+        await run_daily(reminders, lambda *_: None, now=now, sleep=sleep, also=also)  # type: ignore[arg-type]
 
 
 def _minutes(start: datetime, *offsets: int) -> list[datetime]:
@@ -106,3 +106,19 @@ async def test_nothing_before_ten_or_from_nine_in_the_evening() -> None:
     )
 
     assert reminders.days == []
+
+
+async def test_the_patch_notes_run_first_on_the_same_clock() -> None:
+    order: list[str] = []
+
+    class Notes:
+        async def run(self, send: Any) -> None:
+            order.append("notes")
+
+    class Reminders(FakeReminders):
+        async def run(self, today: date, send: Any) -> None:
+            order.append("reminders")
+
+    await _clock([datetime(2026, 12, 30, 14, 0)], Reminders(), also=Notes())
+
+    assert order == ["notes", "reminders"]

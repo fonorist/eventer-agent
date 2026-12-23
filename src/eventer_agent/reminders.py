@@ -24,7 +24,7 @@ import warnings
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 import anyio
 from sqlalchemy import Engine, delete
@@ -43,7 +43,7 @@ from eventer_agent.hosting.money import MARK
 
 log = logging.getLogger(__name__)
 
-Kind = Literal["tomorrow", "expenses", "settle", "digest"]
+Kind = Literal["tomorrow", "expenses", "settle", "digest", "notes"]  # notes: announce.py
 DIGEST_DAYS = (2, 3)  # the host's digest: this many days before (day 1: in "tomorrow")
 EXPENSES_AFTER = 1  # "write down what you paid": days after the event
 SETTLE_AFTER = 3  # each person's own settle-up: days after the event
@@ -128,7 +128,7 @@ class Reminders:
             if claim != "claimed":
                 counts[claim] += 1
                 continue
-            delivery = await _deliver(send, reminder)
+            delivery = await deliver(send, reminder)
             counts[delivery] += 1
             if delivery == "failed":  # surely not delivered: the second run tries again
                 await self._unclaim(reminder, today)
@@ -227,7 +227,7 @@ class Reminders:
             log.warning("reminder not noted: error=%s", type(error).__name__)
 
 
-async def _deliver(send: Send, reminder: Reminder) -> Delivery:
+async def deliver(send: Send, reminder: Reminder) -> Delivery:
     """One send, by what Telegram said: a timeout MAY have delivered it; a block won't
     change; "retry after" is waited once; anything else surely didn't arrive."""
     for attempt in (1, 2):
@@ -274,10 +274,10 @@ async def _for_event(
     found: list[Reminder] = []
 
     def reminder(kind: Kind, text: str, once_for: date | None = None) -> None:
-        marked = _marked(text, member.lang)
+        text = marked(text, member.lang)
         found.append(
             Reminder(
-                kind, event["id"], member.telegram_user_id, marked, member.display_name, once_for
+                kind, event["id"], member.telegram_user_id, text, member.display_name, once_for
             )
         )
 
@@ -391,7 +391,7 @@ def _lines_of(
     return [line for g in listed.get("groups") or [] if group(g) for line in g.get("lines") or []]
 
 
-def _marked(text: str, lang: Lang) -> str:
+def marked(text: str, lang: Lang) -> str:
     """Every line starts with its language's direction mark: a Hebrew line that begins with
     a Latin name ("Dana", "BBQ") would otherwise read left to right (review; money.py)."""
     mark = MARK[lang]
@@ -426,12 +426,19 @@ RETRY_AFTER = timedelta(minutes=5)  # the day's second run (the retry)
 CHECK_EVERY = 60.0  # seconds between looks at the clock
 
 
+class Job(Protocol):
+    """Another daily job on the same clock (announce.Announcer: the patch notes)."""
+
+    async def run(self, send: Send) -> RunResult: ...
+
+
 async def run_daily(
     reminders: Reminders,
     send: Send,
     *,
     now: Callable[[], datetime],
     sleep: Callable[[float], Awaitable[None]] = anyio.sleep,
+    also: Job | None = None,
 ) -> None:
     """Forever, while the bot runs: from 10:00 (Israel) the day's reminders, and once more
     5 minutes later - never after 21:00. A bot that was asleep or down at 10:00 runs them as
@@ -450,6 +457,11 @@ async def run_daily(
             not done or (len(done) == 1 and moment - done[0] >= RETRY_AFTER)
         )
         if due:
+            if also is not None:  # the patch notes first: they explain what follows
+                try:
+                    await also.run(send)
+                except Exception as error:
+                    log.error("notes failed: error=%s at %s", type(error).__name__, where(error))
             try:
                 await reminders.run(today, send)
             except Exception as error:

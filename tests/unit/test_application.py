@@ -86,6 +86,7 @@ def test_handlers_and_the_front_desk_are_registered() -> None:
         "forget": handlers.forget,
         "newevent": handlers.new_event,
         "invite": handlers.invite,
+        "whatsnew": handlers.whatsnew,
         "spotify": handlers.spotify,
     }, "commands"
     assert (texts, taps, app.bot_data[handlers.FRONT], list(app.error_handlers)) == (
@@ -96,7 +97,7 @@ def test_handlers_and_the_front_desk_are_registered() -> None:
     )
 
 
-@pytest.mark.parametrize("command", ["start", "forget"])
+@pytest.mark.parametrize("command", ["start", "whatsnew", "forget"])
 @pytest.mark.parametrize(
     ("chat_type", "expected"), [(Chat.PRIVATE, True), (Chat.GROUP, False)], ids=["private", "group"]
 )
@@ -191,7 +192,7 @@ async def test_the_command_menu_is_set_in_each_language() -> None:
 
     # Assert - English for every other language; guests get no /reset (George,
     # 2026-12-22); no host menu without a known host
-    commands = ["start", "help", "forget"]
+    commands = ["start", "help", "whatsnew", "forget"]
     with check:
         assert bot.menus == [(None, commands), ("he", commands), ("ru", commands)]
     with check:
@@ -208,7 +209,7 @@ async def test_only_the_hosts_chat_lists_spotify() -> None:
     await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={handlers.FRONT: front})))
 
     # Assert
-    host = ["start", "help", "newevent", "invite", "reset", "forget", "spotify"]
+    host = ["start", "help", "newevent", "invite", "reset", "whatsnew", "forget", "spotify"]
     with check:
         assert all("spotify" not in names for _, names in bot.menus)
     with check:
@@ -225,7 +226,7 @@ async def test_without_music_the_host_menu_has_no_spotify() -> None:
     await set_menu(cast(Any, SimpleNamespace(bot=bot, bot_data={handlers.FRONT: front})))
 
     # Assert - set again in every language, with /reset, without /spotify
-    host = ["start", "help", "newevent", "invite", "reset", "forget"]
+    host = ["start", "help", "newevent", "invite", "reset", "whatsnew", "forget"]
     with check:
         assert bot.chat_menus == [(42, None, host), (42, "he", host), (42, "ru", host)]
     with check:
@@ -288,6 +289,7 @@ def test_the_menu_texts_are_in_the_persons_language() -> None:
         HE.cmd_new_event,
         HE.cmd_invite,
         HE.cmd_reset,
+        HE.cmd_whatsnew,
         HE.cmd_forget,
     ]
 
@@ -295,7 +297,7 @@ def test_the_menu_texts_are_in_the_persons_language() -> None:
 def test_a_hosts_menu_has_newevent_and_invite_but_no_reset() -> None:
     names = [command.command for command in menu_commands("en", host=True)]
 
-    assert names == ["start", "help", "newevent", "invite", "forget"]
+    assert names == ["start", "help", "newevent", "invite", "whatsnew", "forget"]
 
 
 @pytest.mark.parametrize("lang", ["en", "he", "ru"])
@@ -306,7 +308,7 @@ def test_help_explains_every_button_and_command(lang: Lang) -> None:
     texts = TEXTS[lang]
     buttons = [texts.menu_list, texts.menu_money, texts.menu_santa, texts.menu_guests]
     emojis = [label.split()[0] for label in [*buttons, texts.menu_music]]
-    words = [*emojis, "/start", "/reset", "/forget", "/spotify", "📤"]
+    words = [*emojis, "/start", "/reset", "/forget", "/whatsnew", "/spotify", "📤"]
 
     # Act
     missing = [word for word in words if word not in texts.help]

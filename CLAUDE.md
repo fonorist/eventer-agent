@@ -215,6 +215,20 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   `NOT_BEFORE` (the first day of reminders) get none. `POST /cron/daily` with `X-Cron-Secret` (constant-time compare; no secret set =
   404) is an optional manual trigger - answer at once, run in the background, one at a time.
 
+## Releases and patch notes (`releases.py`, `announce.py`)
+
+- Every deploy of a block of changes is a VERSION (George, 2026-12-23). To release: bump
+  `version` in pyproject.toml and `__version__` in `src/eventer_agent/__init__.py` (then
+  `uv lock`), and add a `Release` at the END of `releases.RELEASES` with notes in en/he/ru for
+  everyone and, if any, for hosts. A small fix nobody needs to hear about: `notify=False`.
+  Tests fail if the version has no Release or a language is missing.
+- Notes say what's new and HOW to use it, in the guests' words (buttons, examples); never
+  internals (models, fixes, refactors). George reads them before the deploy:
+  `eventer-agent announce` prints who gets what (nothing sent).
+- After the deploy the bot's own clock sends the newest notes once to everyone in at least one
+  event (10:00-21:00; right after a daytime deploy, else the next morning), noted in
+  `ReleaseSent` before the send and in the person's history after. /whatsnew shows them again.
+
 ## Music (S1, `music/`)
 
 - The bot's own tools (`music_add`, `music_remove`, `music_playlist`) run in the bot, next to

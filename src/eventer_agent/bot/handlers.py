@@ -283,6 +283,15 @@ async def new_event(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _send(message, await _front(context).on_new_event(visitor), visitor, context)
 
 
+async def whatsnew(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/whatsnew: the newest patch notes again (releases.py)."""
+    message, user = update.effective_message, update.effective_user
+    if message is None or user is None:
+        return
+    visitor = _visitor(message, user)
+    await _send(message, await _front(context).on_whatsnew(visitor), visitor, context)
+
+
 async def invite(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/invite: a fresh invite link with 📤 Share (B4g)."""
     message, user = update.effective_message, update.effective_user

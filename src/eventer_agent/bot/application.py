@@ -104,6 +104,7 @@ def build_application(telegram_token: str, front: Front) -> Application:
     app.add_handler(CommandHandler("forget", handlers.forget, filters=PRIVATE))
     app.add_handler(CommandHandler("newevent", handlers.new_event, filters=PRIVATE))
     app.add_handler(CommandHandler("invite", handlers.invite, filters=PRIVATE))
+    app.add_handler(CommandHandler("whatsnew", handlers.whatsnew, filters=PRIVATE))
     # Not in the menu: only the host uses it, once.
     app.add_handler(CommandHandler("spotify", handlers.spotify, filters=PRIVATE))
     app.add_handler(CallbackQueryHandler(handlers.tapped, pattern=handlers.TAPS))
