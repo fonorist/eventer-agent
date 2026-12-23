@@ -211,7 +211,8 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   once and again 5 minutes later; after a late wake-up at once. No outside service's ANSWER
   decides (cron-job.org disables failing jobs) - but on the free plan something must still WAKE
   the bot (PLAN B9). One-time messages (expenses, settle) are noted per event and catch up at a
-  later run (settle: up to 7 days late): delayed, never lost, still once. `POST /cron/daily` with `X-Cron-Secret` (constant-time compare; no secret set =
+  later run (settle: up to 7 days late): delayed, never lost, still once. Events before
+  `NOT_BEFORE` (the first day of reminders) get none. `POST /cron/daily` with `X-Cron-Secret` (constant-time compare; no secret set =
   404) is an optional manual trigger - answer at once, run in the background, one at a time.
 
 ## Music (S1, `music/`)

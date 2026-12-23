@@ -584,3 +584,37 @@ async def test_no_catch_up_after_a_week(
     found, _ = await _reminders(agent_db, desk, gateway).due(date(2027, 1, 12))
 
     assert found == []
+
+
+async def test_events_before_the_reminders_first_day_get_nothing(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: the catch-up reaches a week back - on the deploy day the soft-launch and
+    test events (Dec 19-23) would have got settle-ups."""
+    # Arrange - a test event on Dec 20 with an expense; the reminders start on Dec 24
+    desk = _desk(agent_db, admin, gateway)
+    token, _ = await _party(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        old = json.loads(
+            (await mcp.call("create_event", {"title": "Soft launch", "date": "2026-12-20"})).text
+        )["event"]["id"]
+        await mcp.call("add_expense", {"event_id": old, "amount": 90, "description": "Snacks"})
+    reminders = Reminders(agent_db, desk.accounts, gateway, not_before=date(2026, 12, 24))
+
+    # Act - Dec 24: the Dec 20 event would be due for a catch-up settle-up
+    found, _ = await reminders.due(date(2026, 12, 24))
+
+    # Assert
+    assert [r for r in found if r.kind == "settle"] == []
+
+
+async def test_an_event_from_the_first_day_on_still_counts(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    desk = _desk(agent_db, admin, gateway)
+    await _party(desk, gateway)  # Dec 31
+    reminders = Reminders(agent_db, desk.accounts, gateway, not_before=date(2026, 12, 31))
+
+    found, _ = await reminders.due(DAY_BEFORE)
+
+    assert {r.kind for r in found} == {"tomorrow"}

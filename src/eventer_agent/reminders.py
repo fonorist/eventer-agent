@@ -50,6 +50,9 @@ SETTLE_AFTER = 3  # each person's own settle-up: days after the event
 # A one-time message (expenses, settle) a sleeping bot missed goes out at its next run, up
 # to this many days late - it's delayed, never lost (review: the free plan sleeps)
 CATCH_UP_DAYS = 7
+# Events dated before the reminders' first day get none: the catch-up reaches a week back,
+# and the soft-launch / test events of Dec 19-23 must not get settle-ups (review)
+NOT_BEFORE = date(2026, 12, 24)
 MAX_ITEMS = 8  # longer lists end with "…"
 PERSON_SECONDS = 30.0  # one person's reads; a stuck one never holds up the others
 MAX_RETRY_AFTER = 30.0  # Telegram's "retry after N s": waited once, up to this
@@ -89,8 +92,11 @@ class Reminders:
         accounts: DbAccounts,
         gateway: McpGateway,
         history: History | None = None,
+        *,
+        not_before: date = NOT_BEFORE,
     ) -> None:
         self._engine = engine
+        self._not_before = not_before
         self._accounts = accounts
         self._gateway = gateway
         self._history = history  # None: nothing goes into the histories
@@ -150,6 +156,8 @@ class Reminders:
         async with self._gateway.connect(member.token) as mcp:
             events = (await _json(mcp, "list_my_events", {})).get("events") or []
             for event in events:
+                if date.fromisoformat(event["date"]) < self._not_before:
+                    continue  # before the reminders existed (test events): never
                 try:
                     found += await _for_event(mcp, member, event, today)
                 except Exception as error:
