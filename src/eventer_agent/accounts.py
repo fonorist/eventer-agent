@@ -14,7 +14,15 @@ from sqlmodel import Session, col, delete, select
 from eventer_agent.agent.conversation import Account
 from eventer_agent.agent.texts import Lang, known_lang
 from eventer_agent.crypto import TokenBox
-from eventer_agent.db import EventTrack, Person, PersonLang, Signup, run_in_session, utcnow
+from eventer_agent.db import (
+    EventTrack,
+    Person,
+    PersonLang,
+    ReminderSent,
+    Signup,
+    run_in_session,
+    utcnow,
+)
 
 
 @dataclass(frozen=True)
@@ -34,6 +42,17 @@ class PendingSignup:
 
 class NoSignup(Exception):
     """A step was asked for someone who isn't signing up (any more)."""
+
+
+@dataclass(frozen=True)
+class Member:
+    """Someone with an account, as the daily reminders need them (B9)."""
+
+    telegram_user_id: int
+    eventer_user_id: str
+    display_name: str
+    lang: Lang
+    token: str = field(repr=False)  # their eventer-mcp token: a secret
 
 
 @dataclass(frozen=True)
@@ -65,6 +84,25 @@ class DbAccounts:
             session.merge(PersonLang(telegram_user_id=user_id, lang=lang, updated_at=utcnow()))
 
         await run_in_session(self._engine, save)
+
+    async def everyone(self) -> list[Member]:
+        """Everyone with an account, with their token (B9's daily reminders read each
+        person's own events with it). Never logged; the tokens stay in memory."""
+
+        def read(session: Session) -> list[Member]:
+            langs = {row.telegram_user_id: row.lang for row in session.exec(select(PersonLang))}
+            return [
+                Member(
+                    telegram_user_id=person.telegram_user_id,
+                    eventer_user_id=person.eventer_user_id,
+                    display_name=person.display_name,
+                    lang=known_lang(langs.get(person.telegram_user_id, "en")),
+                    token=self._box.unlock(person.token_encrypted),
+                )
+                for person in session.exec(select(Person).order_by(col(Person.telegram_user_id)))
+            ]
+
+        return await run_in_session(self._engine, read)
 
     async def contacts(self, eventer_user_ids: Iterable[str]) -> dict[str, Contact]:
         """eventer user id -> the Telegram person behind it. Eventer users nobody here has an
@@ -203,5 +241,7 @@ class DbAccounts:
             session.exec(
                 update(EventTrack).where(col(EventTrack.added_by) == user_id).values(added_by=None)
             )
+            # which reminders they got (B9): their Telegram id, per event and day
+            session.exec(delete(ReminderSent).where(col(ReminderSent.telegram_user_id) == user_id))
 
         await run_in_session(self._engine, remove)

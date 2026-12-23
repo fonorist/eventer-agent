@@ -89,6 +89,7 @@ def test_build_front_creates_the_tables_and_connects_nothing_else(tmp_path: Path
             "pendingaction",
             "person",
             "personlang",
+            "remindersent",
             "signup",
             "spotifylink",
             "turn",
@@ -145,8 +146,12 @@ def test_run_refuses_the_hosted_bots_token(
     # Arrange
     polled: list[str] = []
     monkeypatch.setattr(cli, "check_telegram", _telegram("https://eventer-agent.onrender.com/x"))
+    monkeypatch.setattr(cli, "build_parts", lambda settings: "parts")
+    monkeypatch.setattr(cli, "build_reminders", lambda settings, parts: None)
     monkeypatch.setattr(
-        cli, "build_front", lambda settings, bot_username: SimpleNamespace(spotify_connect=None)
+        cli,
+        "build_front",
+        lambda settings, bot_username, parts: SimpleNamespace(spotify_connect=None),
     )
     monkeypatch.setattr(cli, "build_application", lambda token, front: polled.append("built"))
 
@@ -293,8 +298,12 @@ def test_serve_wires_the_web_app_and_listens_on_port(monkeypatch: pytest.MonkeyP
     served: list[tuple[Any, str, int, Any]] = []
     monkeypatch.setattr(cli, "setup_logging", lambda settings: None)
     monkeypatch.setattr(cli, "check_telegram", _telegram("https://bot.example/telegram/webhook"))
+    monkeypatch.setattr(cli, "build_parts", lambda settings: "parts")
+    monkeypatch.setattr(cli, "build_reminders", lambda settings, parts: None)
     monkeypatch.setattr(
-        cli, "build_front", lambda settings, bot_username: SimpleNamespace(spotify_connect=None)
+        cli,
+        "build_front",
+        lambda settings, bot_username, parts: SimpleNamespace(spotify_connect=None),
     )
     monkeypatch.setattr(cli, "build_application", lambda token, front: "application")
 
@@ -518,3 +527,30 @@ async def test_a_taken_login_port_never_stops_the_bot(
         menu.assert_awaited_once()
     with check:
         assert "spotify login page not started" in caplog.text
+
+
+def test_remind_shows_the_days_reminders_without_sending(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    # Arrange - a dry run: nothing sent, nothing noted
+    calls: list[Any] = []
+
+    class FakeReminders:
+        async def due(self, day: Any) -> Any:
+            calls.append(day)
+            return [], 0
+
+    monkeypatch.setattr(cli, "build_reminders", lambda settings: FakeReminders())
+    url = f"sqlite:///{tmp_path / 'agent.db'}"
+
+    # Act
+    code = cli.main(["remind", "--date", "2026-12-30"], env={**ENV, "BOT_DATABASE_URL": url})
+
+    # Assert
+    from datetime import date
+
+    assert (code, calls, "Nothing sent." in capsys.readouterr().out) == (
+        0,
+        [date(2026, 12, 30)],
+        True,
+    )

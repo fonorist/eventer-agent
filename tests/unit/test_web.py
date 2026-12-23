@@ -5,6 +5,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import date, datetime
 from typing import Any
 
 import anyio
@@ -443,3 +444,96 @@ async def test_cancelling_on_spotifys_page_says_so() -> None:
         page = await http.get("/spotify/callback", params={"error": "access_denied", "state": "s"})
 
     assert (page.status_code, "cancelled" in page.text, connect.asked) == (200, True, [])
+
+
+# --- B9: POST /cron/daily ------------------------------------------------------------------
+
+CRON = "c" * 40
+
+
+class FakeReminders:
+    def __init__(self, hang: bool = False) -> None:
+        self.days: list[Any] = []
+        self.hang = hang
+        self.texts: list[tuple[int, str]] = []
+
+    async def run(self, today: Any, send: Any) -> None:
+        self.days.append(today)
+        await send(7, "⏰ Tomorrow!")
+        if self.hang:
+            await anyio.sleep_forever()
+
+
+def _cron_app(reminders: FakeReminders | None, secret: str | None = CRON) -> tuple[Starlette, Any]:
+    application = FakeApplication()
+    sent: list[tuple[int, str]] = []
+
+    async def send_message(chat_id: int, text: str) -> None:
+        sent.append((chat_id, text))
+
+    application.bot.send_message = send_message  # type: ignore[attr-defined]
+    web = build_web_app(
+        application,  # type: ignore[arg-type]
+        public_url=PUBLIC,
+        secret=SECRET,
+        keep_warm=FakeKeepWarm(),  # type: ignore[arg-type]
+        reminders=reminders,  # type: ignore[arg-type]
+        cron_secret=secret,
+        today=lambda: date(2026, 12, 30),
+        now=lambda: datetime(2026, 12, 30, 9, 0),  # before 10:00: the bot's own clock waits
+    )
+    return web, sent
+
+
+async def test_the_daily_run_starts_with_the_secret_and_sends_through_the_bot() -> None:
+    # Arrange
+    reminders = FakeReminders()
+    web, sent = _cron_app(reminders)
+
+    # Act
+    async with _running(web) as http:
+        answer = await http.post("/cron/daily", headers={"X-Cron-Secret": CRON})
+        await anyio.sleep(0.05)  # the run is in the background
+
+    # Assert - answered at once; the run used today's date and the bot's send_message
+    assert (answer.status_code, reminders.days, sent) == (
+        202,
+        [date(2026, 12, 30)],
+        [(7, "⏰ Tomorrow!")],
+    )
+
+
+@pytest.mark.parametrize(
+    ("secret", "given", "status"),
+    [(CRON, "wrong" * 8, 403), (CRON, None, 403), (None, CRON, 404)],
+    ids=["wrong secret", "no header", "not set up"],
+)
+async def test_the_daily_run_needs_the_secret(
+    secret: str | None, given: str | None, status: int
+) -> None:
+    # Arrange
+    reminders = FakeReminders()
+    web, _ = _cron_app(reminders, secret)
+    headers = {} if given is None else {"X-Cron-Secret": given}
+
+    # Act
+    async with _running(web) as http:
+        answer = await http.post("/cron/daily", headers=headers)
+
+    # Assert
+    assert (answer.status_code, reminders.days) == (status, [])
+
+
+async def test_a_second_call_while_a_run_is_going_is_refused() -> None:
+    # Arrange
+    reminders = FakeReminders(hang=True)
+    web, _ = _cron_app(reminders)
+
+    # Act
+    async with _running(web) as http:
+        first = await http.post("/cron/daily", headers={"X-Cron-Secret": CRON})
+        await anyio.sleep(0.05)
+        second = await http.post("/cron/daily", headers={"X-Cron-Secret": CRON})
+
+    # Assert - and shutdown cancelled the hanging run (the lifespan ended)
+    assert (first.status_code, second.status_code, len(reminders.days)) == (202, 409, 1)

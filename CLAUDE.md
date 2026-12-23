@@ -94,7 +94,7 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   One exception to "take the chat's lock": a notice (`notices.py`) is INSERTED into the
   recipient's history without their lock - taking it inside the tapper's would break "never inside
   another", and Turn rows are independent (at worst the notice sorts before a question that was
-  being answered).
+  being answered). A daily reminder (B9) is noted the same way, after it's sent.
 - Inline "Yes" buttons carry a number (the name proposal, or when /forget was asked): an old
   button must never confirm something newer, and a /forget button expires. The handler only
   accepts the patterns in `handlers.TAPS`.
@@ -142,6 +142,8 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   (the free plan refuses a longer shutdown delay), so a long answer running then is cut.
   The same goes for eventer-mcp: it auto-deploys on every merge to its main, which restarts it
   mid-answer - no P1 merges while guests are chatting (or turn its auto-deploy off in Render).
+  Not between 10:00 and 10:10 either: the daily reminders run then (B9), and a deploy cancels a
+  run mid-send (the message being sent stays noted and is lost).
 - `serve` refuses local defaults (SQLite, local eventer-mcp, no owner): a new hosted setting
   that has a local default must be added to `Settings.require_hosted`.
 - Database calls run in a worker thread (`db.run_in_session`): `anyio.fail_after` around one
@@ -189,6 +191,29 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   Confirm as before.
 - The bot's buttons are built from what the bot knows (a tool's result), never from Claude's words
   alone: the 📤 Share button needs the code create_invite made in that answer.
+
+## Daily reminders (B9, `reminders.py`)
+
+- The bot's only messages nobody asked for besides the notices: the day before (where, what you
+  bring, what's open), the day after (write down what you paid), 3 days after (your own settle-up), the host's
+  digest 1-3 days before.
+  Each person's events are read with THEIR OWN token, never someone else's; nothing goes to
+  Claude; logs are counts only.
+- Once per (kind, event, person, day): the `ReminderSent` row is written BEFORE the send and
+  removed only if Telegram surely refused it (BadRequest - a NetworkError subclass, caught first; "chat
+  not found" counts as blocked) - a timeout MAY have delivered it (kept: "maybe sent"
+  beats "sent twice"), a block won't change (kept). Never send first and note after (a crash
+  would send it twice). Two runs a day (10:00, 10:05): the second is the retry.
+- A sent (or maybe sent) reminder goes into the person's history like a notice, so Claude knows which event a
+  reply ("I'll bring Chips") is about. One refused event or person never costs the others.
+  Each line starts with its language's direction mark (`money.MARK`).
+- Started by the bot's own clock (`run_daily`, in `serve`): between 10:00 and 21:00 Israel time,
+  once and again 5 minutes later; after a late wake-up at once. No outside service's ANSWER
+  decides (cron-job.org disables failing jobs) - but on the free plan something must still WAKE
+  the bot (PLAN B9). One-time messages (expenses, settle) are noted per event and catch up at a
+  later run (settle: up to 7 days late): delayed, never lost, still once. Events before
+  `NOT_BEFORE` (the first day of reminders) get none. `POST /cron/daily` with `X-Cron-Secret` (constant-time compare; no secret set =
+  404) is an optional manual trigger - answer at once, run in the background, one at a time.
 
 ## Music (S1, `music/`)
 

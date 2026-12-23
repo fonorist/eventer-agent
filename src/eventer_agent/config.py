@@ -55,6 +55,9 @@ class Settings:
     # them there are no music tools.
     spotify_client_id: str | None = None
     spotify_client_secret: str | None = field(default=None, repr=False)
+    # B9, optional: the secret cron-job.org sends to POST /cron/daily (the daily reminders).
+    # Without it the endpoint doesn't exist.
+    cron_secret: str | None = field(default=None, repr=False)
 
     def require_hosted(self) -> tuple[str, str]:
         """(public URL, secret) for `serve`, or ONE ConfigError listing everything missing.
@@ -189,6 +192,12 @@ def load_settings(env: Mapping[str, str]) -> Settings:
             "Set both SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET (your app on "
             "developer.spotify.com), or neither (no music tools)."
         )
+    cron_secret = _get(env, "CRON_SECRET")
+    if cron_secret is not None and not WEBHOOK_SECRET.fullmatch(cron_secret):
+        raise ConfigError(
+            "CRON_SECRET must be 32-256 characters of A-Z a-z 0-9 _ -. "
+            + HOW_TO_MAKE_WEBHOOK_SECRET
+        )
     log_level = (_get(env, "LOG_LEVEL") or "INFO").upper()
     if log_level not in LOG_LEVELS:
         raise ConfigError(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}.")
@@ -207,4 +216,5 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         port=_port(env),
         spotify_client_id=spotify_id,
         spotify_client_secret=spotify_secret,
+        cron_secret=cron_secret,
     )

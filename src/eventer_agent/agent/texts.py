@@ -168,6 +168,24 @@ class Texts:
     money_paid: str
     money_who_pays: str
     money_even: str
+    # B9 daily reminders (reminders.py), sent by the bot on its own at 10:00
+    rem_tomorrow: str  # {title}
+    rem_where: str  # {place}
+    rem_notes: str  # {notes}
+    rem_bringing: str  # {items}
+    rem_nothing_yet: str
+    rem_open: str  # {items} {first}
+    rem_all_taken: str
+    rem_add_expenses: str  # {title}: after the event - write down what you paid
+    rem_after: str  # {title}
+    rem_you_pay: str  # {name} {amount}
+    rem_pays_you: str  # {name} {amount}
+    rem_even: str
+    rem_after_more: str
+    rem_digest_days: str  # {title} {days}
+    rem_unclaimed: str  # {items}
+    rem_silent: str  # {names}
+    rem_all_set: str
     # Lines in words, never an arrow: in Hebrew text "דנה → ג'ורג'" shows the other way
     # round (an arrow isn't mirrored), and the direction is the whole point (review)
     money_expense_line: str  # {what} {amount} {who}
@@ -393,6 +411,27 @@ EN = Texts(
     money_expense_line="{what} — {amount}, paid by {who}",
     money_paid_line="{payer} paid {payee} {amount}",
     money_transfer_line="{payer} pays {payee} {amount}",
+    rem_tomorrow="⏰ Tomorrow: {title}!",
+    rem_where="📍 {place}",
+    rem_notes="📝 {notes}",
+    rem_bringing="You're bringing: {items}.",
+    rem_nothing_yet="You haven't picked anything to bring yet.",
+    rem_open='Still open on the list: {items}. Write e.g. "I\'ll bring {first}".',
+    rem_all_taken="Everything on the list is taken ✅",
+    rem_add_expenses=(
+        "💰 Thanks for coming to {title}! Did you pay for anything? Write it here so the "
+        'split is right, e.g. "pizza 200, split with everyone". Soon everyone gets their '
+        "own settle-up."
+    ),
+    rem_after="💰 Settle-up for {title}:",
+    rem_you_pay="You pay {name} {amount}",
+    rem_pays_you="{name} pays you {amount}",
+    rem_even="You're even ✅",
+    rem_after_more="Tap 💰 to see all the expenses.",
+    rem_digest_days="🗓 {title} is in {days} days.",
+    rem_unclaimed="Nobody is bringing yet: {items}",
+    rem_silent="Haven't picked anything yet: {names}",
+    rem_all_set="Everything on the list is covered ✅",
     spotify_connect=(
         "Tap the button to connect your Spotify (once). If you're already logged in to "
         "Spotify, it connects right away - I'll tell you here."
@@ -605,6 +644,26 @@ HE = Texts(
     money_expense_line="{what} — {amount}, שילם/ה: {who}",
     money_paid_line="החזיר/ה: {payer}, קיבל/ה: {payee}, {amount}",
     money_transfer_line="משלם/ת: {payer}, מקבל/ת: {payee}, {amount}",
+    rem_tomorrow="⏰ מחר: {title}!",
+    rem_where="📍 {place}",
+    rem_notes="📝 {notes}",
+    rem_bringing="אתם מביאים: {items}.",
+    rem_nothing_yet="עדיין לא בחרתם מה להביא.",
+    rem_open='עדיין פתוח ברשימה: {items}. כתבו למשל "אני אביא {first}".',
+    rem_all_taken="כל מה שברשימה כבר נלקח ✅",
+    rem_add_expenses=(
+        "💰 תודה שבאתם ל{title}! שילמתם על משהו? כתבו לי כאן כדי שהחלוקה תהיה נכונה, למשל "
+        '"פיצה 200, לחלק בין כולם". בקרוב כל אחד יקבל את החשבון שלו.'
+    ),
+    rem_after="💰 החשבון של {title}:",
+    rem_you_pay="אתם משלמים ל{name} {amount}",
+    rem_pays_you="{name} משלם/ת לכם {amount}",
+    rem_even="אתם מאוזנים ✅",
+    rem_after_more="לחצו על 💰 כדי לראות את כל ההוצאות.",
+    rem_digest_days="🗓 {title} בעוד {days} ימים.",
+    rem_unclaimed="עדיין אף אחד לא מביא: {items}",
+    rem_silent="עדיין לא בחרו מה להביא: {names}",
+    rem_all_set="כל מה שברשימה מכוסה ✅",
     spotify_connect=(
         "לחצו על הכפתור כדי לחבר את הספוטיפיי שלכם (פעם אחת). אם אתם כבר מחוברים לספוטיפיי, "
         "זה יתחבר מיד - אגיד לכם כאן."
@@ -843,6 +902,27 @@ RU = Texts(
     money_expense_line="{what} — {amount}, платил(а): {who}",
     money_paid_line="вернул(а): {payer}, получил(а): {payee}, {amount}",
     money_transfer_line="платит: {payer}, получает: {payee}, {amount}",
+    rem_tomorrow="⏰ Завтра: {title}!",
+    rem_where="📍 {place}",
+    rem_notes="📝 {notes}",
+    rem_bringing="Ты приносишь: {items}.",
+    rem_nothing_yet="Ты пока не выбрал(а), что принести.",
+    rem_open="Ещё открыто в списке: {items}. Напиши, например, «я принесу {first}».",
+    rem_all_taken="Всё из списка уже разобрали ✅",
+    rem_add_expenses=(
+        "💰 Спасибо, что был(а) на «{title}»! Платил(а) за что-нибудь? Напиши мне здесь, "
+        "чтобы всё поделилось правильно, например «пицца 200, делим на всех». Скоро каждый "
+        "получит свой расчёт."
+    ),
+    rem_after="💰 Расчёт по «{title}»:",
+    rem_you_pay="Ты платишь: {name}, {amount}",
+    rem_pays_you="Тебе платит: {name}, {amount}",
+    rem_even="Вы в расчёте ✅",
+    rem_after_more="Нажми 💰, чтобы увидеть все расходы.",
+    rem_digest_days="🗓 {title} - через {days} дн.",
+    rem_unclaimed="Пока никто не приносит: {items}",
+    rem_silent="Ещё ничего не выбрали: {names}",
+    rem_all_set="Всё из списка закрыто ✅",
     spotify_connect=(
         "Нажми на кнопку, чтобы подключить свой Spotify (один раз). Если ты уже вошёл в "
         "Spotify, всё подключится сразу - я напишу здесь."
