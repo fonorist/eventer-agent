@@ -237,9 +237,10 @@ class Front:
 
     async def on_whatsnew(self, visitor: Visitor) -> Reply:
         """/whatsnew: the newest patch notes; the hosts' part too for someone hosting."""
-        release = last_notes()
-        host = await self._is_host(visitor)
-        return Reply(notes(release, visitor.lang, host=host), html=True)
+        async with self._serial(visitor.chat_id):  # reads the account (like /help)
+            release = last_notes()
+            host = await self._is_host(visitor)
+            return Reply(notes(release, visitor.lang, host=host), html=True)
 
     async def on_invite(self, visitor: Visitor) -> Reply:
         """/invite: a fresh invite link with 📤 Share (B4g)."""

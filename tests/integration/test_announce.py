@@ -2,11 +2,15 @@
 event gets them once, in their language; hosts get the hosts' part; /whatsnew repeats them."""
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
 
 import pytest
 from pytest_check import check
 from sqlalchemy import Engine
 from sqlmodel import Session, select
+from sqlmodel import Session as sessions
 
 from eventer_agent.announce import Announcer
 from eventer_agent.db import ReleaseSent
@@ -63,7 +67,7 @@ async def test_everyone_in_an_event_gets_the_notes_once_in_their_language(
             ]
         )
     with check:
-        assert (first.sent, second.sent, second.already) == (2, 0, 2)
+        assert (first.sent, second.sent) == (2, 0)  # the second run reads nobody
 
 
 async def test_someone_in_no_event_gets_nothing(
@@ -88,7 +92,7 @@ async def test_a_quiet_release_sends_nothing(
     await _owner_and_dana(desk, gateway)
     outbox = Outbox()
 
-    await _announcer(agent_db, desk, gateway, release=QUIET).run(outbox)
+    await _announcer(agent_db, desk, gateway, releases=(QUIET,)).run(outbox)
 
     assert outbox.sent == []
 
@@ -155,3 +159,90 @@ async def test_whatsnew_shows_the_notes_with_the_hosts_part_for_a_host(
         assert guest.text == notes(release, "en", host=False)
     with check:
         assert stranger.text == notes(release, "en", host=False)
+
+
+# --- review fixes ------------------------------------------------------------------------
+
+OLD = Release(
+    "0.1.5", True, {"en": "<b>Old news</b>", "he": "<b>ישן</b>", "ru": "<b>Старое</b>"}, {}
+)
+NEW = Release(
+    "0.1.6", True, {"en": "<b>New news</b>", "he": "<b>חדש</b>", "ru": "<b>Новое</b>"}, {}
+)
+
+
+async def test_a_skipped_releases_notes_come_with_the_next_ones(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: 0.2.0 deployed at 22:00 and 0.2.1 the next morning before 10:00 - 0.2.0's
+    notes were never sent. Now both come, oldest first, in one message."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway)
+    await _owner_and_dana(desk, gateway)
+    outbox = Outbox()
+
+    # Act - neither was ever sent
+    await _announcer(agent_db, desk, gateway, releases=(OLD, NEW)).run(outbox)
+
+    # Assert - Dana (Hebrew): one message, old then new
+    dana = outbox.to(DANA)
+    with check:
+        assert len(dana) == 1 and dana[0].index("ישן") < dana[0].index("חדש")
+    with sessions(agent_db) as session:
+        versions = {
+            r.version for r in session.exec(select(ReleaseSent)) if r.telegram_user_id == DANA
+        }
+    with check:
+        assert versions == {"0.1.5", "0.1.6"}
+
+
+async def test_someone_who_joined_after_the_notes_went_out_doesnt_get_them(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - the notes went to George; Dana joins afterwards
+    desk = _desk(agent_db, admin, gateway)
+    from tests.integration.test_join import _owner_with_event
+
+    token, event_id = await _owner_with_event(desk, gateway)
+    announcer = _announcer(agent_db, desk, gateway, releases=(NEW,))
+    await announcer.run(Outbox())
+    async with gateway.connect(token) as mcp:
+        code = json.loads((await mcp.call("create_invite", {"event_id": event_id})).text)["code"]
+    await _sign_up(desk, DANA, "Dana", code)
+    outbox = Outbox()
+
+    # Act
+    await announcer.run(outbox)
+
+    # Assert - she got the welcome and /help, not old news
+    assert outbox.sent == []
+
+
+class Counting(McpGateway):
+    def __init__(self, real: McpGateway) -> None:
+        self._real, self.connections = real, 0
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[Any]:
+        self.connections += 1
+        async with self._real.connect(token) as session:
+            yield session
+
+
+async def test_nobody_is_read_when_everyone_has_the_notes(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: every run read everyone through eventer-mcp, forever."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway)
+    await _owner_and_dana(desk, gateway)
+    counting = Counting(gateway)
+    announcer = Announcer(agent_db, desk.accounts, counting, desk.history, owner_id=OWNER)
+    await announcer.run(Outbox())
+    counting.connections = 0
+
+    # Act
+    await announcer.run(Outbox())
+
+    # Assert
+    assert counting.connections == 0

@@ -13,6 +13,7 @@ text - never put anything a person typed into them (it would need escaping)."""
 from dataclasses import dataclass
 
 from eventer_agent.agent.texts import Lang
+from eventer_agent.reminders import marked
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,8 @@ RELEASES: tuple[Release, ...] = (
                 "Write a song name or send a link (Spotify, YouTube, Apple Music…):\n"
                 "<i>add Despacito</i>\n"
                 "Changed your mind? <i>remove my last song</i>\n"
-                "Tap 🎵 Music for the playlist link.\n"
+                "Tap 🎵 Music for the playlist link (in parties where the host connected "
+                "Spotify).\n"
                 "\n"
                 "💰 <b>Clearer debts</b>\n"
                 "Tap 💰 Debts: every expense, what was already paid back, and who pays whom — "
@@ -61,7 +63,8 @@ RELEASES: tuple[Release, ...] = (
                 "כתבו שם של שיר או שלחו קישור (ספוטיפיי, יוטיוב, Apple Music…):\n"
                 "<i>תוסיף את Despacito</i>\n"
                 "התחרטתם? <i>תוריד את השיר האחרון שלי</i>\n"
-                "לחצו על 🎵 מוזיקה בשביל הקישור לפלייליסט.\n"
+                "לחצו על 🎵 מוזיקה בשביל הקישור לפלייליסט (במסיבות שבהן המארח חיבר את "
+                "ספוטיפיי).\n"
                 "\n"
                 "💰 <b>חובות ברורים יותר</b>\n"
                 "לחצו על 💰 חובות: כל הוצאה, מה כבר הוחזר ומי משלם למי — ישר מהחשבונות.\n"
@@ -86,7 +89,8 @@ RELEASES: tuple[Release, ...] = (
                 "Напиши название песни или пришли ссылку (Spotify, YouTube, Apple Music…):\n"
                 "<i>добавь Despacito</i>\n"
                 "Передумал(а)? <i>убери мою последнюю песню</i>\n"
-                "Нажми 🎵 Музыка, чтобы получить ссылку на плейлист.\n"
+                "Нажми 🎵 Музыка, чтобы получить ссылку на плейлист (на вечеринках, где "
+                "организатор подключил Spotify).\n"
                 "\n"
                 "💰 <b>Понятные долги</b>\n"
                 "Нажми 💰 Долги: каждый расход, что уже вернули и кто кому платит — прямо из "
@@ -142,6 +146,9 @@ def last_notes() -> Release:
 
 
 def notes(release: Release, lang: Lang, *, host: bool) -> str:
+    """The release's notes in `lang`, with the hosts' part for a host. Every line starts with
+    the language's direction mark (review: "🎉 EventerBot 0.2.0 – מה חדש" begins with Latin
+    letters and read left to right; the LRM before "/newevent" then only keeps it whole)."""
     text = release.everyone[lang]
     extra = release.hosts.get(lang) if host else None
-    return f"{text}\n\n{extra}" if extra else text
+    return marked(f"{text}\n\n{extra}" if extra else text, lang)

@@ -393,8 +393,10 @@ def announce(settings: Settings, *, send: bool) -> None:
     async def go() -> None:
         if not send:
             found, unread = await announcer.due()
-            for member, text in found:
-                print(f"--- {__version__} -> {member.telegram_user_id} ({member.lang})\n{text}\n")
+            for due in found:
+                versions = ", ".join(due.versions)
+                print(f"--- {versions} -> {due.member.telegram_user_id} ({due.member.lang})")
+                print(f"{due.text}\n")
             print(
                 f"{len(found)} person(s) get the {__version__} notes; {unread} not read. "
                 "Nothing sent."

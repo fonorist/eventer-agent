@@ -8,6 +8,7 @@ import pytest
 
 from eventer_agent import __version__
 from eventer_agent.releases import RELEASES, last_notes, newest, notes
+from eventer_agent.reminders import marked
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,7 +37,11 @@ def test_the_hosts_part_is_only_for_hosts() -> None:
 
     guest, host = notes(release, "en", host=False), notes(release, "en", host=True)
 
-    assert (guest == release.everyone["en"], host.startswith(guest), "/newevent" in host) == (
+    assert (
+        guest == marked(release.everyone["en"], "en"),
+        host.startswith(guest),
+        "/newevent" in host,
+    ) == (
         True,
         True,
         True,
@@ -84,3 +89,11 @@ def test_the_notes_are_telegram_html_that_parses(lang: str) -> None:
         parser = _Tags()
         parser.feed(notes(release, lang, host=True))  # type: ignore[arg-type]
         assert (parser.problems, parser.open) == ([], []), release.version
+
+
+@pytest.mark.parametrize(("lang", "mark"), [("he", "\u200f"), ("en", "\u200e"), ("ru", "\u200e")])
+def test_every_line_of_the_notes_starts_with_its_direction_mark(lang: str, mark: str) -> None:
+    """Review: "🎉 EventerBot 0.2.0 – מה חדש" starts with Latin letters and read left to right."""
+    text = notes(last_notes(), lang, host=True)  # type: ignore[arg-type]
+
+    assert all(line.startswith(mark) for line in text.split("\n") if line)

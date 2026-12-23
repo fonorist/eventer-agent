@@ -227,9 +227,12 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - Notes say what's new and HOW to use it, in the guests' words (buttons, examples); never
   internals (models, fixes, refactors). George reads them before the deploy:
   `eventer-agent announce` prints who gets what (nothing sent).
-- After the deploy the bot's own clock sends the newest notes once to everyone in at least one
-  event (10:00-21:00; right after a daytime deploy, else the next morning), noted in
-  `ReleaseSent` before the send and in the person's history after. /whatsnew shows them again.
+- After the deploy the bot's own clock sends the notes once to everyone in at least one event
+  (10:00-21:00; right after a daytime deploy, else the next morning): every release they
+  haven't had (newest 3, one message) - a skipped release isn't lost; not to someone who joined
+  after a release was announced. Noted in `ReleaseSent` before the send and in the person's
+  history after; only people still waiting are read. /whatsnew shows the newest again. Every
+  line starts with the language's direction mark (`notes()` does it).
 
 ## Music (S1, `music/`)
 
