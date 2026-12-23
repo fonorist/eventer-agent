@@ -17,7 +17,7 @@ from eventer_agent.agent.texts import EN, HE
 from eventer_agent.db import ReminderSent
 from eventer_agent.gateway.admin import AdminClient
 from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
-from eventer_agent.reminders import NOTED, Reminders, _marked
+from eventer_agent.reminders import NOTED, Reminders, marked
 from tests.integration.test_join import DANA, OWNER, Desk, _desk, _owner_and_dana
 
 pytestmark = pytest.mark.anyio
@@ -73,7 +73,7 @@ async def test_the_day_before_everyone_hears_what_they_bring_in_their_language(
     # Assert - Dana in Hebrew with her wine; George one message (the day-1 digest is in it)
     with check:
         assert outbox.to(DANA) == [
-            _marked(
+            marked(
                 "\n".join(
                     [
                         HE.rem_tomorrow.format(title="New Year party"),
@@ -88,7 +88,7 @@ async def test_the_day_before_everyone_hears_what_they_bring_in_their_language(
     george = outbox.to(OWNER)
     with check:
         assert len(george) == 1 and george[0].endswith(
-            _marked(
+            marked(
                 "\n".join([EN.rem_nothing_yet, EN.rem_open.format(items="Chips", first="Chips")]),
                 "en",
             )
@@ -149,7 +149,7 @@ async def test_three_days_after_each_person_hears_their_own_settle_up(
     # Assert - each sees only their own line
     with check:
         assert outbox.to(OWNER) == [
-            _marked(
+            marked(
                 "\n".join(
                     [
                         EN.rem_after.format(title="New Year party"),
@@ -162,7 +162,7 @@ async def test_three_days_after_each_person_hears_their_own_settle_up(
         ]
     with check:
         assert outbox.to(DANA) == [
-            _marked(
+            marked(
                 "\n".join(
                     [
                         HE.rem_after.format(title="New Year party"),
@@ -204,7 +204,7 @@ async def test_the_hosts_digest_names_open_items_and_quiet_guests(
     assert outbox.sent == [
         (
             OWNER,
-            _marked(
+            marked(
                 "\n".join(
                     [
                         EN.rem_digest_days.format(title="New Year party", days=3),
@@ -302,8 +302,8 @@ async def test_the_day_after_everyone_is_asked_to_write_down_what_they_paid(
 
     # Assert - each in their language; nobody's debts yet
     assert sorted(outbox.sent) == [
-        (OWNER, _marked(EN.rem_add_expenses.format(title="New Year party"), "en")),
-        (DANA, _marked(HE.rem_add_expenses.format(title="New Year party"), "he")),
+        (OWNER, marked(EN.rem_add_expenses.format(title="New Year party"), "en")),
+        (DANA, marked(HE.rem_add_expenses.format(title="New Year party"), "he")),
     ]
 
 
@@ -427,7 +427,7 @@ async def test_one_refused_event_doesnt_cost_the_others(
 
 def test_a_hebrew_line_starting_with_a_latin_name_reads_right_to_left() -> None:
     """Review: "Dana משלם/ת לכם ₪50" began with a Latin name and showed left to right."""
-    text = _marked(HE.rem_pays_you.format(name="Dana", amount="₪50"), "he")
+    text = marked(HE.rem_pays_you.format(name="Dana", amount="₪50"), "he")
 
     assert text.startswith("\u200f") and text.endswith("₪50")
 

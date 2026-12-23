@@ -86,6 +86,10 @@ class FakeFront:
         self.calls.append(("invite", visitor))
         return self.reply
 
+    async def on_whatsnew(self, visitor: Visitor) -> Reply:
+        self.calls.append(("whatsnew", visitor))
+        return self.reply
+
     owner_id: int | None = 1
 
 
@@ -785,7 +789,10 @@ async def test_a_quick_answer_tap_goes_to_the_front_desk(data: str) -> None:
         query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
 
 
-@pytest.mark.parametrize(("command", "call"), [("new_event", "new_event"), ("invite", "invite")])
+@pytest.mark.parametrize(
+    ("command", "call"),
+    [("new_event", "new_event"), ("invite", "invite"), ("whatsnew", "whatsnew")],
+)
 async def test_newevent_and_invite_go_to_the_front_desk(command: str, call: str) -> None:
     # Arrange
     front = FakeFront()
@@ -820,7 +827,7 @@ async def test_a_host_gets_newevent_and_invite_in_their_menu_once() -> None:
         bot.set_my_commands.await_args.kwargs["scope"],
     )
     assert ([c.command for c in commands], scope.chat_id) == (
-        ["start", "help", "newevent", "invite", "forget"],
+        ["start", "help", "newevent", "invite", "whatsnew", "forget"],
         10,
     )
 
@@ -838,3 +845,16 @@ async def test_the_owners_menu_is_left_to_startup() -> None:
 
     # Assert
     bot.set_my_commands.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("html", "mode"), [(True, "HTML"), (False, None)])
+async def test_only_the_bots_html_texts_are_sent_as_html(html: bool, mode: str | None) -> None:
+    # Arrange - the patch notes are HTML; everything else (Claude's words too) plain text
+    update, message = _update()
+    reply = Reply("<b>What's new</b>" if html else "a <b> from Claude stays text", html=html)
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(reply))[0])
+
+    # Assert
+    assert message.reply_text.await_args.kwargs["parse_mode"] == mode

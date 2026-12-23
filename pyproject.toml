@@ -1,7 +1,7 @@
 # Package metadata. Project 2: a Telegram event agent over eventer-mcp (Project 1).
 [project]
 name = "eventer-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "AI event agent for group chats (Telegram), using eventer-mcp as its tool layer"
 readme = "README.md"
 license = "MIT"

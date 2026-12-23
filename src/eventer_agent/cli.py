@@ -33,6 +33,7 @@ from eventer_agent.agent.errors import where
 from eventer_agent.agent.loop import Agent, MessagesApi
 from eventer_agent.agent.prompts import today_in_israel
 from eventer_agent.agent.texts import TEXTS, Lang
+from eventer_agent.announce import Announcer
 from eventer_agent.bot.application import ALLOWED_UPDATES, build_application
 from eventer_agent.config import ConfigError, Settings, load_settings
 from eventer_agent.crypto import TokenBox
@@ -349,6 +350,7 @@ def serve(settings: Settings) -> None:
         keep_warm=KeepWarm(settings.eventer_mcp_url),
         spotify_connect=front.spotify_connect,
         reminders=build_reminders(settings, parts),  # its own clock: 10:00 Israel
+        announcer=build_announcer(settings, parts),  # this version's patch notes, once
         cron_secret=settings.cron_secret,
     )
     # log_config None: uvicorn logs through our handler (NoErrorText). No access log: a line
@@ -368,6 +370,47 @@ def build_reminders(settings: Settings, parts: Parts | None = None) -> Reminders
     front desk's when given). A sent reminder goes into the person's history."""
     parts = parts or build_parts(settings)
     return Reminders(parts.engine, parts.accounts, parts.gateway, parts.history)
+
+
+def build_announcer(settings: Settings, parts: Parts | None = None) -> Announcer:
+    """The newest release's patch notes to everyone in an event (announce.py)."""
+    parts = parts or build_parts(settings)
+    return Announcer(
+        parts.engine,
+        parts.accounts,
+        parts.gateway,
+        parts.history,
+        owner_id=settings.owner_telegram_id,
+    )
+
+
+def announce(settings: Settings, *, send: bool) -> None:
+    """`eventer-agent announce`: who gets this version's patch notes - printed (default,
+    nothing sent or noted), or really sent with --send (locally: the DEV bot)."""
+    setup_logging(settings)
+    announcer = build_announcer(settings)
+
+    async def go() -> None:
+        if not send:
+            found, unread = await announcer.due()
+            for due in found:
+                versions = ", ".join(due.versions)
+                print(f"--- {versions} -> {due.member.telegram_user_id} ({due.member.lang})")
+                print(f"{due.text}\n")
+            print(
+                f"{len(found)} person(s) get the {__version__} notes; {unread} not read. "
+                "Nothing sent."
+            )
+            return
+        async with Bot(settings.telegram_bot_token) as bot:
+
+            async def deliver(chat_id: int, text: str) -> None:
+                await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
+
+            result = await announcer.run(deliver)
+            print(f"sent {result.sent}, already sent {result.already}, failed {result.failed}")
+
+    asyncio.run(go())
 
 
 def remind(settings: Settings, day: date, *, send: bool) -> None:
@@ -403,6 +446,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     reminding = commands.add_parser("remind", help="show (or --send) the daily reminders")
     reminding.add_argument("--date", type=date.fromisoformat, help="YYYY-MM-DD (default: today)")
     reminding.add_argument("--send", action="store_true", help="really send them")
+    announcing = commands.add_parser("announce", help="show (or --send) this version's notes")
+    announcing.add_argument("--send", action="store_true", help="really send them")
     args = parser.parse_args(argv)
     command = args.command
 
@@ -414,6 +459,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     try:
         if command == "remind":
             remind(settings, args.date or today_in_israel(), send=args.send)
+        elif command == "announce":
+            announce(settings, send=args.send)
         else:
             (serve if command == "serve" else run)(settings)
     except ConfigError as error:

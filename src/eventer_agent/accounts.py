@@ -7,6 +7,7 @@ shouldn't import. Tokens are only ever stored encrypted (crypto.TokenBox).
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from sqlalchemy import Engine, update
 from sqlmodel import Session, col, delete, select
@@ -18,6 +19,7 @@ from eventer_agent.db import (
     EventTrack,
     Person,
     PersonLang,
+    ReleaseSent,
     ReminderSent,
     Signup,
     run_in_session,
@@ -53,6 +55,7 @@ class Member:
     display_name: str
     lang: Lang
     token: str = field(repr=False)  # their eventer-mcp token: a secret
+    joined_at: datetime | None = None  # when the account was made (patch notes: announce.py)
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,7 @@ class DbAccounts:
                     display_name=person.display_name,
                     lang=known_lang(langs.get(person.telegram_user_id, "en")),
                     token=self._box.unlock(person.token_encrypted),
+                    joined_at=person.created_at,
                 )
                 for person in session.exec(select(Person).order_by(col(Person.telegram_user_id)))
             ]
@@ -243,5 +247,6 @@ class DbAccounts:
             )
             # which reminders they got (B9): their Telegram id, per event and day
             session.exec(delete(ReminderSent).where(col(ReminderSent.telegram_user_id) == user_id))
+            session.exec(delete(ReleaseSent).where(col(ReleaseSent.telegram_user_id) == user_id))
 
         await run_in_session(self._engine, remove)

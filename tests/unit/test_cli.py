@@ -89,6 +89,7 @@ def test_build_front_creates_the_tables_and_connects_nothing_else(tmp_path: Path
             "pendingaction",
             "person",
             "personlang",
+            "releasesent",
             "remindersent",
             "signup",
             "spotifylink",
@@ -148,6 +149,7 @@ def test_run_refuses_the_hosted_bots_token(
     monkeypatch.setattr(cli, "check_telegram", _telegram("https://eventer-agent.onrender.com/x"))
     monkeypatch.setattr(cli, "build_parts", lambda settings: "parts")
     monkeypatch.setattr(cli, "build_reminders", lambda settings, parts: None)
+    monkeypatch.setattr(cli, "build_announcer", lambda settings, parts: None)
     monkeypatch.setattr(
         cli,
         "build_front",
@@ -300,6 +302,7 @@ def test_serve_wires_the_web_app_and_listens_on_port(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(cli, "check_telegram", _telegram("https://bot.example/telegram/webhook"))
     monkeypatch.setattr(cli, "build_parts", lambda settings: "parts")
     monkeypatch.setattr(cli, "build_reminders", lambda settings, parts: None)
+    monkeypatch.setattr(cli, "build_announcer", lambda settings, parts: None)
     monkeypatch.setattr(
         cli,
         "build_front",

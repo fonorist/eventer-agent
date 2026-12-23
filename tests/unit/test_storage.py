@@ -85,6 +85,7 @@ def test_only_the_bots_own_tables_are_created(engine: Engine) -> None:
             "pendingaction",
             "person",
             "personlang",
+            "releasesent",
             "remindersent",
             "signup",
             "spotifylink",

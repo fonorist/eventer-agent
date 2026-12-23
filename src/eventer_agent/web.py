@@ -36,7 +36,7 @@ from eventer_agent.agent.prompts import TIMEZONE, today_in_israel
 from eventer_agent.bot.application import ALLOWED_UPDATES, set_menu
 from eventer_agent.gateway.keep_warm import KeepWarm
 from eventer_agent.music.connect import CALLBACK_PATH, SpotifyConnect
-from eventer_agent.reminders import Reminders, run_daily
+from eventer_agent.reminders import Job, Reminders, run_daily
 
 log = logging.getLogger(__name__)
 CRON_PATH = "/cron/daily"
@@ -132,12 +132,16 @@ def build_web_app(
     cron_secret: str | None = None,
     today: Callable[[], date] = today_in_israel,
     now: Callable[[], datetime] = lambda: datetime.now(TIMEZONE),
+    announcer: Job | None = None,
 ) -> Starlette:
     recent = RecentUpdates()
     running: set[asyncio.Task[object]] = set()  # a /cron/daily run (at most one at a time)
 
     async def send(chat_id: int, text: str) -> None:
         await application.bot.send_message(chat_id=chat_id, text=text)
+
+    async def send_html(chat_id: int, text: str) -> None:  # the patch notes (releases.py)
+        await application.bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
 
     async def webhook(request: Request) -> Response:
         # Constant-time compare: the header is the only thing that says "this is Telegram".
@@ -219,7 +223,8 @@ def build_web_app(
         # B9: the bot's own clock - the day's reminders from 10:00 (and after a late wake-up)
         background = [menu, warm]
         if reminders is not None:
-            background.append(loop.create_task(run_daily(reminders, send, now=now)))
+            daily = run_daily(reminders, send, now=now, also=announcer, also_send=send_html)
+            background.append(loop.create_task(daily))
         try:
             yield
         finally:
