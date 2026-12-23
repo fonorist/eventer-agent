@@ -190,6 +190,18 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - The bot's buttons are built from what the bot knows (a tool's result), never from Claude's words
   alone: the 📤 Share button needs the code create_invite made in that answer.
 
+## Daily reminders (B9, `reminders.py`)
+
+- The bot's only messages nobody asked for besides the notices: the day before (where, what you
+  bring, what's open), the day after (write down what you paid), 3 days after (your own settle-up), the host's
+  digest 1-3 days before.
+  Each person's events are read with THEIR OWN token, never someone else's; nothing goes to
+  Claude; logs are counts only.
+- Once per (kind, event, person, day): the `ReminderSent` row is written BEFORE the send and
+  removed if the send fails. Never send first and note after (a crash would send it twice).
+- Started only by `POST /cron/daily` with `X-Cron-Secret` (constant-time compare; no secret set
+  = 404) - answer at once and run in the background, one run at a time.
+
 ## Music (S1, `music/`)
 
 - The bot's own tools (`music_add`, `music_remove`, `music_playlist`) run in the bot, next to

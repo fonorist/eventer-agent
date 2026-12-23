@@ -19,8 +19,9 @@ import hmac
 import json
 import logging
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from datetime import date
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -31,11 +32,15 @@ from telegram.ext import Application
 
 from eventer_agent import __version__
 from eventer_agent.agent.errors import where
+from eventer_agent.agent.prompts import today_in_israel
 from eventer_agent.bot.application import ALLOWED_UPDATES, set_menu
 from eventer_agent.gateway.keep_warm import KeepWarm
 from eventer_agent.music.connect import CALLBACK_PATH, SpotifyConnect
+from eventer_agent.reminders import Reminders
 
 log = logging.getLogger(__name__)
+CRON_PATH = "/cron/daily"
+CRON_HEADER = "X-Cron-Secret"
 
 WEBHOOK_PATH = "/telegram/webhook"
 SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
@@ -123,8 +128,12 @@ def build_web_app(
     secret: str,
     keep_warm: KeepWarm,
     spotify_connect: SpotifyConnect | None = None,
+    reminders: Reminders | None = None,
+    cron_secret: str | None = None,
+    today: Callable[[], date] = today_in_israel,
 ) -> Starlette:
     recent = RecentUpdates()
+    running: set[asyncio.Task[object]] = set()  # the daily run (at most one at a time)
 
     async def webhook(request: Request) -> Response:
         # Constant-time compare: the header is the only thing that says "this is Telegram".
@@ -149,6 +158,35 @@ def build_web_app(
         if spotify_connect is None:
             return Response(status_code=404)
         return await _spotify_page(spotify_connect, request)
+
+    async def cron_daily(request: Request) -> Response:
+        """B9: cron-job.org calls this once a day (10:00) with the secret header. It answers
+        at once (202) and sends the reminders in the background; a second call while a run
+        is going gets 409, and a second run the same day sends nothing twice anyway."""
+        if reminders is None or cron_secret is None:
+            return Response(status_code=404)
+        given = request.headers.get(CRON_HEADER, "")
+        if not hmac.compare_digest(given.encode(), cron_secret.encode()):
+            return Response(status_code=403)
+        if running:
+            return Response(status_code=409)
+
+        async def send(chat_id: int, text: str) -> None:
+            await application.bot.send_message(chat_id=chat_id, text=text)
+
+        daily = reminders  # narrowed above
+
+        async def work() -> object:
+            try:
+                return await daily.run(today(), send)
+            except Exception as error:  # noqa: BLE001 - logged by type and place only
+                log.error("reminders failed: error=%s at %s", type(error).__name__, where(error))
+                return None
+
+        task = asyncio.get_running_loop().create_task(work())
+        running.add(task)
+        task.add_done_callback(running.discard)
+        return JSONResponse({"started": True}, status_code=202)
 
     async def health(request: Request) -> Response:
         return JSONResponse({"status": "ok", "version": __version__})
@@ -180,7 +218,7 @@ def build_web_app(
         try:
             yield
         finally:
-            for task in (menu, warm):
+            for task in (menu, warm, *running):
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
@@ -195,6 +233,7 @@ def build_web_app(
             # service is up (like Telegram's webhook). The keep-alive job pings with POST.
             Route("/health", health, methods=["GET", "POST"]),
             Route(CALLBACK_PATH, spotify_callback, methods=["GET"]),
+            Route(CRON_PATH, cron_daily, methods=["POST"]),
         ],
         lifespan=lifespan,
     )

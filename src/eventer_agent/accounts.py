@@ -37,6 +37,17 @@ class NoSignup(Exception):
 
 
 @dataclass(frozen=True)
+class Member:
+    """Someone with an account, as the daily reminders need them (B9)."""
+
+    telegram_user_id: int
+    eventer_user_id: str
+    display_name: str
+    lang: Lang
+    token: str = field(repr=False)  # their eventer-mcp token: a secret
+
+
+@dataclass(frozen=True)
 class Contact:
     """Someone the bot can message on its own: their Telegram id (= their private chat),
     the name the others see, and the language they last wrote in."""
@@ -65,6 +76,25 @@ class DbAccounts:
             session.merge(PersonLang(telegram_user_id=user_id, lang=lang, updated_at=utcnow()))
 
         await run_in_session(self._engine, save)
+
+    async def everyone(self) -> list[Member]:
+        """Everyone with an account, with their token (B9's daily reminders read each
+        person's own events with it). Never logged; the tokens stay in memory."""
+
+        def read(session: Session) -> list[Member]:
+            langs = {row.telegram_user_id: row.lang for row in session.exec(select(PersonLang))}
+            return [
+                Member(
+                    telegram_user_id=person.telegram_user_id,
+                    eventer_user_id=person.eventer_user_id,
+                    display_name=person.display_name,
+                    lang=known_lang(langs.get(person.telegram_user_id, "en")),
+                    token=self._box.unlock(person.token_encrypted),
+                )
+                for person in session.exec(select(Person).order_by(col(Person.telegram_user_id)))
+            ]
+
+        return await run_in_session(self._engine, read)
 
     async def contacts(self, eventer_user_ids: Iterable[str]) -> dict[str, Contact]:
         """eventer user id -> the Telegram person behind it. Eventer users nobody here has an

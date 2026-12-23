@@ -15,6 +15,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from typing import cast
 
 import anthropic
@@ -30,6 +31,7 @@ from eventer_agent.actions import DbActions
 from eventer_agent.agent.conversation import Conversation
 from eventer_agent.agent.errors import where
 from eventer_agent.agent.loop import Agent, MessagesApi
+from eventer_agent.agent.prompts import today_in_israel
 from eventer_agent.agent.texts import TEXTS, Lang
 from eventer_agent.bot.application import ALLOWED_UPDATES, build_application
 from eventer_agent.config import ConfigError, Settings, load_settings
@@ -51,6 +53,7 @@ from eventer_agent.music.desk import MusicDesk
 from eventer_agent.music.links import LinkReader
 from eventer_agent.music.spotify import Spotify
 from eventer_agent.music.tools import MusicTools
+from eventer_agent.reminders import Reminders
 from eventer_agent.usage import DbUsage
 from eventer_agent.web import build_local_callback_app, build_web_app
 
@@ -314,6 +317,8 @@ def serve(settings: Settings) -> None:
         secret=secret,
         keep_warm=KeepWarm(settings.eventer_mcp_url),
         spotify_connect=front.spotify_connect,
+        reminders=build_reminders(settings) if settings.cron_secret else None,
+        cron_secret=settings.cron_secret,
     )
     # log_config None: uvicorn logs through our handler (NoErrorText). No access log: a line
     # per update is noise (nothing private in it).
@@ -327,13 +332,49 @@ def serve(settings: Settings) -> None:
     )
 
 
+def build_reminders(settings: Settings) -> Reminders:
+    """B9's daily reminders over the bot's database and eventer-mcp."""
+    engine = make_engine(settings.database_url)
+    init_db(engine)
+    accounts = DbAccounts(engine, TokenBox(settings.token_encryption_key))
+    return Reminders(engine, accounts, McpGateway(settings.eventer_mcp_url))
+
+
+def remind(settings: Settings, day: date, *, send: bool) -> None:
+    """`eventer-agent remind`: what the daily run sends on `day` - printed (the default,
+    nothing sent, nothing noted), or really sent with --send (locally: the DEV bot)."""
+    setup_logging(settings)
+    reminders = build_reminders(settings)
+
+    async def go() -> None:
+        if not send:
+            found, unread = await reminders.due(day)
+            for reminder in found:
+                print(f"--- {reminder.kind} -> {reminder.telegram_user_id}\n{reminder.text}\n")
+            print(f"{len(found)} reminder(s) for {day}; {unread} person(s) not read. Nothing sent.")
+            return
+        async with Bot(settings.telegram_bot_token) as bot:
+
+            async def deliver(chat_id: int, text: str) -> None:
+                await bot.send_message(chat_id=chat_id, text=text)
+
+            result = await reminders.run(day, deliver)
+            print(f"sent {result.sent}, already sent {result.already}, failed {result.failed}")
+
+    asyncio.run(go())
+
+
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="eventer-agent", description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("run", help="start the bot (polling; local)")
     commands.add_parser("serve", help="start the hosted bot (webhook; needs WEBHOOK_URL)")
-    command = parser.parse_args(argv).command
+    reminding = commands.add_parser("remind", help="show (or --send) the daily reminders")
+    reminding.add_argument("--date", type=date.fromisoformat, help="YYYY-MM-DD (default: today)")
+    reminding.add_argument("--send", action="store_true", help="really send them")
+    args = parser.parse_args(argv)
+    command = args.command
 
     try:
         settings = load_settings(os.environ if env is None else env)
@@ -341,7 +382,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         print(f"eventer-agent: {error}", file=sys.stderr)
         return 2
     try:
-        (serve if command == "serve" else run)(settings)
+        if command == "remind":
+            remind(settings, args.date or today_in_israel(), send=args.send)
+        else:
+            (serve if command == "serve" else run)(settings)
     except ConfigError as error:
         print(f"eventer-agent: {error}", file=sys.stderr)
         return 2

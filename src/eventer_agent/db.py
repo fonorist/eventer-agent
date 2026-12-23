@@ -204,6 +204,21 @@ class EventDraft(AgentTable, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class ReminderSent(AgentTable, table=True):
+    """A daily reminder (B9) that was sent - or is being sent: the row is written BEFORE
+    the message goes out, so a second run the same day (a retry, two calls) never sends it
+    twice; a failed send removes its row, so the next run tries again. `day` is the run's
+    day: the host's digest is daily, the others are once per event anyway."""
+
+    kind: str = Field(primary_key=True)  # tomorrow | expenses | settle | digest
+    event_id: str = Field(primary_key=True)
+    telegram_user_id: int = Field(
+        sa_column=Column(BigInteger, primary_key=True, autoincrement=False)
+    )
+    day: date = Field(primary_key=True)
+    sent_at: datetime = Field(default_factory=utcnow)
+
+
 def database_url(url: str) -> str:
     """Neon gives `postgresql://...`, which SQLAlchemy would open with psycopg2 (not
     installed); the bot uses psycopg 3."""

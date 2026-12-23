@@ -43,3 +43,6 @@ services:
         sync: false
       - key: SPOTIFY_CLIENT_SECRET
         sync: false
+      # B9: the secret cron-job.org sends to POST /cron/daily (10:00 Israel)
+      - key: CRON_SECRET
+        sync: false

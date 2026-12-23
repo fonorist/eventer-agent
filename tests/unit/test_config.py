@@ -217,3 +217,14 @@ def test_spotify_settings_are_read_and_the_secret_never_shown() -> None:
     )
 
     assert (settings.spotify_client_id, "the-spotify-secret" in repr(settings)) == ("the-id", False)
+
+
+def test_the_cron_secret_is_read_and_never_shown() -> None:
+    settings = load_settings({**REQUIRED, "CRON_SECRET": "s" * 40})
+
+    assert (settings.cron_secret, "s" * 40 in repr(settings)) == ("s" * 40, False)
+
+
+def test_a_short_cron_secret_is_refused() -> None:
+    with pytest.raises(ConfigError, match="CRON_SECRET must be 32-256"):
+        load_settings({**REQUIRED, "CRON_SECRET": "short"})
