@@ -138,14 +138,44 @@ async def check_telegram(telegram_token: str) -> TelegramCheck:
         return TelegramCheck(username=bot.username, webhook_url=info.url)
 
 
-def build_front(settings: Settings, *, bot_username: str | None = None) -> Front:
-    """Everything the bot needs, wired together. Creates missing database tables."""
+@dataclass(frozen=True)
+class Parts:
+    """What the front desk and the daily reminders share: ONE database pool and ONE
+    eventer-mcp gateway (its tool list cached once) - review."""
+
+    engine: Engine
+    box: TokenBox
+    accounts: DbAccounts
+    history: DbHistory
+    gateway: McpGateway
+
+
+def build_parts(settings: Settings) -> Parts:
+    """The database (missing tables created) and the eventer-mcp gateway."""
     engine = make_engine(settings.database_url)
     init_db(engine)
     box = TokenBox(settings.token_encryption_key)
-    accounts = DbAccounts(engine, box)
-    history = DbHistory(engine)
-    gateway = McpGateway(settings.eventer_mcp_url)
+    return Parts(
+        engine,
+        box,
+        DbAccounts(engine, box),
+        DbHistory(engine),
+        McpGateway(settings.eventer_mcp_url),
+    )
+
+
+def build_front(
+    settings: Settings, *, bot_username: str | None = None, parts: Parts | None = None
+) -> Front:
+    """Everything the bot needs, wired together. Creates missing database tables."""
+    parts = parts or build_parts(settings)
+    engine, box, accounts, history, gateway = (
+        parts.engine,
+        parts.box,
+        parts.accounts,
+        parts.history,
+        parts.gateway,
+    )
     music, connect = _music(settings, engine, box, accounts, gateway)
     agent = _agent(settings, gateway, bot_username, music)
     return Front(
@@ -307,7 +337,8 @@ def serve(settings: Settings) -> None:
         settings.eventer_mcp_url,
     )
     telegram = asyncio.run(check_telegram(settings.telegram_bot_token))
-    front = build_front(settings, bot_username=telegram.username)
+    parts = build_parts(settings)
+    front = build_front(settings, bot_username=telegram.username, parts=parts)
     application = build_application(settings.telegram_bot_token, front)
     if front.spotify_connect is not None:
         _tell_when_connected(application, front.spotify_connect)
@@ -317,7 +348,7 @@ def serve(settings: Settings) -> None:
         secret=secret,
         keep_warm=KeepWarm(settings.eventer_mcp_url),
         spotify_connect=front.spotify_connect,
-        reminders=build_reminders(settings) if settings.cron_secret else None,
+        reminders=build_reminders(settings, parts) if settings.cron_secret else None,
         cron_secret=settings.cron_secret,
     )
     # log_config None: uvicorn logs through our handler (NoErrorText). No access log: a line
@@ -332,12 +363,11 @@ def serve(settings: Settings) -> None:
     )
 
 
-def build_reminders(settings: Settings) -> Reminders:
-    """B9's daily reminders over the bot's database and eventer-mcp."""
-    engine = make_engine(settings.database_url)
-    init_db(engine)
-    accounts = DbAccounts(engine, TokenBox(settings.token_encryption_key))
-    return Reminders(engine, accounts, McpGateway(settings.eventer_mcp_url))
+def build_reminders(settings: Settings, parts: Parts | None = None) -> Reminders:
+    """B9's daily reminders over the bot's database and eventer-mcp (the same parts as the
+    front desk's when given). A sent reminder goes into the person's history."""
+    parts = parts or build_parts(settings)
+    return Reminders(parts.engine, parts.accounts, parts.gateway, parts.history)
 
 
 def remind(settings: Settings, day: date, *, send: bool) -> None:

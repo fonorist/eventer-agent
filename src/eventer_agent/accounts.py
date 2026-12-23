@@ -14,7 +14,15 @@ from sqlmodel import Session, col, delete, select
 from eventer_agent.agent.conversation import Account
 from eventer_agent.agent.texts import Lang, known_lang
 from eventer_agent.crypto import TokenBox
-from eventer_agent.db import EventTrack, Person, PersonLang, Signup, run_in_session, utcnow
+from eventer_agent.db import (
+    EventTrack,
+    Person,
+    PersonLang,
+    ReminderSent,
+    Signup,
+    run_in_session,
+    utcnow,
+)
 
 
 @dataclass(frozen=True)
@@ -233,5 +241,7 @@ class DbAccounts:
             session.exec(
                 update(EventTrack).where(col(EventTrack.added_by) == user_id).values(added_by=None)
             )
+            # which reminders they got (B9): their Telegram id, per event and day
+            session.exec(delete(ReminderSent).where(col(ReminderSent.telegram_user_id) == user_id))
 
         await run_in_session(self._engine, remove)

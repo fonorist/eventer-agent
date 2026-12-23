@@ -182,7 +182,6 @@ class Texts:
     rem_pays_you: str  # {name} {amount}
     rem_even: str
     rem_after_more: str
-    rem_digest_tomorrow: str  # {title}
     rem_digest_days: str  # {title} {days}
     rem_unclaimed: str  # {items}
     rem_silent: str  # {names}
@@ -429,7 +428,6 @@ EN = Texts(
     rem_pays_you="{name} pays you {amount}",
     rem_even="You're even ✅",
     rem_after_more="Tap 💰 to see all the expenses.",
-    rem_digest_tomorrow="🗓 {title} is tomorrow.",
     rem_digest_days="🗓 {title} is in {days} days.",
     rem_unclaimed="Nobody is bringing yet: {items}",
     rem_silent="Haven't picked anything yet: {names}",
@@ -662,7 +660,6 @@ HE = Texts(
     rem_pays_you="{name} משלם/ת לכם {amount}",
     rem_even="אתם מאוזנים ✅",
     rem_after_more="לחצו על 💰 כדי לראות את כל ההוצאות.",
-    rem_digest_tomorrow="🗓 {title} מחר.",
     rem_digest_days="🗓 {title} בעוד {days} ימים.",
     rem_unclaimed="עדיין אף אחד לא מביא: {items}",
     rem_silent="עדיין לא בחרו מה להביא: {names}",
@@ -922,7 +919,6 @@ RU = Texts(
     rem_pays_you="Тебе платит: {name}, {amount}",
     rem_even="Вы в расчёте ✅",
     rem_after_more="Нажми 💰, чтобы увидеть все расходы.",
-    rem_digest_tomorrow="🗓 {title} - завтра.",
     rem_digest_days="🗓 {title} - через {days} дн.",
     rem_unclaimed="Пока никто не приносит: {items}",
     rem_silent="Ещё ничего не выбрали: {names}",

@@ -1,15 +1,21 @@
 """B9 daily reminders (George, 2026-12-23), sent by the bot on its own once a day at 10:00:
 
-- the day BEFORE an event, to every guest: where, what they're bringing, what's still open;
+- the day BEFORE an event, to every guest: where, what they're bringing, what's still open
+  (for the host also who hasn't picked anything - the day-1 digest, in the same message);
 - the day AFTER, to every guest: write down what you paid, so the split is right;
 - 3 days AFTER, to every guest: their own settle-up (skipped when nothing was spent) -
   George, 2026-12-23: not the day after, people still add expenses then;
-- 1-3 days before, to the HOST: what nobody brings yet and who hasn't picked anything.
+- 2-3 days before, to the HOST: what nobody brings yet and who hasn't picked anything.
 
-Each person's events are read with THEIR OWN token (they only ever see what eventer-mcp
-shows them); the host's digest with the host's. Nothing goes to Claude. Every message is
-noted in ReminderSent BEFORE it's sent, so a second run the same day sends nothing twice; a
-send that fails removes its note, so the next run tries again. Logs: counts only."""
+Days are counted from each event's own date. Each person's events are read with THEIR OWN
+token (they only ever see what eventer-mcp shows them); the host's digest with the host's.
+Nothing goes to Claude. Every message is noted in ReminderSent BEFORE it's sent, so a second
+run the same day sends nothing twice - cron-job.org calls at 10:00 and 10:30, and the second
+catches what the first missed (a cold start, a refused read). A send Telegram surely refused
+removes its note (the second run tries again); one that MAY have arrived (a timeout) keeps
+it - "maybe sent" beats "sent twice"; a blocked bot keeps it too (that won't change). A sent
+message goes into the person's history like a notice, so Claude knows which event "I'll
+bring Chips" answers. Logs: counts only."""
 
 import json
 import logging
@@ -21,21 +27,27 @@ from typing import Any, Literal
 import anyio
 from sqlalchemy import Engine, delete
 from sqlmodel import Session, col
+from telegram.error import Forbidden, NetworkError, RetryAfter, TimedOut
 
 from eventer_agent.accounts import DbAccounts, Member
 from eventer_agent.agent.errors import where
-from eventer_agent.agent.texts import TEXTS, Texts
+from eventer_agent.agent.history import History, NewTurn
+from eventer_agent.agent.prompts import user_turn
+from eventer_agent.agent.texts import TEXTS, Lang, Texts
 from eventer_agent.db import ReminderSent, run_in_session
 from eventer_agent.gateway.mcp_client import McpGateway, McpSession
+from eventer_agent.hosting.money import MARK
 
 log = logging.getLogger(__name__)
 
 Kind = Literal["tomorrow", "expenses", "settle", "digest"]
-DIGEST_DAYS = (1, 2, 3)  # the host's digest: this many days before the event
+DIGEST_DAYS = (2, 3)  # the host's digest: this many days before (day 1: in "tomorrow")
 EXPENSES_AFTER = 1  # "write down what you paid": days after the event
 SETTLE_AFTER = 3  # each person's own settle-up: days after the event
 MAX_ITEMS = 8  # longer lists end with "…"
 PERSON_SECONDS = 30.0  # one person's reads; a stuck one never holds up the others
+MAX_RETRY_AFTER = 30.0  # Telegram's "retry after N s": waited once, up to this
+NOTED = "(no message from you: the bot told you this on its own)"  # as for notices
 
 
 @dataclass(frozen=True)
@@ -44,32 +56,46 @@ class Reminder:
     event_id: str
     telegram_user_id: int
     text: str
+    name: str = ""  # their display name (for the history turn)
 
 
 @dataclass(frozen=True)
 class RunResult:
     sent: int
     already: int  # sent earlier today (or being sent): skipped
-    failed: int  # a read or a send that failed: tried again by the next run
+    failed: int  # a read, a note or a send that surely failed: the second run tries again
+    maybe: int = 0  # no answer from Telegram: it MAY have arrived - not sent again
+    blocked: int = 0  # they blocked the bot: kept as noted (it won't change)
 
 
 Send = Callable[[int, str], Awaitable[None]]  # (telegram user id = their chat, text)
+Claim = Literal["claimed", "already", "failed"]
+Delivery = Literal["sent", "failed", "maybe", "blocked"]
 
 
 class Reminders:
-    def __init__(self, engine: Engine, accounts: DbAccounts, gateway: McpGateway) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        accounts: DbAccounts,
+        gateway: McpGateway,
+        history: History | None = None,
+    ) -> None:
         self._engine = engine
         self._accounts = accounts
         self._gateway = gateway
+        self._history = history  # None: nothing goes into the histories
 
     async def due(self, today: date) -> tuple[list[Reminder], int]:
-        """Every reminder due today, and how many people couldn't be read."""
+        """Every reminder due today, and how many people or events couldn't be read."""
         found: list[Reminder] = []
         unread = 0
         for member in await self._accounts.everyone():
             try:
                 with anyio.fail_after(PERSON_SECONDS):
-                    found += await self._for(member, today)
+                    reminders, failed_events = await self._for(member, today)
+                found += reminders
+                unread += failed_events
             except Exception as error:
                 unread += 1
                 log.warning(
@@ -81,63 +107,59 @@ class Reminders:
 
     async def run(self, today: date, send: Send) -> RunResult:
         reminders, unread = await self.due(today)
-        sent = already = 0
-        failed = unread
+        counts = {"sent": 0, "already": 0, "failed": unread, "maybe": 0, "blocked": 0}
         for reminder in reminders:
-            if not await self._claim(reminder, today):
-                already += 1
+            claim = await self._claim(reminder, today)
+            if claim != "claimed":
+                counts[claim] += 1
                 continue
-            try:
-                await send(reminder.telegram_user_id, reminder.text)
-                sent += 1
-            except Exception as error:
-                failed += 1
-                log.warning(
-                    "reminder not sent: kind=%s error=%s", reminder.kind, type(error).__name__
-                )
+            delivery = await _deliver(send, reminder)
+            counts[delivery] += 1
+            if delivery == "failed":  # surely not delivered: the second run tries again
                 await self._unclaim(reminder, today)
-        log.info("reminders: sent=%s already=%s failed=%s", sent, already, failed)
-        return RunResult(sent, already, failed)
+            elif delivery == "sent":
+                await self._note(reminder, today)
+        log.info(
+            "reminders: sent=%s already=%s failed=%s maybe=%s blocked=%s",
+            counts["sent"],
+            counts["already"],
+            counts["failed"],
+            counts["maybe"],
+            counts["blocked"],
+        )
+        return RunResult(**counts)
 
     # --- what one person gets ---------------------------------------------------------------
 
-    async def _for(self, member: Member, today: date) -> list[Reminder]:
-        texts = TEXTS[member.lang]
+    async def _for(self, member: Member, today: date) -> tuple[list[Reminder], int]:
+        """This person's reminders, and how many of their events couldn't be read - one
+        refused event never costs the others (review)."""
         found: list[Reminder] = []
+        failed = 0
         async with self._gateway.connect(member.token) as mcp:
             events = (await _json(mcp, "list_my_events", {})).get("events") or []
             for event in events:
-                day = date.fromisoformat(event["date"])
-                event_id = event["id"]
-                text: str | None = None
-                if day == today + timedelta(days=1):
-                    text = await _tomorrow(mcp, event, member, texts)
-                    found.append(Reminder("tomorrow", event_id, member.telegram_user_id, text))
-                if day == today - timedelta(days=EXPENSES_AFTER):
-                    text = texts.rem_add_expenses.format(
-                        title=_plain(event["title"]), days=SETTLE_AFTER - EXPENSES_AFTER
+                try:
+                    found += await _for_event(mcp, member, event, today)
+                except Exception as error:
+                    failed += 1
+                    log.warning(
+                        "reminders: an event not read: error=%s at %s",
+                        type(error).__name__,
+                        where(error),
                     )
-                    found.append(Reminder("expenses", event_id, member.telegram_user_id, text))
-                if day == today - timedelta(days=SETTLE_AFTER):
-                    text = await _after(mcp, event, member, texts)
-                    if text is not None:
-                        found.append(Reminder("settle", event_id, member.telegram_user_id, text))
-                days_left = (day - today).days
-                if event.get("my_role") == "host" and days_left in DIGEST_DAYS:
-                    text = await _digest(mcp, event, member, texts, days_left)
-                    found.append(Reminder("digest", event_id, member.telegram_user_id, text))
-        return found
+        return found, failed
 
-    # --- sent once ------------------------------------------------------------------------
+    # --- sent once, noted -------------------------------------------------------------------
 
-    async def _claim(self, reminder: Reminder, today: date) -> bool:
-        """Note it as sent; False if it already was (the primary key decides, also across
-        two runs at once)."""
+    async def _claim(self, reminder: Reminder, today: date) -> Claim:
+        """Note it as sent: "already" if it was (the primary key decides, also across two
+        runs at once), "failed" if the database couldn't (not sent; the second run tries)."""
 
-        def work(session: Session) -> bool:
+        def work(session: Session) -> Claim:
             key = (reminder.kind, reminder.event_id, reminder.telegram_user_id, today)
             if session.get(ReminderSent, key) is not None:
-                return False
+                return "already"
             session.add(
                 ReminderSent(
                     kind=reminder.kind,
@@ -147,13 +169,13 @@ class Reminders:
                 )
             )
             session.commit()
-            return True
+            return "claimed"
 
         try:
             return await run_in_session(self._engine, work)
-        except Exception as error:  # two runs at once: the other one noted it first
+        except Exception as error:  # the database, or two runs inserting the same row at once
             log.warning("reminder not claimed: error=%s", type(error).__name__)
-            return False
+            return "failed"
 
     async def _unclaim(self, reminder: Reminder, today: date) -> None:
         def work(session: Session) -> None:
@@ -167,13 +189,87 @@ class Reminders:
             )
             session.commit()
 
-        await run_in_session(self._engine, work)
+        try:
+            await run_in_session(self._engine, work)
+        except Exception as error:  # it stays noted: this one message is lost, not the run
+            log.warning("reminder not unclaimed: error=%s", type(error).__name__)
+
+    async def _note(self, reminder: Reminder, today: date) -> None:
+        """Into the person's history like a notice (insert-only, no chat lock - CLAUDE.md):
+        Claude then knows which event "I'll bring Chips" answers. Best effort."""
+        if self._history is None:
+            return
+        turn = user_turn(name=reminder.name, today=today, chat="private", text=NOTED)
+        new = NewTurn(reminder.telegram_user_id, reminder.telegram_user_id, turn, reminder.text)
+        try:
+            await self._history.add_many([new])
+        except Exception as error:
+            log.warning("reminder not noted: error=%s", type(error).__name__)
+
+
+async def _deliver(send: Send, reminder: Reminder) -> Delivery:
+    """One send, by what Telegram said: a timeout MAY have delivered it; a block won't
+    change; "retry after" is waited once; anything else surely didn't arrive."""
+    for attempt in (1, 2):
+        try:
+            await send(reminder.telegram_user_id, reminder.text)
+            return "sent"
+        except RetryAfter as error:
+            wait = error.retry_after
+            seconds = wait.total_seconds() if isinstance(wait, timedelta) else float(wait)
+            if attempt == 2 or seconds > MAX_RETRY_AFTER:
+                return "failed"
+            await anyio.sleep(seconds)
+        except Forbidden:
+            log.info("reminder: the person blocked the bot: kind=%s", reminder.kind)
+            return "blocked"
+        except (TimedOut, NetworkError) as error:  # TimedOut is a NetworkError: either way
+            log.warning(
+                "reminder maybe sent: kind=%s error=%s", reminder.kind, type(error).__name__
+            )
+            return "maybe"
+        except Exception as error:
+            log.warning("reminder not sent: kind=%s error=%s", reminder.kind, type(error).__name__)
+            return "failed"
+    return "failed"  # pragma: no cover - the loop always returns
 
 
 # --- the messages ---------------------------------------------------------------------------
 
 
+async def _for_event(
+    mcp: McpSession, member: Member, event: dict[str, Any], today: date
+) -> list[Reminder]:
+    texts = TEXTS[member.lang]
+    day = date.fromisoformat(event["date"])
+    days_left = (day - today).days
+    found: list[Reminder] = []
+
+    def reminder(kind: Kind, text: str) -> None:
+        marked = _marked(text, member.lang)
+        found.append(
+            Reminder(kind, event["id"], member.telegram_user_id, marked, member.display_name)
+        )
+
+    if days_left == 1:
+        reminder("tomorrow", await _tomorrow(mcp, event, member, texts))
+    if days_left == -EXPENSES_AFTER:
+        title = _plain(event["title"])
+        reminder(
+            "expenses",
+            texts.rem_add_expenses.format(title=title, days=SETTLE_AFTER - EXPENSES_AFTER),
+        )
+    if days_left == -SETTLE_AFTER:
+        settle = await _after(mcp, event, member, texts)
+        if settle is not None:
+            reminder("settle", settle)
+    if event.get("my_role") == "host" and days_left in DIGEST_DAYS:
+        reminder("digest", await _digest(mcp, event, member, texts, days_left))
+    return found
+
+
 async def _tomorrow(mcp: McpSession, event: dict[str, Any], member: Member, texts: Texts) -> str:
+    """For the host, also who hasn't picked anything yet (the day-1 digest, in one message)."""
     details = (await _json(mcp, "get_event", {"event_id": event["id"]}))["event"]
     listed = await _json(mcp, "shopping_list", {"event_id": event["id"]})
     mine = _lines_of(listed, lambda g: g.get("user_id") == member.eventer_user_id)
@@ -190,6 +286,10 @@ async def _tomorrow(mcp: McpSession, event: dict[str, Any], member: Member, text
         lines.append(texts.rem_open.format(items=_list(open_items), first=first))
     else:
         lines.append(texts.rem_all_taken)
+    if event.get("my_role") == "host":
+        silent = await _silent(mcp, event, listed, member)
+        if silent:
+            lines.append(texts.rem_silent.format(names=", ".join(silent[:MAX_ITEMS])))
     return "\n".join(lines)
 
 
@@ -219,20 +319,10 @@ async def _digest(
     mcp: McpSession, event: dict[str, Any], member: Member, texts: Texts, days_left: int
 ) -> str:
     listed = await _json(mcp, "shopping_list", {"event_id": event["id"]})
-    guests = (await _json(mcp, "list_guests", {"event_id": event["id"]})).get("guests") or []
-    bringers = {g.get("user_id") for g in listed.get("groups") or [] if g.get("kind") == "person"}
-    silent = [
-        _plain(g["display_name"])
-        for g in guests
-        if g["user_id"] not in bringers and g["user_id"] != member.eventer_user_id
-    ]
+    silent = await _silent(mcp, event, listed, member)
     open_items = _lines_of(listed, lambda g: g.get("kind") == "unclaimed")
     title = _plain(event["title"])
-    lines = [
-        texts.rem_digest_tomorrow.format(title=title)
-        if days_left == 1
-        else texts.rem_digest_days.format(title=title, days=days_left)
-    ]
+    lines = [texts.rem_digest_days.format(title=title, days=days_left)]
     if open_items:
         lines.append(texts.rem_unclaimed.format(items=_list(open_items)))
     if silent:
@@ -243,6 +333,19 @@ async def _digest(
 
 
 # --- helpers ----------------------------------------------------------------------------
+
+
+async def _silent(
+    mcp: McpSession, event: dict[str, Any], listed: dict[str, Any], member: Member
+) -> list[str]:
+    """Guests (not the host) who haven't picked anything to bring."""
+    guests = (await _json(mcp, "list_guests", {"event_id": event["id"]})).get("guests") or []
+    bringers = {g.get("user_id") for g in listed.get("groups") or [] if g.get("kind") == "person"}
+    return [
+        _plain(g["display_name"])
+        for g in guests
+        if g["user_id"] not in bringers and g["user_id"] != member.eventer_user_id
+    ]
 
 
 async def _json(mcp: McpSession, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -256,6 +359,13 @@ def _lines_of(
     listed: dict[str, Any], group: Callable[[dict[str, Any]], bool]
 ) -> list[dict[str, Any]]:
     return [line for g in listed.get("groups") or [] if group(g) for line in g.get("lines") or []]
+
+
+def _marked(text: str, lang: Lang) -> str:
+    """Every line starts with its language's direction mark: a Hebrew line that begins with
+    a Latin name ("Dana", "BBQ") would otherwise read left to right (review; money.py)."""
+    mark = MARK[lang]
+    return "\n".join(mark + line if line else line for line in text.split("\n"))
 
 
 def _name(line: dict[str, Any]) -> str:

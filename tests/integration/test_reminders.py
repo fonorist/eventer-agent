@@ -2,17 +2,22 @@
 which day, in their language, read with their own token, and never twice."""
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date
 from typing import Any
 
 import pytest
 from pytest_check import check
 from sqlalchemy import Engine
+from sqlmodel import Session, select
+from telegram.error import Forbidden, NetworkError, RetryAfter, TimedOut
 
 from eventer_agent.agent.texts import EN, HE
+from eventer_agent.db import ReminderSent
 from eventer_agent.gateway.admin import AdminClient
-from eventer_agent.gateway.mcp_client import McpGateway
-from eventer_agent.reminders import Reminders
+from eventer_agent.gateway.mcp_client import McpGateway, McpSession, ToolOutcome
+from eventer_agent.reminders import NOTED, Reminders, _marked
 from tests.integration.test_join import DANA, OWNER, Desk, _desk, _owner_and_dana
 
 pytestmark = pytest.mark.anyio
@@ -65,33 +70,31 @@ async def test_the_day_before_everyone_hears_what_they_bring_in_their_language(
     # Act
     result = await _reminders(agent_db, desk, gateway).run(DAY_BEFORE, outbox)
 
-    # Assert - Dana in Hebrew with her wine; George: nothing picked yet, plus his digest
-    dana = outbox.to(DANA)
+    # Assert - Dana in Hebrew with her wine; George one message (the day-1 digest is in it)
     with check:
-        assert dana == [
-            "\n".join(
-                [
-                    HE.rem_tomorrow.format(title="New Year party"),
-                    "",
-                    HE.rem_bringing.format(items="Wine ×2"),
-                    HE.rem_open.format(items="Chips", first="Chips"),
-                ]
+        assert outbox.to(DANA) == [
+            _marked(
+                "\n".join(
+                    [
+                        HE.rem_tomorrow.format(title="New Year party"),
+                        "",
+                        HE.rem_bringing.format(items="Wine ×2"),
+                        HE.rem_open.format(items="Chips", first="Chips"),
+                    ]
+                ),
+                "he",
             )
         ]
     george = outbox.to(OWNER)
     with check:
-        assert len(george) == 2 and george[0].endswith(
-            "\n".join([EN.rem_nothing_yet, EN.rem_open.format(items="Chips", first="Chips")])
+        assert len(george) == 1 and george[0].endswith(
+            _marked(
+                "\n".join([EN.rem_nothing_yet, EN.rem_open.format(items="Chips", first="Chips")]),
+                "en",
+            )
         )
     with check:
-        assert george[1] == "\n".join(
-            [
-                EN.rem_digest_tomorrow.format(title="New Year party"),
-                EN.rem_unclaimed.format(items="Chips"),
-            ]
-        )
-    with check:
-        assert (result.sent, result.already, result.failed) == (3, 0, 0)
+        assert (result.sent, result.already, result.failed) == (2, 0, 0)
 
 
 async def test_a_second_run_the_same_day_sends_nothing(
@@ -107,7 +110,7 @@ async def test_a_second_run_the_same_day_sends_nothing(
     again = await reminders.run(DAY_BEFORE, outbox)
 
     # Assert
-    assert (again.sent, again.already, len(outbox.sent)) == (0, 3, 3)
+    assert (again.sent, again.already, len(outbox.sent)) == (0, 2, 2)
 
 
 async def test_a_failed_send_is_tried_again_by_the_next_run(
@@ -125,9 +128,9 @@ async def test_a_failed_send_is_tried_again_by_the_next_run(
 
     # Assert - only Dana's goes out the second time
     with check:
-        assert (first.sent, first.failed) == (2, 1)
+        assert (first.sent, first.failed) == (1, 1)
     with check:
-        assert ([to for to, _ in outbox.sent], second.already) == ([DANA], 2)
+        assert ([to for to, _ in outbox.sent], second.already) == ([DANA], 1)
 
 
 async def test_three_days_after_each_person_hears_their_own_settle_up(
@@ -146,22 +149,28 @@ async def test_three_days_after_each_person_hears_their_own_settle_up(
     # Assert - each sees only their own line
     with check:
         assert outbox.to(OWNER) == [
-            "\n".join(
-                [
-                    EN.rem_after.format(title="New Year party"),
-                    "• " + EN.rem_pays_you.format(name="Dana", amount="₪100"),
-                    EN.rem_after_more,
-                ]
+            _marked(
+                "\n".join(
+                    [
+                        EN.rem_after.format(title="New Year party"),
+                        "• " + EN.rem_pays_you.format(name="Dana", amount="₪100"),
+                        EN.rem_after_more,
+                    ]
+                ),
+                "en",
             )
         ]
     with check:
         assert outbox.to(DANA) == [
-            "\n".join(
-                [
-                    HE.rem_after.format(title="New Year party"),
-                    "• " + HE.rem_you_pay.format(name="George", amount="₪100"),
-                    HE.rem_after_more,
-                ]
+            _marked(
+                "\n".join(
+                    [
+                        HE.rem_after.format(title="New Year party"),
+                        "• " + HE.rem_you_pay.format(name="George", amount="₪100"),
+                        HE.rem_after_more,
+                    ]
+                ),
+                "he",
             )
         ]
 
@@ -195,12 +204,15 @@ async def test_the_hosts_digest_names_open_items_and_quiet_guests(
     assert outbox.sent == [
         (
             OWNER,
-            "\n".join(
-                [
-                    EN.rem_digest_days.format(title="New Year party", days=3),
-                    EN.rem_unclaimed.format(items="Cola"),
-                    EN.rem_silent.format(names="Dana"),
-                ]
+            _marked(
+                "\n".join(
+                    [
+                        EN.rem_digest_days.format(title="New Year party", days=3),
+                        EN.rem_unclaimed.format(items="Cola"),
+                        EN.rem_silent.format(names="Dana"),
+                    ]
+                ),
+                "en",
             ),
         )
     ]
@@ -290,8 +302,8 @@ async def test_the_day_after_everyone_is_asked_to_write_down_what_they_paid(
 
     # Assert - each in their language; nobody's debts yet
     assert sorted(outbox.sent) == [
-        (OWNER, EN.rem_add_expenses.format(title="New Year party", days=2)),
-        (DANA, HE.rem_add_expenses.format(title="New Year party", days=2)),
+        (OWNER, _marked(EN.rem_add_expenses.format(title="New Year party", days=2), "en")),
+        (DANA, _marked(HE.rem_add_expenses.format(title="New Year party", days=2), "he")),
     ]
 
 
@@ -305,3 +317,175 @@ async def test_the_expenses_reminder_goes_out_even_with_nothing_spent(
     result = await _reminders(agent_db, desk, gateway).run(DAY_AFTER, outbox)
 
     assert result.sent == 2
+
+
+# --- review fixes ------------------------------------------------------------------------
+
+
+class Telegram:
+    """A send that raises what Telegram would."""
+
+    def __init__(self, error: Exception, times: int = 1) -> None:
+        self.error, self.times = error, times
+        self.sent: list[tuple[int, str]] = []
+
+    async def __call__(self, chat_id: int, text: str) -> None:
+        if self.times > 0:
+            self.times -= 1
+            raise self.error
+        self.sent.append((chat_id, text))
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [(TimedOut(), "maybe"), (NetworkError("reset"), "maybe"), (Forbidden("blocked"), "blocked")],
+    ids=["timed out", "network", "blocked"],
+)
+async def test_a_send_that_may_have_arrived_or_never_will_isnt_sent_again(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway, error: Exception, kind: str
+) -> None:
+    """Review: a timeout MAY have delivered it - sending again breaks "never twice"; a
+    block won't change. Both keep their note; the 10:30 run sends nothing more."""
+    # Arrange - only George, one message; the first send raises
+    desk = _desk(agent_db, admin, gateway)
+    await _owner_with_event_tomorrow(desk, gateway)
+    reminders = _reminders(agent_db, desk, gateway)
+    telegram = Telegram(error)
+
+    # Act
+    first = await reminders.run(DAY_BEFORE, telegram)
+    second = await reminders.run(DAY_BEFORE, telegram)
+
+    # Assert
+    with check:
+        assert getattr(first, kind) == 1
+    with check:
+        assert (second.already, telegram.sent) == (1, [])
+
+
+async def test_retry_after_is_waited_once_and_sent(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    desk = _desk(agent_db, admin, gateway)
+    await _owner_with_event_tomorrow(desk, gateway)
+    telegram = Telegram(RetryAfter(0))
+
+    result = await _reminders(agent_db, desk, gateway).run(DAY_BEFORE, telegram)
+
+    assert (result.sent, len(telegram.sent)) == (1, 1)
+
+
+async def test_a_sent_reminder_goes_into_the_persons_history(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: 'Write e.g. "I'll bring Chips"' - Claude must know which event it answers."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway)
+    await _party(desk, gateway)
+    reminders = Reminders(agent_db, desk.accounts, gateway, desk.history)
+
+    # Act
+    await reminders.run(DAY_BEFORE, Outbox())
+
+    # Assert - Dana's history ends with the bot's reminder, as a notice is noted
+    history = await desk.history.messages(DANA)
+    with check:
+        assert NOTED in json.dumps(history[-2]["content"], ensure_ascii=False)
+    with check:
+        assert "New Year party" in json.dumps(history[-1]["content"], ensure_ascii=False)
+
+
+async def test_one_refused_event_doesnt_cost_the_others(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: a refused call for one event dropped all of a person's reminders."""
+    # Arrange - two events tomorrow; the second one's shopping list is refused
+    desk = _desk(agent_db, admin, gateway, join_gateway=None)
+    token, _ = await _owner_with_event_tomorrow(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        await mcp.call("create_event", {"title": "BBQ", "date": "2026-12-31"})
+    refusing = RefusesListOf("BBQ", gateway)
+    outbox = Outbox()
+
+    # Act
+    result = await Reminders(agent_db, desk.accounts, refusing).run(DAY_BEFORE, outbox)
+
+    # Assert - New Year party's message went; BBQ counted as failed
+    with check:
+        assert len(outbox.to(OWNER)) == 1 and "New Year party" in outbox.to(OWNER)[0]
+    with check:
+        assert result.failed == 1
+
+
+def test_a_hebrew_line_starting_with_a_latin_name_reads_right_to_left() -> None:
+    """Review: "Dana משלם/ת לכם ₪50" began with a Latin name and showed left to right."""
+    text = _marked(HE.rem_pays_you.format(name="Dana", amount="₪50"), "he")
+
+    assert text.startswith("\u200f") and text.endswith("₪50")
+
+
+async def test_forget_deletes_their_reminder_notes(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange
+    desk = _desk(agent_db, admin, gateway)
+    await _party(desk, gateway)
+    await _reminders(agent_db, desk, gateway).run(DAY_BEFORE, Outbox())
+
+    # Act
+    await desk.accounts.forget(DANA)
+
+    # Assert
+    with Session(agent_db) as session:
+        rows = session.exec(select(ReminderSent)).all()
+    assert {row.telegram_user_id for row in rows} == {OWNER}
+
+
+async def test_the_hosts_tomorrow_names_who_hasnt_picked_anything(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - Dana joined but picked nothing
+    desk = _desk(agent_db, admin, gateway)
+    token, event_id, _ = await _owner_and_dana(desk, gateway)
+    outbox = Outbox()
+
+    # Act
+    await _reminders(agent_db, desk, gateway).run(DAY_BEFORE, outbox)
+
+    # Assert - one message for George, with Dana in it; Dana's own has no such line
+    george = outbox.to(OWNER)
+    with check:
+        assert len(george) == 1 and EN.rem_silent.format(names="Dana") in george[0]
+    with check:
+        assert "Dana" not in outbox.to(DANA)[0]
+
+
+async def _owner_with_event_tomorrow(desk: Desk, gateway: McpGateway) -> tuple[str, str]:
+    from tests.integration.test_join import _owner_with_event
+
+    return await _owner_with_event(desk, gateway)
+
+
+class RefusesListOf(McpGateway):
+    def __init__(self, title: str, real: McpGateway) -> None:
+        self.title, self._real = title, real
+
+    @asynccontextmanager
+    async def connect(self, token: str) -> AsyncIterator[Any]:
+        async with self._real.connect(token) as session:
+            yield _RefusesList(self, session)
+
+
+class _RefusesList:
+    def __init__(self, owner: RefusesListOf, session: McpSession) -> None:
+        self._owner, self._session = owner, session
+        self._ids: set[str] = set()
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> ToolOutcome:
+        outcome = await self._session.call(name, arguments)
+        if name == "list_my_events":
+            events = json.loads(outcome.text)["events"]
+            self._ids = {e["id"] for e in events if e["title"] == self._owner.title}
+        if name == "shopping_list" and arguments.get("event_id") in self._ids:
+            return ToolOutcome("refused", True)
+        return outcome
