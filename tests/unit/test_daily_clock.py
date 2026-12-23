@@ -90,3 +90,19 @@ async def test_a_failed_run_never_stops_the_clock() -> None:
     await _clock(_minutes(datetime(2026, 12, 30, 10, 0), 0, 5), reminders)
 
     assert len(reminders.days) == 2
+
+
+async def test_nothing_before_ten_or_from_nine_in_the_evening() -> None:
+    """Review: a guest's message waking the bot at 23:40 must not bring a "⏰ Tomorrow"."""
+    reminders = FakeReminders()
+
+    await _clock(
+        [
+            datetime(2026, 12, 30, 9, 59),
+            datetime(2026, 12, 30, 21, 0),
+            datetime(2026, 12, 30, 23, 40),
+        ],
+        reminders,
+    )
+
+    assert reminders.days == []

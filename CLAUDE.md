@@ -207,9 +207,11 @@ Before using an API you haven't used in this repo yet, read its current docs pag
 - A sent (or maybe sent) reminder goes into the person's history like a notice, so Claude knows which event a
   reply ("I'll bring Chips") is about. One refused event or person never costs the others.
   Each line starts with its language's direction mark (`money.MARK`).
-- Started by the bot's own clock (`run_daily`, in `serve`): from 10:00 Israel time, and once more
-  5 minutes later; after a late wake-up at once. No outside cron is needed (cron-job.org disables
-  failing jobs). `POST /cron/daily` with `X-Cron-Secret` (constant-time compare; no secret set =
+- Started by the bot's own clock (`run_daily`, in `serve`): between 10:00 and 21:00 Israel time,
+  once and again 5 minutes later; after a late wake-up at once. No outside service's ANSWER
+  decides (cron-job.org disables failing jobs) - but on the free plan something must still WAKE
+  the bot (PLAN B9). One-time messages (expenses, settle) are noted per event and catch up at a
+  later run (settle: up to 7 days late): delayed, never lost, still once. `POST /cron/daily` with `X-Cron-Secret` (constant-time compare; no secret set =
   404) is an optional manual trigger - answer at once, run in the background, one at a time.
 
 ## Music (S1, `music/`)

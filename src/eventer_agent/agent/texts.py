@@ -176,7 +176,7 @@ class Texts:
     rem_nothing_yet: str
     rem_open: str  # {items} {first}
     rem_all_taken: str
-    rem_add_expenses: str  # {title} {days}: the day after - write down what you paid
+    rem_add_expenses: str  # {title}: after the event - write down what you paid
     rem_after: str  # {title}
     rem_you_pay: str  # {name} {amount}
     rem_pays_you: str  # {name} {amount}
@@ -420,8 +420,8 @@ EN = Texts(
     rem_all_taken="Everything on the list is taken ✅",
     rem_add_expenses=(
         "💰 Thanks for coming to {title}! Did you pay for anything? Write it here so the "
-        'split is right, e.g. "pizza 200, split with everyone". In {days} days everyone '
-        "gets their own settle-up."
+        'split is right, e.g. "pizza 200, split with everyone". Soon everyone gets their '
+        "own settle-up."
     ),
     rem_after="💰 Settle-up for {title}:",
     rem_you_pay="You pay {name} {amount}",
@@ -653,7 +653,7 @@ HE = Texts(
     rem_all_taken="כל מה שברשימה כבר נלקח ✅",
     rem_add_expenses=(
         "💰 תודה שבאתם ל{title}! שילמתם על משהו? כתבו לי כאן כדי שהחלוקה תהיה נכונה, למשל "
-        '"פיצה 200, לחלק בין כולם". בעוד {days} ימים כל אחד יקבל את החשבון שלו.'
+        '"פיצה 200, לחלק בין כולם". בקרוב כל אחד יקבל את החשבון שלו.'
     ),
     rem_after="💰 החשבון של {title}:",
     rem_you_pay="אתם משלמים ל{name} {amount}",
@@ -911,8 +911,8 @@ RU = Texts(
     rem_all_taken="Всё из списка уже разобрали ✅",
     rem_add_expenses=(
         "💰 Спасибо, что был(а) на «{title}»! Платил(а) за что-нибудь? Напиши мне здесь, "
-        "чтобы всё поделилось правильно, например «пицца 200, делим на всех». Через {days} "
-        "дн. каждый получит свой расчёт."
+        "чтобы всё поделилось правильно, например «пицца 200, делим на всех». Скоро каждый "
+        "получит свой расчёт."
     ),
     rem_after="💰 Расчёт по «{title}»:",
     rem_you_pay="Ты платишь: {name}, {amount}",

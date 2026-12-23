@@ -302,8 +302,8 @@ async def test_the_day_after_everyone_is_asked_to_write_down_what_they_paid(
 
     # Assert - each in their language; nobody's debts yet
     assert sorted(outbox.sent) == [
-        (OWNER, _marked(EN.rem_add_expenses.format(title="New Year party", days=2), "en")),
-        (DANA, _marked(HE.rem_add_expenses.format(title="New Year party", days=2), "he")),
+        (OWNER, _marked(EN.rem_add_expenses.format(title="New Year party"), "en")),
+        (DANA, _marked(HE.rem_add_expenses.format(title="New Year party"), "he")),
     ]
 
 
@@ -529,3 +529,58 @@ async def test_a_maybe_sent_reminder_is_noted_in_the_history(
 
     history = await desk.history.messages(OWNER)
     assert NOTED in json.dumps(history[-2]["content"], ensure_ascii=False)
+
+
+async def test_a_missed_settle_up_catches_up_once_on_a_later_day(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: on the free plan the bot may sleep through Jan 3 - the settle-up must arrive
+    at the next run (delayed, never lost), and still only once."""
+    # Arrange - George paid 200; no run on Jan 3 at all
+    desk = _desk(agent_db, admin, gateway)
+    token, event_id = await _party(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        await mcp.call("add_expense", {"event_id": event_id, "amount": 200, "description": "Pizza"})
+    reminders, outbox = _reminders(agent_db, desk, gateway), Outbox()
+
+    # Act - the first run is on Jan 4, then Jan 5
+    jan4 = await reminders.run(date(2027, 1, 4), outbox)
+    jan5 = await reminders.run(date(2027, 1, 5), outbox)
+
+    # Assert - each person once, on Jan 4; nothing on Jan 5
+    with check:
+        assert (jan4.sent, sorted(to for to, _ in outbox.sent)) == (2, sorted([OWNER, DANA]))
+    with check:
+        assert (jan5.sent, jan5.already) == (0, 2)
+
+
+async def test_a_late_expenses_reminder_goes_only_before_the_settle_up(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    # Arrange - asleep on Jan 1: the first run is on Jan 2 (still before the settle-up)
+    desk = _desk(agent_db, admin, gateway)
+    await _party(desk, gateway)
+    reminders, outbox = _reminders(agent_db, desk, gateway), Outbox()
+
+    # Act
+    await reminders.run(date(2027, 1, 2), outbox)
+    on_settle_day = await reminders.run(SETTLE_DAY, Outbox())
+
+    # Assert - the expenses reminder went on Jan 2; on Jan 3 not again (nothing spent: no settle)
+    with check:
+        assert len(outbox.sent) == 2 and all("Thanks" in t or "תודה" in t for _, t in outbox.sent)
+    with check:
+        assert on_settle_day.sent == 0
+
+
+async def test_no_catch_up_after_a_week(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    desk = _desk(agent_db, admin, gateway)
+    token, event_id = await _party(desk, gateway)
+    async with gateway.connect(token) as mcp:
+        await mcp.call("add_expense", {"event_id": event_id, "amount": 200, "description": "Pizza"})
+
+    found, _ = await _reminders(agent_db, desk, gateway).due(date(2027, 1, 12))
+
+    assert found == []

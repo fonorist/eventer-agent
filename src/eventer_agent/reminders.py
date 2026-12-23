@@ -4,7 +4,8 @@
   (for the host also who hasn't picked anything - the day-1 digest, in the same message);
 - the day AFTER, to every guest: write down what you paid, so the split is right;
 - 3 days AFTER, to every guest: their own settle-up (skipped when nothing was spent) -
-  George, 2026-12-23: not the day after, people still add expenses then;
+  George, 2026-12-23: not the day after, people still add expenses then. A one-time message
+  (expenses, settle) a sleeping bot missed goes out at its next run, up to a week late;
 - 2-3 days before, to the HOST: what nobody brings yet and who hasn't picked anything.
 
 Days are counted from each event's own date. Each person's events are read with THEIR OWN
@@ -46,6 +47,9 @@ Kind = Literal["tomorrow", "expenses", "settle", "digest"]
 DIGEST_DAYS = (2, 3)  # the host's digest: this many days before (day 1: in "tomorrow")
 EXPENSES_AFTER = 1  # "write down what you paid": days after the event
 SETTLE_AFTER = 3  # each person's own settle-up: days after the event
+# A one-time message (expenses, settle) a sleeping bot missed goes out at its next run, up
+# to this many days late - it's delayed, never lost (review: the free plan sleeps)
+CATCH_UP_DAYS = 7
 MAX_ITEMS = 8  # longer lists end with "…"
 PERSON_SECONDS = 30.0  # one person's reads; a stuck one never holds up the others
 MAX_RETRY_AFTER = 30.0  # Telegram's "retry after N s": waited once, up to this
@@ -59,6 +63,9 @@ class Reminder:
     telegram_user_id: int
     text: str
     name: str = ""  # their display name (for the history turn)
+    # Noted under this day: the event's day for the one-time kinds (expenses, settle) - so a
+    # late catch-up still sends them once; None = the run's day (tomorrow, the daily digest)
+    once_for: date | None = None
 
 
 @dataclass(frozen=True)
@@ -161,7 +168,8 @@ class Reminders:
         runs at once), "failed" if the database couldn't (not sent; the second run tries)."""
 
         def work(session: Session) -> Claim:
-            key = (reminder.kind, reminder.event_id, reminder.telegram_user_id, today)
+            day = reminder.once_for or today
+            key = (reminder.kind, reminder.event_id, reminder.telegram_user_id, day)
             if session.get(ReminderSent, key) is not None:
                 return "already"
             session.add(
@@ -169,7 +177,7 @@ class Reminders:
                     kind=reminder.kind,
                     event_id=reminder.event_id,
                     telegram_user_id=reminder.telegram_user_id,
-                    day=today,
+                    day=day,
                 )
             )
             session.commit()
@@ -188,7 +196,7 @@ class Reminders:
                     col(ReminderSent.kind) == reminder.kind,
                     col(ReminderSent.event_id) == reminder.event_id,
                     col(ReminderSent.telegram_user_id) == reminder.telegram_user_id,
-                    col(ReminderSent.day) == today,
+                    col(ReminderSent.day) == (reminder.once_for or today),
                 )
             )
             session.commit()
@@ -257,24 +265,26 @@ async def _for_event(
     days_left = (day - today).days
     found: list[Reminder] = []
 
-    def reminder(kind: Kind, text: str) -> None:
+    def reminder(kind: Kind, text: str, once_for: date | None = None) -> None:
         marked = _marked(text, member.lang)
         found.append(
-            Reminder(kind, event["id"], member.telegram_user_id, marked, member.display_name)
+            Reminder(
+                kind, event["id"], member.telegram_user_id, marked, member.display_name, once_for
+            )
         )
 
-    if days_left == 1:
+    days_after = -days_left
+    if days_left == 1:  # only the day before: "tomorrow" on the day itself would be wrong
         reminder("tomorrow", await _tomorrow(mcp, event, member, texts))
-    if days_left == -EXPENSES_AFTER:
-        title = _plain(event["title"])
-        reminder(
-            "expenses",
-            texts.rem_add_expenses.format(title=title, days=SETTLE_AFTER - EXPENSES_AFTER),
-        )
-    if days_left == -SETTLE_AFTER:
+    # The day after - or later, if the bot slept - but only before the settle-up is due
+    # (then the settle-up says it all)
+    if EXPENSES_AFTER <= days_after < SETTLE_AFTER:
+        text = texts.rem_add_expenses.format(title=_plain(event["title"]))
+        reminder("expenses", text, once_for=day)
+    if SETTLE_AFTER <= days_after <= SETTLE_AFTER + CATCH_UP_DAYS:
         settle = await _after(mcp, event, member, texts)
         if settle is not None:
-            reminder("settle", settle)
+            reminder("settle", settle, once_for=day)
     if event.get("my_role") == "host" and days_left in DIGEST_DAYS:
         reminder("digest", await _digest(mcp, event, member, texts, days_left))
     return found
@@ -403,6 +413,7 @@ def _plain(value: str) -> str:
 # --- the bot's own clock (George, 2026-12-23: no outside cron needed) -------------------
 
 START = time(10, 0)  # Israel time: the day's first run, or the first moment after it
+END = time(21, 0)  # never later (a late wake-up at 23:40 waits for tomorrow - review)
 RETRY_AFTER = timedelta(minutes=5)  # the day's second run (the retry)
 CHECK_EVERY = 60.0  # seconds between looks at the clock
 
@@ -415,16 +426,19 @@ async def run_daily(
     sleep: Callable[[float], Awaitable[None]] = anyio.sleep,
 ) -> None:
     """Forever, while the bot runs: from 10:00 (Israel) the day's reminders, and once more
-    5 minutes later. A bot that was asleep or down at 10:00 runs them as soon as it's up
-    again (any message or ping wakes it), so nothing depends on an outside cron job that
-    stops after too many failures (George). Running more often than needed is harmless:
-    what was sent is never sent again (ReminderSent). A failed run never stops the loop."""
+    5 minutes later - never after 21:00. A bot that was asleep or down at 10:00 runs them as
+    soon as it's up again, so no outside service's ANSWER decides whether they go out
+    (cron-job.org disables failing jobs - George). But on Render's free plan something still
+    has to WAKE the bot (PLAN: the keep-alive, then a daily wake-up or the paid plan); a
+    missed one-time message catches up at the next run (CATCH_UP_DAYS). The day's runs are
+    remembered in memory only: every restart or wake-up after 10:05 runs once at once, on
+    purpose - harmless, nothing is sent twice (ReminderSent). A failed run never stops it."""
     runs: dict[date, list[datetime]] = {}
     while True:
         moment = now()
         today = moment.date()
         done = runs.get(today, [])
-        due = moment.time() >= START and (
+        due = START <= moment.time() < END and (
             not done or (len(done) == 1 and moment - done[0] >= RETRY_AFTER)
         )
         if due:
