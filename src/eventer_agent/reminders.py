@@ -439,6 +439,7 @@ async def run_daily(
     now: Callable[[], datetime],
     sleep: Callable[[float], Awaitable[None]] = anyio.sleep,
     also: Job | None = None,
+    also_send: Send | None = None,
 ) -> None:
     """Forever, while the bot runs: from 10:00 (Israel) the day's reminders, and once more
     5 minutes later - never after 21:00. A bot that was asleep or down at 10:00 runs them as
@@ -459,7 +460,7 @@ async def run_daily(
         if due:
             if also is not None:  # the patch notes first: they explain what follows
                 try:
-                    await also.run(send)
+                    await also.run(also_send or send)
                 except Exception as error:
                     log.error("notes failed: error=%s at %s", type(error).__name__, where(error))
             try:

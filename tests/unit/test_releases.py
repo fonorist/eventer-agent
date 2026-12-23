@@ -1,6 +1,7 @@
 """Versions and patch notes (releases.py): a deploy can't forget its notes."""
 
 import tomllib
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -49,3 +50,37 @@ def test_the_notes_fit_one_telegram_message() -> None:
         if r.notify
         for lang in ("en", "he", "ru")
     )
+
+
+class _Tags(HTMLParser):
+    """Telegram's HTML: only these tags, each closed, no stray < or &."""
+
+    ALLOWED = frozenset({"b", "i", "blockquote"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.open: list[str] = []
+        self.problems: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag not in self.ALLOWED or attrs:
+            self.problems.append(f"<{tag}>")
+        self.open.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self.open or self.open.pop() != tag:
+            self.problems.append(f"</{tag}>")
+
+    def handle_entityref(self, name: str) -> None:
+        self.problems.append(f"&{name};")
+
+
+@pytest.mark.parametrize("lang", ["en", "he", "ru"])
+def test_the_notes_are_telegram_html_that_parses(lang: str) -> None:
+    """A wrong tag makes Telegram refuse the whole message (every guest gets nothing)."""
+    for release in RELEASES:
+        if not release.notify:
+            continue
+        parser = _Tags()
+        parser.feed(notes(release, lang, host=True))  # type: ignore[arg-type]
+        assert (parser.problems, parser.open) == ([], []), release.version

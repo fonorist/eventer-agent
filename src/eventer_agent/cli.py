@@ -403,7 +403,7 @@ def announce(settings: Settings, *, send: bool) -> None:
         async with Bot(settings.telegram_bot_token) as bot:
 
             async def deliver(chat_id: int, text: str) -> None:
-                await bot.send_message(chat_id=chat_id, text=text)
+                await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
 
             result = await announcer.run(deliver)
             print(f"sent {result.sent}, already sent {result.already}, failed {result.failed}")

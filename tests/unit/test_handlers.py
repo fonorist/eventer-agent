@@ -845,3 +845,16 @@ async def test_the_owners_menu_is_left_to_startup() -> None:
 
     # Assert
     bot.set_my_commands.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("html", "mode"), [(True, "HTML"), (False, None)])
+async def test_only_the_bots_html_texts_are_sent_as_html(html: bool, mode: str | None) -> None:
+    # Arrange - the patch notes are HTML; everything else (Claude's words too) plain text
+    update, message = _update()
+    reply = Reply("<b>What's new</b>" if html else "a <b> from Claude stays text", html=html)
+
+    # Act
+    await handlers.chat(update, _context(FakeFront(reply))[0])
+
+    # Assert
+    assert message.reply_text.await_args.kwargs["parse_mode"] == mode

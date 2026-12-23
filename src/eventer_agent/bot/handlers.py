@@ -19,7 +19,7 @@ from telegram import (
     Update,
     User,
 )
-from telegram.constants import ChatAction, ChatType
+from telegram.constants import ChatAction, ChatType, ParseMode
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
@@ -157,7 +157,11 @@ async def _send(
     markup = _markup(reply, TEXTS[visitor.lang])
     for index, part in enumerate(parts):
         last = index == len(parts) - 1
-        await message.reply_text(part, reply_markup=markup if last else None)
+        await message.reply_text(
+            part,
+            reply_markup=markup if last else None,
+            parse_mode=ParseMode.HTML if reply.html else None,
+        )
     for notice in reply.notices:
         try:
             await message.get_bot().send_message(chat_id=notice.telegram_user_id, text=notice.text)

@@ -150,7 +150,7 @@ async def test_whatsnew_shows_the_notes_with_the_hosts_part_for_a_host(
     # Assert
     release = last_notes()
     with check:
-        assert host.text == notes(release, "en", host=True)
+        assert (host.text, host.html) == (notes(release, "en", host=True), True)
     with check:
         assert guest.text == notes(release, "en", host=False)
     with check:

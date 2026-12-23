@@ -116,6 +116,9 @@ class Reply:
     host: bool = False  # this person hosts an event: /newevent + /invite in their ☰ Menu (B4g)
     link_button: tuple[str, str] | None = None  # (label, https url): one tap opens it
     choices: tuple[tuple[tuple[str, str], ...], ...] = ()  # inline: rows of (label, data)
+    # The text is Telegram HTML (only the bot's own texts: the patch notes) - never with
+    # anything a person or Claude wrote in it
+    html: bool = False
     # A keyboard under the input field instead of the menu (🎉 New event's steps): rows of
     # button texts, and the grey example shown in the empty input field
     keyboard: Keyboard = ()
@@ -236,7 +239,7 @@ class Front:
         """/whatsnew: the newest patch notes; the hosts' part too for someone hosting."""
         release = last_notes()
         host = await self._is_host(visitor)
-        return Reply(notes(release, visitor.lang, host=host))
+        return Reply(notes(release, visitor.lang, host=host), html=True)
 
     async def on_invite(self, visitor: Visitor) -> Reply:
         """/invite: a fresh invite link with 📤 Share (B4g)."""

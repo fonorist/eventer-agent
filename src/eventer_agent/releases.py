@@ -4,7 +4,11 @@ adds a Release here, newest LAST. After the deploy the bot sends the newest rele
 by itself to everyone in an event (announce.py), in their language, once; hosts also get the
 hosts' part. A release with notify=False (a fix nobody needs to hear about) sends nothing.
 /whatsnew shows the newest notes again. A test fails if the current version has no Release,
-or a notifying one lacks a language - so a deploy can't forget its notes."""
+or a notifying one lacks a language - so a deploy can't forget its notes.
+
+The notes are Telegram HTML (George, 2026-12-23: "format it much better"): <b>, <i>,
+<blockquote> only, a blank line between sections, the examples in italics. They're our own
+text - never put anything a person typed into them (it would need escaping)."""
 
 from dataclasses import dataclass
 
@@ -25,68 +29,103 @@ RELEASES: tuple[Release, ...] = (
         notify=True,
         everyone={
             "en": (
-                "🎉 EventerBot 0.2.0 – what's new\n"
-                "• 🎵 A shared party playlist. Write a song name or send a link (Spotify, "
-                'YouTube, Apple Music…), e.g. "add Despacito". To take your song out: "remove '
-                'my last song". Tap 🎵 Music for the playlist link.\n'
-                "• 💰 Debts now shows every expense, what was already paid back, and who pays "
-                "whom, straight from the books.\n"
-                "• ⏰ Reminders: the day before the party, what you're bringing and what's "
-                "still open; the day after, a nudge to write down what you paid; 3 days after, "
-                "your own settle-up.\n"
-                "• Several expenses in one message are confirmed with one tap.\n"
-                "• ❓ Help now explains everything, with examples.\n\n"
-                "Send /whatsnew any time to see this again."
+                "🎉 <b>EventerBot 0.2.0 — what's new</b>\n"
+                "\n"
+                "🎵 <b>A shared party playlist</b>\n"
+                "Write a song name or send a link (Spotify, YouTube, Apple Music…):\n"
+                "<i>add Despacito</i>\n"
+                "Changed your mind? <i>remove my last song</i>\n"
+                "Tap 🎵 Music for the playlist link.\n"
+                "\n"
+                "💰 <b>Clearer debts</b>\n"
+                "Tap 💰 Debts: every expense, what was already paid back, and who pays whom — "
+                "straight from the books.\n"
+                "\n"
+                "⏰ <b>Reminders</b>\n"
+                "• The day before the party: what you're bringing and what's still open\n"
+                "• The day after: a nudge to write down what you paid\n"
+                "• 3 days after: your own settle-up\n"
+                "\n"
+                "✅ <b>One tap for several expenses</b>\n"
+                "<i>steaks 120 and cheese 80, split with everyone</i> — one ✅ Confirm for both.\n"
+                "\n"
+                "❓ <b>Better help</b>\n"
+                "Tap ❓ Help for everything, with examples.\n"
+                "\n"
+                "<i>See this again any time: /whatsnew</i>"
             ),
             "he": (
-                "🎉 EventerBot 0.2.0 – מה חדש\n"
-                "• 🎵 פלייליסט משותף למסיבה. כתבו שם של שיר או שלחו קישור (ספוטיפיי, יוטיוב, "
-                'Apple Music…), למשל "תוסיף את Despacito". כדי להוריד את השיר שלכם: "תוריד '
-                'את השיר האחרון שלי". לחצו על 🎵 מוזיקה בשביל הקישור לפלייליסט.\n'
-                "• 💰 חובות מראה עכשיו כל הוצאה, מה כבר הוחזר ומי משלם למי – ישר מהחשבונות.\n"
-                "• ⏰ תזכורות: יום לפני המסיבה – מה אתם מביאים ומה עוד פתוח; יום אחרי – תזכורת "
-                "לרשום מה שילמתם; 3 ימים אחרי – החשבון שלכם.\n"
-                "• כמה הוצאות בהודעה אחת מאושרות בלחיצה אחת.\n"
-                "• ❓ עזרה מסבירה עכשיו הכול, עם דוגמאות.\n\n"
-                "שלחו \u200e/whatsnew מתי שתרצו כדי לראות את זה שוב."
+                "🎉 <b>EventerBot 0.2.0 — מה חדש</b>\n"
+                "\n"
+                "🎵 <b>פלייליסט משותף למסיבה</b>\n"
+                "כתבו שם של שיר או שלחו קישור (ספוטיפיי, יוטיוב, Apple Music…):\n"
+                "<i>תוסיף את Despacito</i>\n"
+                "התחרטתם? <i>תוריד את השיר האחרון שלי</i>\n"
+                "לחצו על 🎵 מוזיקה בשביל הקישור לפלייליסט.\n"
+                "\n"
+                "💰 <b>חובות ברורים יותר</b>\n"
+                "לחצו על 💰 חובות: כל הוצאה, מה כבר הוחזר ומי משלם למי — ישר מהחשבונות.\n"
+                "\n"
+                "⏰ <b>תזכורות</b>\n"
+                "• יום לפני המסיבה: מה אתם מביאים ומה עוד פתוח\n"
+                "• יום אחרי: תזכורת לרשום מה שילמתם\n"
+                "• 3 ימים אחרי: החשבון שלכם\n"
+                "\n"
+                "✅ <b>לחיצה אחת לכמה הוצאות</b>\n"
+                "<i>סטייקים 120 וגבינה 80, לחלק בין כולם</i> — ✅ אישור אחד לשתיהן.\n"
+                "\n"
+                "❓ <b>עזרה טובה יותר</b>\n"
+                "לחצו על ❓ עזרה בשביל הכול, עם דוגמאות.\n"
+                "\n"
+                "<i>כדי לראות את זה שוב: \u200e/whatsnew</i>"
             ),
             "ru": (
-                "🎉 EventerBot 0.2.0 – что нового\n"
-                "• 🎵 Общий плейлист вечеринки. Напиши название песни или пришли ссылку "
-                "(Spotify, YouTube, Apple Music…), например «добавь Despacito». Чтобы убрать "
-                "свою песню: «убери мою последнюю песню». Нажми 🎵 Музыка, чтобы получить "
-                "ссылку на плейлист.\n"
-                "• 💰 Долги теперь показывают каждый расход, что уже вернули и кто кому платит "
-                "– прямо из расчётов.\n"
-                "• ⏰ Напоминания: за день до вечеринки – что ты приносишь и что ещё открыто; "
-                "на следующий день – напоминание записать, за что ты платил(а); через 3 дня – "
-                "твой расчёт.\n"
-                "• Несколько расходов в одном сообщении подтверждаются одним нажатием.\n"
-                "• ❓ Помощь теперь объясняет всё, с примерами.\n\n"
-                "Отправь /whatsnew в любой момент, чтобы увидеть это снова."
+                "🎉 <b>EventerBot 0.2.0 — что нового</b>\n"
+                "\n"
+                "🎵 <b>Общий плейлист вечеринки</b>\n"
+                "Напиши название песни или пришли ссылку (Spotify, YouTube, Apple Music…):\n"
+                "<i>добавь Despacito</i>\n"
+                "Передумал(а)? <i>убери мою последнюю песню</i>\n"
+                "Нажми 🎵 Музыка, чтобы получить ссылку на плейлист.\n"
+                "\n"
+                "💰 <b>Понятные долги</b>\n"
+                "Нажми 💰 Долги: каждый расход, что уже вернули и кто кому платит — прямо из "
+                "расчётов.\n"
+                "\n"
+                "⏰ <b>Напоминания</b>\n"
+                "• За день до вечеринки: что ты приносишь и что ещё открыто\n"
+                "• На следующий день: напоминание записать, за что ты платил(а)\n"
+                "• Через 3 дня: твой расчёт\n"
+                "\n"
+                "✅ <b>Одно нажатие для нескольких расходов</b>\n"
+                "<i>стейки 120 и сыр 80, делим на всех</i> — одно ✅ Подтвердить для обоих.\n"
+                "\n"
+                "❓ <b>Помощь стала лучше</b>\n"
+                "Нажми ❓ Помощь — там всё, с примерами.\n"
+                "\n"
+                "<i>Увидеть это снова: /whatsnew</i>"
             ),
         },
         hosts={
             "en": (
-                "For hosts:\n"
-                "• /newevent (in the ☰ Menu): create an event step by step.\n"
-                "• /invite: a fresh invite link with a 📤 Share button.\n"
-                "• A few days before the party: a short digest of what nobody brings yet and "
-                "who hasn't picked anything."
+                "👑 <b>For hosts</b>\n"
+                "• /newevent (☰ Menu): create an event step by step\n"
+                "• /invite: a fresh invite link with a 📤 Share button\n"
+                "• A few days before the party: a short digest of what nobody brings yet and who "
+                "hasn't picked anything"
             ),
             "he": (
-                "למארחים:\n"
-                "• \u200e/newevent (בתפריט ☰): ליצור אירוע שלב אחרי שלב.\n"
-                "• \u200e/invite: קישור הזמנה חדש עם כפתור 📤 שיתוף.\n"
-                "• כמה ימים לפני המסיבה: סיכום קצר – מה עוד אף אחד לא מביא ומי עוד לא בחר מה "
-                "להביא."
+                "👑 <b>למארחים</b>\n"
+                "• \u200e/newevent (תפריט ☰): ליצור אירוע שלב אחרי שלב\n"
+                "• \u200e/invite: קישור הזמנה חדש עם כפתור 📤 שיתוף\n"
+                "• כמה ימים לפני המסיבה: סיכום קצר — מה עוד אף אחד לא מביא ומי עוד לא בחר מה להביא"
             ),
             "ru": (
-                "Организатору:\n"
-                "• /newevent (в меню ☰): создать событие по шагам.\n"
-                "• /invite: новая ссылка-приглашение с кнопкой 📤 Поделиться.\n"
-                "• За несколько дней до вечеринки: короткая сводка – что ещё никто не "
-                "приносит и кто ещё ничего не выбрал."
+                "👑 <b>Организатору</b>\n"
+                "• /newevent (меню ☰): создать событие по шагам\n"
+                "• /invite: новая ссылка-приглашение с кнопкой 📤 Поделиться\n"
+                "• За несколько дней до вечеринки: короткая сводка — что ещё никто не приносит и "
+                "кто ещё ничего не выбрал"
             ),
         },
     ),

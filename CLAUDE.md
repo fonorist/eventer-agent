@@ -222,6 +222,8 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   `uv lock`), and add a `Release` at the END of `releases.RELEASES` with notes in en/he/ru for
   everyone and, if any, for hosts. A small fix nobody needs to hear about: `notify=False`.
   Tests fail if the version has no Release or a language is missing.
+- Notes are Telegram HTML (<b>, <i>, <blockquote>; a blank line between sections) - only the
+  bot's own texts are ever sent as HTML (`Reply.html`), never Claude's or a person's words.
 - Notes say what's new and HOW to use it, in the guests' words (buttons, examples); never
   internals (models, fixes, refactors). George reads them before the deploy:
   `eventer-agent announce` prints who gets what (nothing sent).

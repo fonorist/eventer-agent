@@ -140,6 +140,9 @@ def build_web_app(
     async def send(chat_id: int, text: str) -> None:
         await application.bot.send_message(chat_id=chat_id, text=text)
 
+    async def send_html(chat_id: int, text: str) -> None:  # the patch notes (releases.py)
+        await application.bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML")
+
     async def webhook(request: Request) -> Response:
         # Constant-time compare: the header is the only thing that says "this is Telegram".
         given = request.headers.get(SECRET_HEADER, "")
@@ -220,7 +223,7 @@ def build_web_app(
         # B9: the bot's own clock - the day's reminders from 10:00 (and after a late wake-up)
         background = [menu, warm]
         if reminders is not None:
-            daily = run_daily(reminders, send, now=now, also=announcer)  # + patch notes
+            daily = run_daily(reminders, send, now=now, also=announcer, also_send=send_html)
             background.append(loop.create_task(daily))
         try:
             yield
