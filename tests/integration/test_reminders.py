@@ -4,14 +4,14 @@ which day, in their language, read with their own token, and never twice."""
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import pytest
 from pytest_check import check
 from sqlalchemy import Engine
 from sqlmodel import Session, select
-from telegram.error import Forbidden, NetworkError, RetryAfter, TimedOut
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 
 from eventer_agent.agent.texts import EN, HE
 from eventer_agent.db import ReminderSent
@@ -338,8 +338,13 @@ class Telegram:
 
 @pytest.mark.parametrize(
     ("error", "kind"),
-    [(TimedOut(), "maybe"), (NetworkError("reset"), "maybe"), (Forbidden("blocked"), "blocked")],
-    ids=["timed out", "network", "blocked"],
+    [
+        (TimedOut(), "maybe"),
+        (NetworkError("reset"), "maybe"),
+        (Forbidden("blocked"), "blocked"),
+        (BadRequest("Chat not found"), "blocked"),
+    ],
+    ids=["timed out", "network", "blocked", "chat gone"],
 )
 async def test_a_send_that_may_have_arrived_or_never_will_isnt_sent_again(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway, error: Exception, kind: str
@@ -363,12 +368,15 @@ async def test_a_send_that_may_have_arrived_or_never_will_isnt_sent_again(
         assert (second.already, telegram.sent) == (1, [])
 
 
+# PTB 22.2 itself warns while building the error's text (its int `retry_after`); the code
+# under test reads it without a warning
+@pytest.mark.filterwarnings("ignore::telegram.warnings.PTBDeprecationWarning")
 async def test_retry_after_is_waited_once_and_sent(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway
 ) -> None:
     desk = _desk(agent_db, admin, gateway)
     await _owner_with_event_tomorrow(desk, gateway)
-    telegram = Telegram(RetryAfter(0))
+    telegram = Telegram(RetryAfter(timedelta(0)))
 
     result = await _reminders(agent_db, desk, gateway).run(DAY_BEFORE, telegram)
 
@@ -489,3 +497,35 @@ class _RefusesList:
         if name == "shopping_list" and arguments.get("event_id") in self._ids:
             return ToolOutcome("refused", True)
         return outcome
+
+
+async def test_a_refused_message_is_retried_by_the_next_run(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    """Review: BadRequest is a NetworkError in python-telegram-bot - "message is too long"
+    counted as "maybe sent" and was never retried."""
+    # Arrange
+    desk = _desk(agent_db, admin, gateway)
+    await _owner_with_event_tomorrow(desk, gateway)
+    reminders = _reminders(agent_db, desk, gateway)
+    telegram = Telegram(BadRequest("Message is too long"))
+
+    # Act
+    first = await reminders.run(DAY_BEFORE, telegram)
+    second = await reminders.run(DAY_BEFORE, telegram)
+
+    # Assert
+    assert (first.failed, first.maybe, second.sent, len(telegram.sent)) == (1, 0, 1, 1)
+
+
+async def test_a_maybe_sent_reminder_is_noted_in_the_history(
+    agent_db: Engine, admin: AdminClient, gateway: McpGateway
+) -> None:
+    desk = _desk(agent_db, admin, gateway)
+    await _owner_with_event_tomorrow(desk, gateway)
+    reminders = Reminders(agent_db, desk.accounts, gateway, desk.history)
+
+    await reminders.run(DAY_BEFORE, Telegram(TimedOut()))
+
+    history = await desk.history.messages(OWNER)
+    assert NOTED in json.dumps(history[-2]["content"], ensure_ascii=False)

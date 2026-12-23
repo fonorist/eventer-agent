@@ -200,10 +200,11 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   Each person's events are read with THEIR OWN token, never someone else's; nothing goes to
   Claude; logs are counts only.
 - Once per (kind, event, person, day): the `ReminderSent` row is written BEFORE the send and
-  removed only if Telegram surely refused it - a timeout MAY have delivered it (kept: "maybe sent"
+  removed only if Telegram surely refused it (BadRequest - a NetworkError subclass, caught first; "chat
+  not found" counts as blocked) - a timeout MAY have delivered it (kept: "maybe sent"
   beats "sent twice"), a block won't change (kept). Never send first and note after (a crash
   would send it twice). cron-job.org calls twice (10:00, 10:30): the second run is the retry.
-- A sent reminder goes into the person's history like a notice, so Claude knows which event a
+- A sent (or maybe sent) reminder goes into the person's history like a notice, so Claude knows which event a
   reply ("I'll bring Chips") is about. One refused event or person never costs the others.
   Each line starts with its language's direction mark (`money.MARK`).
 - Started only by `POST /cron/daily` with `X-Cron-Secret` (constant-time compare; no secret set

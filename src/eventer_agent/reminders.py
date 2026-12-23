@@ -19,6 +19,7 @@ bring Chips" answers. Logs: counts only."""
 
 import json
 import logging
+import warnings
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -27,7 +28,8 @@ from typing import Any, Literal
 import anyio
 from sqlalchemy import Engine, delete
 from sqlmodel import Session, col
-from telegram.error import Forbidden, NetworkError, RetryAfter, TimedOut
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
+from telegram.warnings import PTBDeprecationWarning
 
 from eventer_agent.accounts import DbAccounts, Member
 from eventer_agent.agent.errors import where
@@ -117,7 +119,9 @@ class Reminders:
             counts[delivery] += 1
             if delivery == "failed":  # surely not delivered: the second run tries again
                 await self._unclaim(reminder, today)
-            elif delivery == "sent":
+            elif delivery in ("sent", "maybe"):
+                # "maybe" is noted too: it most likely arrived, and a reply to it must reach
+                # Claude with its context (the more helpful mistake - review)
                 await self._note(reminder, today)
         log.info(
             "reminders: sent=%s already=%s failed=%s maybe=%s blocked=%s",
@@ -215,7 +219,9 @@ async def _deliver(send: Send, reminder: Reminder) -> Delivery:
             await send(reminder.telegram_user_id, reminder.text)
             return "sent"
         except RetryAfter as error:
-            wait = error.retry_after
+            with warnings.catch_warnings():  # PTB 22.2 warns on reading it as an int; both work
+                warnings.simplefilter("ignore", PTBDeprecationWarning)
+                wait = error.retry_after
             seconds = wait.total_seconds() if isinstance(wait, timedelta) else float(wait)
             if attempt == 2 or seconds > MAX_RETRY_AFTER:
                 return "failed"
@@ -223,7 +229,13 @@ async def _deliver(send: Send, reminder: Reminder) -> Delivery:
         except Forbidden:
             log.info("reminder: the person blocked the bot: kind=%s", reminder.kind)
             return "blocked"
-        except (TimedOut, NetworkError) as error:  # TimedOut is a NetworkError: either way
+        except BadRequest as error:  # a NetworkError subclass, but Telegram surely refused it
+            if "chat not found" in str(error).lower():  # won't change: like a block
+                log.info("reminder: the chat is gone: kind=%s", reminder.kind)
+                return "blocked"
+            log.warning("reminder refused: kind=%s error=%s", reminder.kind, type(error).__name__)
+            return "failed"
+        except (TimedOut, NetworkError) as error:  # no answer: it MAY have arrived
             log.warning(
                 "reminder maybe sent: kind=%s error=%s", reminder.kind, type(error).__name__
             )
