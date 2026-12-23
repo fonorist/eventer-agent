@@ -1,19 +1,24 @@
 """Patch notes after a deploy (George, 2026-12-23): the notes of every release (releases.py)
-someone hasn't had yet go to everyone who is in at least one event, in their language, in
-one message - hosts also get the hosts' part. Run by the bot's own clock (reminders.run_daily),
-so they go out between 10:00 and 21:00 Israel time: right after a daytime deploy, or the next
-morning. A release deployed before the last one's notes went out isn't lost (review): its
-notes come together with the next ones (at most MAX_RELEASES). Someone who joined AFTER a
-release was announced doesn't get it (they got the welcome and /help instead).
+someone hasn't had yet go to everyone who is in at least one event, in their language, one
+message per release - hosts also get the hosts' part. Run by the bot's own clock
+(reminders.run_daily), so they go out between 10:00 and 21:00 Israel time: right after a
+daytime deploy, or the next morning. A release deployed before the last one's notes went out
+isn't lost (review): its notes come before the next ones (at most MAX_RELEASES), each in its
+own message - each fits Telegram's limit on its own (a test), so a long release can't make
+one big message fail on every run. Someone who joined AFTER a release was announced doesn't
+get it (they got the welcome and /help instead).
 
 Like the reminders: each person read with their own token - and only people still waiting
 for a release are read at all; nothing to Claude; counts-only logs; a ReleaseSent row per
-version written BEFORE the send (never twice, also across a deploy's two instances); a surely
-refused send removes them (the next run tries again); a sent message goes into the person's
-history, so Claude can answer "how do I use that?"."""
+version written BEFORE the send (never twice, also across a deploy's two instances); a
+surely refused send removes them (the next run tries again); a sent message goes into the
+person's history as PLAIN text (with the tags, Claude would copy them into its own plain
+answers), so Claude can answer "how do I use that?"."""
 
+import html
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -46,8 +51,15 @@ MAX_RELEASES = 3  # skipped releases sent together: at most the newest this many
 @dataclass(frozen=True)
 class Due:
     member: Member
-    versions: tuple[str, ...]  # oldest first
-    text: str
+    notes: tuple[tuple[str, str], ...]  # (version, its message), oldest first
+
+    @property
+    def versions(self) -> tuple[str, ...]:
+        return tuple(version for version, _ in self.notes)
+
+    @property
+    def text(self) -> str:  # all of them, for the preview
+        return "\n\n".join(text for _, text in self.notes)
 
 
 class Announcer:
@@ -99,31 +111,29 @@ class Announcer:
             host = member.telegram_user_id == self._owner_id or any(
                 e.get("my_role") == "host" for e in events
             )
-            text = "\n\n".join(notes(r, member.lang, host=host) for r in waiting)
-            found.append(Due(member, tuple(r.version for r in waiting), text))
+            messages = tuple((r.version, notes(r, member.lang, host=host)) for r in waiting)
+            found.append(Due(member, messages))
         return found, unread
 
     async def run(self, send: Send) -> RunResult:
         found, unread = await self.due()
         counts = {"sent": 0, "already": 0, "failed": unread, "maybe": 0, "blocked": 0}
         for due in found:
-            claim = await self._claim(due)
-            if claim != "claimed":
-                counts[claim] += 1
-                continue
-            reminder = Reminder(
-                "notes",
-                due.versions[-1],
-                due.member.telegram_user_id,
-                due.text,
-                due.member.display_name,
-            )
-            delivery = await deliver(send, reminder)
-            counts[delivery] += 1
-            if delivery == "failed":
-                await self._unclaim(due)
-            elif delivery in ("sent", "maybe"):
-                await self._note(due)
+            member = due.member
+            for version, text in due.notes:  # one message per release, oldest first
+                claim = await self._claim(version, member.telegram_user_id)
+                if claim != "claimed":
+                    counts[claim] += 1
+                    continue
+                reminder = Reminder(
+                    "notes", version, member.telegram_user_id, text, member.display_name
+                )
+                delivery = await deliver(send, reminder)
+                counts[delivery] += 1
+                if delivery == "failed":
+                    await self._unclaim(version, member.telegram_user_id)
+                elif delivery in ("sent", "maybe"):
+                    await self._note(member, text)
         if found or unread:
             log.info(
                 "release notes: sent=%s already=%s failed=%s maybe=%s blocked=%s",
@@ -159,16 +169,11 @@ class Announcer:
             raise RuntimeError("list_my_events refused")
         return json.loads(outcome.text).get("events") or []
 
-    async def _claim(self, due: Due) -> Claim:
-        """All of the message's versions at once: "already" if any was noted meanwhile."""
-        user_id = due.member.telegram_user_id
-
+    async def _claim(self, version: str, user_id: int) -> Claim:
         def work(session: Session) -> Claim:
-            for version in due.versions:
-                if session.get(ReleaseSent, (version, user_id)) is not None:
-                    return "already"
-            for version in due.versions:
-                session.add(ReleaseSent(version=version, telegram_user_id=user_id))
+            if session.get(ReleaseSent, (version, user_id)) is not None:
+                return "already"
+            session.add(ReleaseSent(version=version, telegram_user_id=user_id))
             session.commit()
             return "claimed"
 
@@ -178,12 +183,12 @@ class Announcer:
             log.warning("notes not claimed: error=%s", type(error).__name__)
             return "failed"
 
-    async def _unclaim(self, due: Due) -> None:
+    async def _unclaim(self, version: str, user_id: int) -> None:
         def work(session: Session) -> None:
             session.exec(
                 delete(ReleaseSent).where(
-                    col(ReleaseSent.version).in_(due.versions),
-                    col(ReleaseSent.telegram_user_id) == due.member.telegram_user_id,
+                    col(ReleaseSent.version) == version,
+                    col(ReleaseSent.telegram_user_id) == user_id,
                 )
             )
             session.commit()
@@ -193,19 +198,28 @@ class Announcer:
         except Exception as error:
             log.warning("notes not unclaimed: error=%s", type(error).__name__)
 
-    async def _note(self, due: Due) -> None:
+    async def _note(self, member: Member, text: str) -> None:
+        """Into their history as plain text (review: with the tags, Claude would copy <i>…</i>
+        into its own answers, which are sent as plain text)."""
         if self._history is None:
             return
-        member = due.member
         turn = user_turn(
             name=member.display_name, today=today_in_israel(), chat="private", text=NOTED
         )
         try:
             await self._history.add_many(
-                [NewTurn(member.telegram_user_id, member.telegram_user_id, turn, due.text)]
+                [NewTurn(member.telegram_user_id, member.telegram_user_id, turn, plain(text))]
             )
         except Exception as error:
             log.warning("notes not noted: error=%s", type(error).__name__)
+
+
+TAG = re.compile(r"<[^>]+>")
+
+
+def plain(text: str) -> str:
+    """Telegram HTML without its tags, as a person reads it."""
+    return html.unescape(TAG.sub("", text))
 
 
 def _joined_after(member: Member, first_sent: datetime | None) -> bool:

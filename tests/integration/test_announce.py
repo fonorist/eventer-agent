@@ -122,7 +122,10 @@ async def test_the_notes_go_into_the_history(
     await _announcer(agent_db, desk, gateway).run(Outbox())
 
     history = await desk.history.messages(DANA)
-    assert NOTED in json.dumps(history[-2]["content"], ensure_ascii=False)
+    with check:
+        assert NOTED in json.dumps(history[-2]["content"], ensure_ascii=False)
+    with check:  # plain text: Claude would copy <i>…</i> into its own plain answers (review)
+        assert "<" not in json.dumps(history[-1]["content"], ensure_ascii=False)
 
 
 async def test_forget_deletes_their_notes_row(
@@ -175,7 +178,7 @@ async def test_a_skipped_releases_notes_come_with_the_next_ones(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway
 ) -> None:
     """Review: 0.2.0 deployed at 22:00 and 0.2.1 the next morning before 10:00 - 0.2.0's
-    notes were never sent. Now both come, oldest first, in one message."""
+    notes were never sent. Now both come, oldest first, one message each (each fits)."""
     # Arrange
     desk = _desk(agent_db, admin, gateway)
     await _owner_and_dana(desk, gateway)
@@ -184,10 +187,10 @@ async def test_a_skipped_releases_notes_come_with_the_next_ones(
     # Act - neither was ever sent
     await _announcer(agent_db, desk, gateway, releases=(OLD, NEW)).run(outbox)
 
-    # Assert - Dana (Hebrew): one message, old then new
+    # Assert - Dana (Hebrew): one message per release, old first
     dana = outbox.to(DANA)
     with check:
-        assert len(dana) == 1 and dana[0].index("ישן") < dana[0].index("חדש")
+        assert len(dana) == 2 and "ישן" in dana[0] and "חדש" in dana[1]
     with sessions(agent_db) as session:
         versions = {
             r.version for r in session.exec(select(ReleaseSent)) if r.telegram_user_id == DANA

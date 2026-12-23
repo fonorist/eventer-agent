@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from eventer_agent import __version__
+from eventer_agent.bot.render import TELEGRAM_LIMIT, utf16_len
 from eventer_agent.releases import RELEASES, last_notes, newest, notes
 from eventer_agent.reminders import marked
 
@@ -48,13 +49,23 @@ def test_the_hosts_part_is_only_for_hosts() -> None:
     )
 
 
-def test_the_notes_fit_one_telegram_message() -> None:
-    assert all(
-        len(notes(r, lang, host=True)) < 4000  # type: ignore[arg-type]
+def test_each_releases_notes_fit_one_telegram_message() -> None:
+    """Each release is its own message (announce.py) and isn't split: over Telegram's limit
+    it would fail on every run. Counted like Telegram (UTF-16), tags included (safe side)."""
+    too_long = [
+        (r.version, lang)
         for r in RELEASES
         if r.notify
         for lang in ("en", "he", "ru")
-    )
+        if utf16_len(notes(r, lang, host=True)) > TELEGRAM_LIMIT  # type: ignore[arg-type]
+    ]
+    assert too_long == []
+
+
+def test_plain_notes_are_what_a_person_reads() -> None:
+    from eventer_agent.announce import plain
+
+    assert plain("<b>Hi</b> &amp; <i>add Despacito</i>") == "Hi & add Despacito"
 
 
 class _Tags(HTMLParser):
