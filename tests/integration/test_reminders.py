@@ -350,7 +350,7 @@ async def test_a_send_that_may_have_arrived_or_never_will_isnt_sent_again(
     agent_db: Engine, admin: AdminClient, gateway: McpGateway, error: Exception, kind: str
 ) -> None:
     """Review: a timeout MAY have delivered it - sending again breaks "never twice"; a
-    block won't change. Both keep their note; the 10:30 run sends nothing more."""
+    block won't change. Both keep their note; the 10:05 run sends nothing more."""
     # Arrange - only George, one message; the first send raises
     desk = _desk(agent_db, admin, gateway)
     await _owner_with_event_tomorrow(desk, gateway)

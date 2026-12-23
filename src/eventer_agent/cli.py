@@ -348,7 +348,7 @@ def serve(settings: Settings) -> None:
         secret=secret,
         keep_warm=KeepWarm(settings.eventer_mcp_url),
         spotify_connect=front.spotify_connect,
-        reminders=build_reminders(settings, parts) if settings.cron_secret else None,
+        reminders=build_reminders(settings, parts),  # its own clock: 10:00 Israel
         cron_secret=settings.cron_secret,
     )
     # log_config None: uvicorn logs through our handler (NoErrorText). No access log: a line

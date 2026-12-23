@@ -5,7 +5,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import anyio
@@ -480,6 +480,7 @@ def _cron_app(reminders: FakeReminders | None, secret: str | None = CRON) -> tup
         reminders=reminders,  # type: ignore[arg-type]
         cron_secret=secret,
         today=lambda: date(2026, 12, 30),
+        now=lambda: datetime(2026, 12, 30, 9, 0),  # before 10:00: the bot's own clock waits
     )
     return web, sent
 

@@ -10,7 +10,7 @@
 Days are counted from each event's own date. Each person's events are read with THEIR OWN
 token (they only ever see what eventer-mcp shows them); the host's digest with the host's.
 Nothing goes to Claude. Every message is noted in ReminderSent BEFORE it's sent, so a second
-run the same day sends nothing twice - cron-job.org calls at 10:00 and 10:30, and the second
+run the same day sends nothing twice - the bot's own clock runs at 10:00 and 10:05, and the second
 catches what the first missed (a cold start, a refused read). A send Telegram surely refused
 removes its note (the second run tries again); one that MAY have arrived (a timeout) keeps
 it - "maybe sent" beats "sent twice"; a blocked bot keeps it too (that won't change). A sent
@@ -22,7 +22,7 @@ import logging
 import warnings
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 
 import anyio
@@ -398,3 +398,41 @@ def _amount(formatted: str) -> str:
 def _plain(value: str) -> str:
     value = " ".join(str(value).split())
     return value[:60] + "…" if len(value) > 60 else value
+
+
+# --- the bot's own clock (George, 2026-12-23: no outside cron needed) -------------------
+
+START = time(10, 0)  # Israel time: the day's first run, or the first moment after it
+RETRY_AFTER = timedelta(minutes=5)  # the day's second run (the retry)
+CHECK_EVERY = 60.0  # seconds between looks at the clock
+
+
+async def run_daily(
+    reminders: Reminders,
+    send: Send,
+    *,
+    now: Callable[[], datetime],
+    sleep: Callable[[float], Awaitable[None]] = anyio.sleep,
+) -> None:
+    """Forever, while the bot runs: from 10:00 (Israel) the day's reminders, and once more
+    5 minutes later. A bot that was asleep or down at 10:00 runs them as soon as it's up
+    again (any message or ping wakes it), so nothing depends on an outside cron job that
+    stops after too many failures (George). Running more often than needed is harmless:
+    what was sent is never sent again (ReminderSent). A failed run never stops the loop."""
+    runs: dict[date, list[datetime]] = {}
+    while True:
+        moment = now()
+        today = moment.date()
+        done = runs.get(today, [])
+        due = moment.time() >= START and (
+            not done or (len(done) == 1 and moment - done[0] >= RETRY_AFTER)
+        )
+        if due:
+            try:
+                await reminders.run(today, send)
+            except Exception as error:
+                log.error(
+                    "daily reminders failed: error=%s at %s", type(error).__name__, where(error)
+                )
+            runs = {today: [*done, moment]}  # only today's are kept
+        await sleep(CHECK_EVERY)

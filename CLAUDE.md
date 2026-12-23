@@ -142,7 +142,7 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   (the free plan refuses a longer shutdown delay), so a long answer running then is cut.
   The same goes for eventer-mcp: it auto-deploys on every merge to its main, which restarts it
   mid-answer - no P1 merges while guests are chatting (or turn its auto-deploy off in Render).
-  Not between 10:00 and 10:35 either: the daily reminders run then (B9), and a deploy cancels a
+  Not between 10:00 and 10:10 either: the daily reminders run then (B9), and a deploy cancels a
   run mid-send (the message being sent stays noted and is lost).
 - `serve` refuses local defaults (SQLite, local eventer-mcp, no owner): a new hosted setting
   that has a local default must be added to `Settings.require_hosted`.
@@ -203,12 +203,14 @@ Before using an API you haven't used in this repo yet, read its current docs pag
   removed only if Telegram surely refused it (BadRequest - a NetworkError subclass, caught first; "chat
   not found" counts as blocked) - a timeout MAY have delivered it (kept: "maybe sent"
   beats "sent twice"), a block won't change (kept). Never send first and note after (a crash
-  would send it twice). cron-job.org calls twice (10:00, 10:30): the second run is the retry.
+  would send it twice). Two runs a day (10:00, 10:05): the second is the retry.
 - A sent (or maybe sent) reminder goes into the person's history like a notice, so Claude knows which event a
   reply ("I'll bring Chips") is about. One refused event or person never costs the others.
   Each line starts with its language's direction mark (`money.MARK`).
-- Started only by `POST /cron/daily` with `X-Cron-Secret` (constant-time compare; no secret set
-  = 404) - answer at once and run in the background, one run at a time.
+- Started by the bot's own clock (`run_daily`, in `serve`): from 10:00 Israel time, and once more
+  5 minutes later; after a late wake-up at once. No outside cron is needed (cron-job.org disables
+  failing jobs). `POST /cron/daily` with `X-Cron-Secret` (constant-time compare; no secret set =
+  404) is an optional manual trigger - answer at once, run in the background, one at a time.
 
 ## Music (S1, `music/`)
 
